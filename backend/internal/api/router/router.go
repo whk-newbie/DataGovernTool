@@ -25,6 +25,14 @@ type Options struct {
 	Logger  *slog.Logger
 	Health  *handler.Health
 	Metrics *metrics.Metrics
+	// Auth 为用户面鉴权提供令牌校验（nil 时用户面仅开放公开路由）。
+	Auth middleware.TokenValidator
+	// AuthHandler 提供登录/刷新/登出/会话接口（M1）。
+	AuthHandler *handler.AuthHandler
+	// AuditHandler 提供审计检索接口（M1）。
+	AuditHandler *handler.AuditHandler
+	// Audit 为写操作记录 HTTP 级审计（11 §4.2）。
+	Audit middleware.AuditRecorder
 }
 
 // New 构建 gin 引擎并装配中间件与路由。
@@ -49,10 +57,36 @@ func New(opts Options) *gin.Engine {
 		engine.GET(opts.Config.Metrics.Path, opts.Metrics.Handler())
 	}
 
-	// ---- 用户面（M1 起：登录/权限/审计；契约见 14 §4.9 与 19 §二）----
+	// ---- 用户面（契约见 14 §4.9 与 19 §二）----
 	apiV1 := engine.Group("/api/v1")
 	apiV1.GET("/ping", func(c *gin.Context) { c.String(200, "pong") })
-	// TODO(M1): /api/v1/auth/*、/api/v1/me/*、/api/v1/audit/*
+
+	// 审计中间件：挂在业务路由之前，记录写操作的 HTTP 级审计（11 §4.2）。
+	if opts.Audit != nil {
+		apiV1.Use(middleware.Audit(opts.Audit))
+	}
+
+	// M1：认证（公开）
+	if opts.AuthHandler != nil {
+		authGroup := apiV1.Group("/auth")
+		authGroup.POST("/login", opts.AuthHandler.Login)
+		authGroup.POST("/refresh", opts.AuthHandler.Refresh)
+		authGroup.POST("/logout", middleware.AuthMiddleware(opts.Auth), opts.AuthHandler.Logout)
+	}
+
+	// M1：受保护接口
+	if opts.AuthHandler != nil && opts.Auth != nil {
+		secured := apiV1.Group("", middleware.AuthMiddleware(opts.Auth))
+		secured.GET("/me", opts.AuthHandler.Me)
+		secured.GET("/permissions", middleware.RequirePermission("system:role.manage"), opts.AuthHandler.Permissions)
+
+		// 审计检索（19 §二 audit:view / audit:export）
+		if opts.AuditHandler != nil {
+			auditGroup := secured.Group("/audit")
+			auditGroup.GET("/logs", middleware.RequirePermission("audit:view"), opts.AuditHandler.ListLogs)
+			auditGroup.GET("/objects", middleware.RequirePermission("audit:view"), opts.AuditHandler.ListObjectChanges)
+		}
+	}
 	// TODO(M2): /api/v1/assets/*、/api/v1/contracts/*
 	// TODO(M3): /api/v1/tasks/*、/api/v1/batches/*、/api/v1/agents/*
 	// TODO(M4): /api/v1/qc/*

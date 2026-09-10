@@ -48,7 +48,7 @@ auth:
     issuer: rpa-governance
     access_ttl: 15m
     refresh_ttl: 168h
-    secret_ref: secret/auth/jwt
+    secret_ref: env:DGP_JWT_SECRET # 密钥引用（24 §三/§十四）：env:VAR 或 file:///path，禁止写明文
   agent:
     mtls_enabled: true
     ca_cert_path: /etc/rpa/ca/ca.crt

@@ -16,12 +16,19 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/redis/go-redis/v9"
+
 	"github.com/whk-newbie/data-governance-platform/backend/internal/api/handler"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/api/middleware"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/api/router"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/config"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/database"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/logger"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/metrics"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/secret"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/token"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/repository"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/service"
 )
 
 // version 由构建时注入：-ldflags "-X main.version=v0.1.0"（见 Dockerfile）。
@@ -90,11 +97,23 @@ func run(configPath string) error {
 		log.Warn("MongoDB 连接失败，服务以降级模式启动", slog.Any("error", mongoErr))
 	}
 
+	// M1：认证与审计装配。依赖不可用时对应路由不注册（fail-closed，不降级为无鉴权）。
+	authHandler, auditHandler, tokenManager, auditService := buildAuthStack(cfg, log, postgres, pgErr, redisClient, redisErr)
+
+	var auditRecorder middleware.AuditRecorder
+	if auditService != nil {
+		auditRecorder = auditService
+	}
+
 	engine := router.New(router.Options{
-		Config:  cfg,
-		Logger:  log,
-		Health:  handler.NewHealth(pingerOrNil(postgres, pgErr), pingerOrNil(redisClient, redisErr), pingerOrNil(mongoClient, mongoErr)),
-		Metrics: metrics.New(),
+		Config:       cfg,
+		Logger:       log,
+		Health:       handler.NewHealth(pingerOrNil(postgres, pgErr), pingerOrNil(redisClient, redisErr), pingerOrNil(mongoClient, mongoErr)),
+		Metrics:      metrics.New(),
+		Auth:         tokenManager,
+		AuthHandler:  authHandler,
+		AuditHandler: auditHandler,
+		Audit:        auditRecorder,
 	})
 
 	server := &http.Server{
@@ -130,6 +149,10 @@ func run(configPath string) error {
 	}
 
 	<-shutdownDone
+	// 审计队列排空：确保退出前的审计不丢失（11 §4.6 追加写语义）。
+	if auditService != nil {
+		auditService.Close()
+	}
 	closeDependencies(context.Background(), log, postgres, redisClient, mongoClient)
 	log.Info("服务已退出")
 	return nil
@@ -164,4 +187,53 @@ func closeDependencies(ctx context.Context, log *slog.Logger, deps ...any) {
 			}
 		}
 	}
+}
+
+// buildAuthStack 装配认证与审计依赖（M1）。
+//
+// 装配原则：任一必需依赖缺失时返回 nil，路由不注册 → 接口返回 404 而非“无鉴权放行”，
+// 避免降级期出现越权（24 §七 降级矩阵中安全相关项不降级）。
+func buildAuthStack(
+	cfg *config.Config,
+	log *slog.Logger,
+	postgres *database.Postgres,
+	pgErr error,
+	redisClient *database.Redis,
+	redisErr error,
+) (*handler.AuthHandler, *handler.AuditHandler, *token.Manager, *service.AuditService) {
+	if pgErr != nil || postgres == nil || postgres.Pool == nil {
+		log.Warn("PostgreSQL 不可用，M1 认证与审计路由未启用")
+		return nil, nil, nil, nil
+	}
+
+	resolver := secret.Resolver{AllowLiteral: cfg.Server.Mode == "debug"}
+	rawSecret, err := resolver.Resolve(cfg.Auth.JWT.SecretRef)
+	if err != nil {
+		log.Error("JWT 密钥不可用，M1 认证路由未启用", slog.String("secret_ref", cfg.Auth.JWT.SecretRef), slog.Any("error", err))
+		return nil, nil, nil, nil
+	}
+	tokenManager, err := token.NewManager(token.Config{
+		Issuer:     cfg.Auth.JWT.Issuer,
+		Secret:     []byte(rawSecret),
+		AccessTTL:  cfg.Auth.JWT.AccessTTL,
+		RefreshTTL: cfg.Auth.JWT.RefreshTTL,
+	})
+	if err != nil {
+		log.Error("JWT 配置非法，M1 认证路由未启用", slog.Any("error", err))
+		return nil, nil, nil, nil
+	}
+
+	identityRepo := repository.NewIdentityRepository()
+	auditRepo := repository.NewAuditRepository()
+	auditService := service.NewAuditService(postgres.Pool, auditRepo, log)
+
+	var redisConn *redis.Client
+	if redisErr == nil && redisClient != nil {
+		redisConn = redisClient.Client
+	} else {
+		log.Warn("Redis 不可用，登录可用但刷新令牌无法吊销（会话存储缺失）")
+	}
+
+	authService := service.NewAuthService(postgres.Pool, tokenManager, redisConn, identityRepo, auditService, log)
+	return handler.NewAuthHandler(authService, identityRepo, postgres), handler.NewAuditHandler(auditService), tokenManager, auditService
 }

@@ -257,6 +257,16 @@ func (c *Config) applyDefaults() {
 	if c.Auth.JWT.Issuer == "" {
 		c.Auth.JWT.Issuer = "rpa-governance"
 	}
+	if c.Auth.JWT.AccessTTL == 0 {
+		c.Auth.JWT.AccessTTL = 15 * time.Minute
+	}
+	if c.Auth.JWT.RefreshTTL == 0 {
+		c.Auth.JWT.RefreshTTL = 7 * 24 * time.Hour
+	}
+	if c.Auth.JWT.SecretRef == "" {
+		// 缺省从环境变量读取：既是容器友好形态，也避免把密钥写进配置文件。
+		c.Auth.JWT.SecretRef = "env:DGP_JWT_SECRET"
+	}
 }
 
 // Validate 校验必填项与关键枚举。
