@@ -40,6 +40,8 @@ type Options struct {
 	AgentHandler *handler.AgentHandler
 	// AgentAuth 为机器面提供凭证解析（M3）。
 	AgentAuth middleware.AgentAuthenticator
+	// QcHandler 提供质控运行与问题查询接口（M4）。
+	QcHandler *handler.QcHandler
 	// Audit 为写操作记录 HTTP 级审计（11 §4.2）。
 	Audit middleware.AuditRecorder
 }
@@ -121,7 +123,16 @@ func New(opts Options) *gin.Engine {
 		assetGroup.POST("/tenant-assets/:asset_id/bind", middleware.RequirePermission("asset:contract.publish"), opts.AssetHandler.BindTenantContract)
 	}
 	// TODO(M3): /api/v1/tasks/*、/api/v1/batches/*、/api/v1/agents/*
-	// TODO(M4): /api/v1/qc/*
+	// M4：质控引擎（02 §5、05、21）
+	if opts.QcHandler != nil && opts.Auth != nil {
+		qcGroup := apiV1.Group("", middleware.AuthMiddleware(opts.Auth))
+		qcGroup.POST("/qc/runs", middleware.RequirePermission("qc_run:execute"), opts.QcHandler.RunQc)
+		qcGroup.GET("/qc/runs", middleware.RequirePermission("qc_run:view"), opts.QcHandler.ListRuns)
+		qcGroup.GET("/qc/runs/:run_id", middleware.RequirePermission("qc_run:view"), opts.QcHandler.GetRun)
+		qcGroup.GET("/qc/issues", middleware.RequirePermission("qc_issue:view"), opts.QcHandler.ListIssues)
+		qcGroup.POST("/qc/templates/:template_version_id/publish",
+			middleware.RequirePermission("qc_template:publish"), opts.QcHandler.PublishTemplate)
+	}
 	// TODO(M5): /api/v1/qc/packages/*、/api/v1/task-logs/*
 
 	// M3：用户面任务编排与 Agent 管理
