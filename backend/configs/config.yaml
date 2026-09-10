@@ -98,6 +98,11 @@ metrics:
   enabled: true
   path: /metrics
 
+contract:
+  # 06 §十五：兼容变更（patch/minor）自动发布并执行 DDL；Major 永远人工 review
+  auto_publish_compatible: true
+  max_fields_per_contract: 300
+
 compliance:
   secret_deny_export: true # secret 级禁止导出明文（20 §4.1）
   approval_ttl: 72h

@@ -31,6 +31,8 @@ type Options struct {
 	AuthHandler *handler.AuthHandler
 	// AuditHandler 提供审计检索接口（M1）。
 	AuditHandler *handler.AuditHandler
+	// AssetHandler 提供资产与契约生命周期接口（M2）。
+	AssetHandler *handler.AssetHandler
 	// Audit 为写操作记录 HTTP 级审计（11 §4.2）。
 	Audit middleware.AuditRecorder
 }
@@ -87,7 +89,30 @@ func New(opts Options) *gin.Engine {
 			auditGroup.GET("/objects", middleware.RequirePermission("audit:view"), opts.AuditHandler.ListObjectChanges)
 		}
 	}
-	// TODO(M2): /api/v1/assets/*、/api/v1/contracts/*
+	// M2：资产与契约生命周期（02 §4、06 §十~§十九）
+	if opts.AssetHandler != nil && opts.Auth != nil {
+		assetGroup := apiV1.Group("", middleware.AuthMiddleware(opts.Auth))
+
+		assetGroup.POST("/assets", middleware.RequirePermission("asset:create"), opts.AssetHandler.CreateAsset)
+		assetGroup.GET("/assets", middleware.RequirePermission("asset:view"), opts.AssetHandler.ListAssets)
+		assetGroup.GET("/assets/:asset_id", middleware.RequirePermission("asset:view"), opts.AssetHandler.GetAsset)
+		assetGroup.PUT("/assets/:asset_id", middleware.RequirePermission("asset:create"), opts.AssetHandler.UpdateAsset)
+
+		// 契约上报（Agent 上报入口在 M3 复用同一服务；此处为用户面等价入口）
+		assetGroup.POST("/assets/:asset_id/contracts", middleware.RequirePermission("asset:create"), opts.AssetHandler.SubmitContract)
+		assetGroup.GET("/assets/:asset_id/contracts", middleware.RequirePermission("asset:view"), opts.AssetHandler.ListContracts)
+		assetGroup.POST("/assets/:asset_id/verify-fields", middleware.RequirePermission("asset:view"), opts.AssetHandler.VerifyFields)
+
+		contractGroup := assetGroup.Group("/contracts")
+		contractGroup.GET("/:contract_version_id", middleware.RequirePermission("asset:view"), opts.AssetHandler.GetContract)
+		contractGroup.POST("/:contract_version_id/review", middleware.RequirePermission("asset:contract.review"), opts.AssetHandler.ReviewContract)
+		contractGroup.POST("/:contract_version_id/approve", middleware.RequirePermission("asset:contract.review"), opts.AssetHandler.ApproveContract)
+		contractGroup.POST("/:contract_version_id/reject", middleware.RequirePermission("asset:contract.review"), opts.AssetHandler.RejectContract)
+		contractGroup.POST("/:contract_version_id/publish", middleware.RequirePermission("asset:contract.publish"), opts.AssetHandler.PublishContract)
+		contractGroup.POST("/:contract_version_id/deprecate", middleware.RequirePermission("asset:contract.deprecate"), opts.AssetHandler.DeprecateContract)
+
+		assetGroup.POST("/tenant-assets/:asset_id/bind", middleware.RequirePermission("asset:contract.publish"), opts.AssetHandler.BindTenantContract)
+	}
 	// TODO(M3): /api/v1/tasks/*、/api/v1/batches/*、/api/v1/agents/*
 	// TODO(M4): /api/v1/qc/*
 	// TODO(M5): /api/v1/qc/packages/*、/api/v1/task-logs/*

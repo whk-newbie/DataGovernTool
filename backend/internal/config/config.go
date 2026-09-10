@@ -31,6 +31,7 @@ type Config struct {
 	SSE          SSEConfig          `yaml:"sse"`
 	Metrics      MetricsConfig      `yaml:"metrics"`
 	Compliance   ComplianceConfig   `yaml:"compliance"`
+	Contract     ContractConfig     `yaml:"contract"`
 	ImportExport ImportExportConfig `yaml:"import_export"`
 }
 
@@ -182,6 +183,15 @@ type ComplianceConfig struct {
 	RetentionDays    map[string]int `yaml:"retention_days"`
 }
 
+// ContractConfig 是契约生命周期策略（06 §十五）。
+type ContractConfig struct {
+	// AutoPublishCompatible 对应 06 §十五 的 auto_publish_patch：
+	// 兼容变更（patch/minor）自动发布并执行 DDL；Major 永远需人工 review。
+	AutoPublishCompatible bool `yaml:"auto_publish_compatible"`
+	// MaxFieldsPerContract 单契约字段上限，防超宽表（15 §3.4 capture 模板）。
+	MaxFieldsPerContract int `yaml:"max_fields_per_contract"`
+}
+
 // ImportExportConfig 是规则包导入导出参数（12 §十三）。
 type ImportExportConfig struct {
 	MaxFileBytes    int64         `yaml:"max_file_bytes"`
@@ -262,6 +272,9 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Auth.JWT.RefreshTTL == 0 {
 		c.Auth.JWT.RefreshTTL = 7 * 24 * time.Hour
+	}
+	if c.Contract.MaxFieldsPerContract == 0 {
+		c.Contract.MaxFieldsPerContract = 300
 	}
 	if c.Auth.JWT.SecretRef == "" {
 		// 缺省从环境变量读取：既是容器友好形态，也避免把密钥写进配置文件。

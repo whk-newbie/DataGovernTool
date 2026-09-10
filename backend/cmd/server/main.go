@@ -98,7 +98,7 @@ func run(configPath string) error {
 	}
 
 	// M1：认证与审计装配。依赖不可用时对应路由不注册（fail-closed，不降级为无鉴权）。
-	authHandler, auditHandler, tokenManager, auditService := buildAuthStack(cfg, log, postgres, pgErr, redisClient, redisErr)
+	authHandler, auditHandler, assetHandler, tokenManager, auditService := buildAuthStack(cfg, log, postgres, pgErr, redisClient, redisErr)
 
 	var auditRecorder middleware.AuditRecorder
 	if auditService != nil {
@@ -113,6 +113,7 @@ func run(configPath string) error {
 		Auth:         tokenManager,
 		AuthHandler:  authHandler,
 		AuditHandler: auditHandler,
+		AssetHandler: assetHandler,
 		Audit:        auditRecorder,
 	})
 
@@ -200,17 +201,17 @@ func buildAuthStack(
 	pgErr error,
 	redisClient *database.Redis,
 	redisErr error,
-) (*handler.AuthHandler, *handler.AuditHandler, *token.Manager, *service.AuditService) {
+) (*handler.AuthHandler, *handler.AuditHandler, *handler.AssetHandler, *token.Manager, *service.AuditService) {
 	if pgErr != nil || postgres == nil || postgres.Pool == nil {
 		log.Warn("PostgreSQL 不可用，M1 认证与审计路由未启用")
-		return nil, nil, nil, nil
+		return nil, nil, nil, nil, nil
 	}
 
 	resolver := secret.Resolver{AllowLiteral: cfg.Server.Mode == "debug"}
 	rawSecret, err := resolver.Resolve(cfg.Auth.JWT.SecretRef)
 	if err != nil {
 		log.Error("JWT 密钥不可用，M1 认证路由未启用", slog.String("secret_ref", cfg.Auth.JWT.SecretRef), slog.Any("error", err))
-		return nil, nil, nil, nil
+		return nil, nil, nil, nil, nil
 	}
 	tokenManager, err := token.NewManager(token.Config{
 		Issuer:     cfg.Auth.JWT.Issuer,
@@ -220,7 +221,7 @@ func buildAuthStack(
 	})
 	if err != nil {
 		log.Error("JWT 配置非法，M1 认证路由未启用", slog.Any("error", err))
-		return nil, nil, nil, nil
+		return nil, nil, nil, nil, nil
 	}
 
 	identityRepo := repository.NewIdentityRepository()
@@ -235,5 +236,14 @@ func buildAuthStack(
 	}
 
 	authService := service.NewAuthService(postgres.Pool, tokenManager, redisConn, identityRepo, auditService, log)
-	return handler.NewAuthHandler(authService, identityRepo, postgres), handler.NewAuditHandler(auditService), tokenManager, auditService
+
+	// M2：资产与契约（DDL 仅在 publish 触发，服务内部保证，见 06 §十五 C-2）。
+	assetRepo := repository.NewAssetRepository()
+	assetService := service.NewAssetService(postgres.Pool, assetRepo, cfg.Contract, log)
+
+	return handler.NewAuthHandler(authService, identityRepo, postgres),
+		handler.NewAuditHandler(auditService),
+		handler.NewAssetHandler(assetService),
+		tokenManager,
+		auditService
 }
