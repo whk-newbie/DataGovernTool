@@ -68,8 +68,18 @@ fmt: ## 格式化 Go 代码
 	cd $(BACKEND_DIR) && gofmt -l -w . && goimports -l -w .
 
 .PHONY: lint
-lint: ## 静态检查
-	cd $(BACKEND_DIR) && $(GO) vet ./... && golangci-lint run ./...
+lint: ## 静态检查（go vet + golangci-lint；未安装 golangci-lint 时降级为 vet）
+	cd $(BACKEND_DIR) && $(GO) vet ./...
+	@if command -v golangci-lint >/dev/null 2>&1; then \
+		cd $(BACKEND_DIR) && golangci-lint run ./...; \
+	else \
+		echo "提示: 未安装 golangci-lint，已跳过（安装：make tools）"; \
+	fi
+
+.PHONY: tools
+tools: ## 安装开发工具（golangci-lint、goimports）
+	$(GO) install github.com/golangci/golangci-lint/cmd/golangci-lint@v1.61.0
+	$(GO) install golang.org/x/tools/cmd/goimports@latest
 
 .PHONY: test
 test: ## 单元测试（含竞态）

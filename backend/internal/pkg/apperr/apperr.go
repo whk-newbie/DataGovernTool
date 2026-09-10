@@ -41,12 +41,12 @@ const (
 
 // 任务与运行错误码（14 §4.4/§4.5、18 §四）。
 const (
-	CodeTaskLeaseInvalid    Code = "TASK_LEASE_INVALID"
-	CodeTaskLeaseExpired    Code = "TASK_LEASE_EXPIRED"
+	CodeTaskLeaseInvalid     Code = "TASK_LEASE_INVALID"
+	CodeTaskLeaseExpired     Code = "TASK_LEASE_EXPIRED"
 	CodeTaskAttemptExhausted Code = "TASK_ATTEMPT_EXHAUSTED"
-	CodeTaskAlreadyFinal    Code = "TASK_ALREADY_FINAL"
-	CodeRunNotFound         Code = "RUN_NOT_FOUND"
-	CodeRunNotOwned         Code = "RUN_NOT_OWNED"
+	CodeTaskAlreadyFinal     Code = "TASK_ALREADY_FINAL"
+	CodeRunNotFound          Code = "RUN_NOT_FOUND"
+	CodeRunNotOwned          Code = "RUN_NOT_OWNED"
 	CodeRunAlreadyTerminated Code = "RUN_ALREADY_TERMINATED"
 )
 
@@ -60,10 +60,10 @@ const (
 
 // 质控错误码（05、21）。
 const (
-	CodeQCVersionVerifyPending    Code = "QC_VERSION_VERIFY_PENDING"
-	CodeQCVersionSandboxFailed    Code = "QC_VERSION_SANDBOX_FAILED"
+	CodeQCVersionVerifyPending     Code = "QC_VERSION_VERIFY_PENDING"
+	CodeQCVersionSandboxFailed     Code = "QC_VERSION_SANDBOX_FAILED"
 	CodeQCVersionClosureIncomplete Code = "QC_VERSION_CLOSURE_NOT_PUBLISHED"
-	CodeQCRunFailed               Code = "QC_RUN_FAILED"
+	CodeQCRunFailed                Code = "QC_RUN_FAILED"
 )
 
 // 规则包导入导出错误码（12 §十五）。
