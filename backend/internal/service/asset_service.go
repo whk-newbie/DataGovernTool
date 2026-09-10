@@ -38,12 +38,14 @@ func NewAssetService(pool *pgxpool.Pool, repo *repository.AssetRepository, cfg c
 
 // Actor 是动作执行者信息（审计与职责分离判定用）。
 type Actor struct {
-	UserID    int64
-	Username  string
-	TenantID  int64
-	RequestIP string
-	UserAgent string
-	TraceID   string
+	UserID   int64
+	Username string
+	TenantID int64
+	// OrgUnitIDs 是会话的机构数据范围（19 §4.2：nil=全租户，空切片=无范围）。
+	OrgUnitIDs []int64
+	RequestIP  string
+	UserAgent  string
+	TraceID    string
 }
 
 // SubmitContractInput 是契约上报输入（用户面 M2；M3 起由 Agent 注册路径复用同一服务）。
