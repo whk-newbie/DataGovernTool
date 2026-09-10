@@ -2,10 +2,10 @@
 
 本仓库是 RPA 数据治理平台的实现代码，设计文档位于上一级目录（`../00-*.md` ~ `../30-development-plan.md`）。
 
-- **后端**：Go 1.24+ / Gin / PostgreSQL 15 / Redis / MongoDB / RabbitMQ（`backend/`）
-- **前端**：Vue 3 + Vite + Element Plus（`frontend/`，M7 启动）
+- **后端**：Go 1.25+ / Gin / PostgreSQL 15 / Redis / MongoDB / RabbitMQ（`backend/`）
+- **前端**：Vue 3 + Vite + Element Plus（`frontend/`，M0 骨架 → M7 细化页面）
 - **Agent**：Python 多进程运行时（`agent/`，M8 启动）
-- **部署**：Docker Compose / K8s（`deploy/`）
+- **部署**：Docker Compose / K8s（`deploy/`）；**数据库（PG/Redis/Mongo）同样容器化**，不依赖宿主安装
 
 ## 开发规约
 
@@ -21,10 +21,44 @@
 **提交信息格式**：`<type>(<scope>): <中文简述>`，例如
 `feat(backend/task): 实现 claim 单任务领取与 attempt 自增`。
 
-## 快速开始
+## 容器化交付（推荐）
+
+前后端与数据库全部容器化，一条命令拉起整套环境（24 §十二）：
 
 ```bash
-# 1) 启动依赖（PG15/Redis/Mongo/RabbitMQ/MinIO/Vault）
+cd deploy
+cp .env.example .env      # 生产务必修改全部口令
+docker compose -f docker-compose.prod.yml up -d --build
+# 前端入口 http://127.0.0.1:8080 （HTTP_PORT 可改）
+curl -fsS localhost:8080/readyz   # 依赖就绪检查
+```
+
+编排要点：
+
+| 项 | 说明 |
+| --- | --- |
+| 数据层 | `postgres:15-alpine` / `redis:7` / `mongo:7` 均为容器，仅内网 `dgp-net` 可达，不映射宿主端口 |
+| 迁移 | `migrate` 一次性任务（`/app/bin/migrate up`）先于后端启动，后端 `depends_on: service_completed_successfully` |
+| 后端镜像 | 多阶段构建，运行阶段 `scratch`，仅静态二进制 + 证书，非 root(65532)，约 29 MB |
+| 前端镜像 | `node:22-alpine` 构建 → `nginx:alpine` 托管，Nginx 反代 `/api`、SSE `/api/v1/stream/*`、`/ws/*` |
+| 安全边界 | Nginx 显式 `404` 屏蔽 `/agent/` 与 `/metrics`（16 §五、24 §五） |
+| 配置注入 | 全部 `DGP_*` 环境变量覆盖 YAML，含 `DGP_*_FILE` 形式读取挂载密钥（见 `backend/internal/config/env.go`） |
+| 可选组件 | RabbitMQ / MinIO 位于 `full` profile：`--profile full` |
+
+镜像与运维命令：
+
+```bash
+make docker-build                 # 构建 dgp-backend / dgp-frontend 镜像
+make docker-up                    # 起栈（含数据库容器 + 迁移）
+make docker-ps / docker-logs      # 状态 / 日志（SERVICE=backend 指定服务）
+make docker-migrate               # 栈内执行迁移
+make docker-push REGISTRY=registry.example.com/dgp IMAGE_TAG=<sha>
+```
+
+## 本地开发（不使用容器运行后端）
+
+```bash
+# 1) 启动依赖（PG15/Redis/Mongo 核心三件套；--profile full 追加 MQ/MinIO/Vault）
 make dev-up
 
 # 2) 执行数据库迁移
@@ -33,7 +67,10 @@ make migrate-up
 # 3) 运行后端（默认 :8080）
 make run
 
-# 4) 健康检查
+# 4) 前端开发服务器（Vite 代理 /api 到本机后端）
+cd frontend && npm ci && npm run dev   # http://127.0.0.1:5173
+
+# 5) 健康检查
 curl -s localhost:8080/healthz   # 存活
 curl -s localhost:8080/readyz    # 就绪（检查 PG/Redis/Mongo）
 curl -s localhost:8080/metrics   # Prometheus 指标
@@ -49,6 +86,9 @@ curl -s localhost:8080/metrics   # Prometheus 指标
 | `make migrate-up` / `migrate-down` / `migrate-version` | 迁移（forward-only） |
 | `make build` / `run` | 构建 / 运行后端 |
 | `make fmt` / `lint` / `test` / `check` | 格式化 / 静态检查 / 测试 / 全量检查 |
+| `make docker-build` / `docker-up` / `docker-down` | 镜像构建 / 全栈起停 |
+| `make docker-ps` / `docker-logs` / `docker-migrate` | 容器栈状态 / 日志 / 栈内迁移 |
+| `make compose-config` | 校验生产编排文件 |
 
 ## 离线/受限网络构建说明
 
