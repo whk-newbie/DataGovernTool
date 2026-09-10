@@ -42,6 +42,8 @@ type Options struct {
 	AgentAuth middleware.AgentAuthenticator
 	// QcHandler 提供质控运行与问题查询接口（M4）。
 	QcHandler *handler.QcHandler
+	// TaskLogHandler 提供运行日志上报/检索/SSE（M5）。
+	TaskLogHandler *handler.TaskLogHandler
 	// Audit 为写操作记录 HTTP 级审计（11 §4.2）。
 	Audit middleware.AuditRecorder
 }
@@ -133,7 +135,13 @@ func New(opts Options) *gin.Engine {
 		qcGroup.POST("/qc/templates/:template_version_id/publish",
 			middleware.RequirePermission("qc_template:publish"), opts.QcHandler.PublishTemplate)
 	}
-	// TODO(M5): /api/v1/qc/packages/*、/api/v1/task-logs/*
+	// M5：任务运行日志（11 §5.6）——按任务 id / 任务名 / run_id 区分
+	if opts.TaskLogHandler != nil && opts.Auth != nil {
+		logGroup := apiV1.Group("", middleware.AuthMiddleware(opts.Auth))
+		logGroup.GET("/task-logs", middleware.RequirePermission("task_log:view"), opts.TaskLogHandler.List)
+		logGroup.GET("/task-logs/stream", middleware.RequirePermission("task_log:view"), opts.TaskLogHandler.Stream)
+		// TODO(M5): /api/v1/qc/packages/*（规则包导入导出）、/api/v1/task-logs/export
+	}
 
 	// M3：用户面任务编排与 Agent 管理
 	if opts.TaskHandler != nil && opts.Auth != nil {
@@ -166,7 +174,11 @@ func New(opts Options) *gin.Engine {
 		active.POST("/runs/:run_id/complete", opts.AgentHandler.HandleRunLifecycle(service.RunComplete))
 		active.POST("/runs/:run_id/failed", opts.AgentHandler.HandleRunLifecycle(service.RunFailed))
 		active.POST("/runs/:run_id/progress", opts.AgentHandler.HandleRunLifecycle(service.RunAccept))
-		// TODO(M4/M5): /agent/v1/workflows/register、/agent/v1/logs（日志链路随 11 号落地）
+		if opts.TaskLogHandler != nil {
+			// 日志上报（11 §5.3）：机器面凭证，tenant/agent 由服务端解析。
+			active.POST("/logs", opts.TaskLogHandler.Report)
+		}
+		// TODO(M4/M5): /agent/v1/workflows/register（契约上报，M2 已提供用户面等价入口）
 	}
 
 	return engine
