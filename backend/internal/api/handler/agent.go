@@ -1,0 +1,178 @@
+// Package handler 的机器面接口（/agent/v1，16 §三、14 §4.3~§4.6）。
+//
+// 端点：
+//
+//	POST /agent/v1/register                        引导接口（enrollment_token，无凭证）
+//	POST /agent/v1/tasks:claim                     领取任务（每次 1 条）
+//	POST /agent/v1/capture-results                 提交结果（租约校验 + 幂等）
+//	POST /agent/v1/runs/{run_id}/accept|reject     接受/拒绝 run
+//	POST /agent/v1/runs/{run_id}/complete|failed   完成/失败回调
+//	POST /agent/v1/runs/{run_id}/progress          进度上报（可选）
+//	POST /agent/v1/heartbeat                       心跳
+//
+// 服务端全局约定（16 §3.2 S-3）：tenant_id/agent_id 一律取自凭证，忽略请求体自报字段。
+package handler
+
+import (
+	"encoding/json"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/whk-newbie/data-governance-platform/backend/internal/api/dto"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/api/middleware"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/apperr"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/service"
+)
+
+// AgentHandler 处理机器面请求。
+type AgentHandler struct {
+	auth  *service.AgentAuthService
+	tasks *service.TaskService
+}
+
+// NewAgentHandler 构造处理器。
+func NewAgentHandler(auth *service.AgentAuthService, tasks *service.TaskService) *AgentHandler {
+	return &AgentHandler{auth: auth, tasks: tasks}
+}
+
+// Register 处理 POST /agent/v1/register（16 §3.1 引导接口）。
+func (h *AgentHandler) Register(c *gin.Context) {
+	var req dto.AgentRegisterRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		dto.FailWithCode(c, apperr.CodeCommonInvalidArgument, "请求体非法: "+err.Error())
+		return
+	}
+	result, err := h.auth.Register(c.Request.Context(), service.RegisterInput{
+		EnrollmentToken: req.EnrollmentToken,
+		AgentName:       req.AgentName,
+		DisplayName:     req.DisplayName,
+		ImageVersion:    req.ImageVersion,
+	})
+	if err != nil {
+		dto.Fail(c, err)
+		return
+	}
+	dto.Created(c, dto.AgentRegisterResponse{
+		AgentID:   result.AgentID,
+		TenantID:  result.TenantID,
+		AgentName: result.AgentName,
+		AuthType:  result.AuthType,
+		APIKey:    result.APIKey,
+		ExpiresAt: result.ExpiresAt,
+	})
+}
+
+// Claim 处理 POST /agent/v1/tasks:claim。
+func (h *AgentHandler) Claim(c *gin.Context) {
+	var req dto.ClaimTaskRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		dto.FailWithCode(c, apperr.CodeCommonInvalidArgument, "请求体非法: "+err.Error())
+		return
+	}
+	item, err := h.tasks.Claim(c.Request.Context(), service.ClaimInput{
+		Agent:          middleware.AgentFrom(c),
+		RunID:          req.RunID,
+		CaptureBatchID: req.CaptureBatchID,
+		WorkflowCode:   req.WorkflowCode,
+	})
+	if err != nil {
+		dto.Fail(c, err)
+		return
+	}
+	// 空队列是正常语义：200 + {"task": null}（14 §4.4 错误语义表）。
+	if item == nil {
+		dto.OK(c, dto.ClaimTaskResponse{Task: nil})
+		return
+	}
+	response := dto.NewTaskItemResponse(*item)
+	dto.OK(c, dto.ClaimTaskResponse{Task: &response})
+}
+
+// SubmitResult 处理 POST /agent/v1/capture-results。
+func (h *AgentHandler) SubmitResult(c *gin.Context) {
+	var req dto.SubmitResultRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		dto.FailWithCode(c, apperr.CodeCommonInvalidArgument, "请求体非法: "+err.Error())
+		return
+	}
+	result, err := h.tasks.SubmitResult(c.Request.Context(), service.SubmitResultInput{
+		Agent:           middleware.AgentFrom(c),
+		QueueItemID:     req.QueueItemID,
+		AttemptNo:       req.AttemptNo,
+		LeaseToken:      req.LeaseToken,
+		Outcome:         req.Outcome,
+		SourceData:      req.SourceData,
+		SourceSystem:    req.SourceSystem,
+		SourceRecordID:  req.SourceRecordID,
+		ErrorMessage:    req.ErrorMessage,
+		ExecutionTimeMS: req.ExecutionTimeMs,
+	})
+	if err != nil {
+		dto.Fail(c, err)
+		return
+	}
+	dto.OK(c, dto.SubmitResultResponse{
+		TaskResultID: result.TaskResultID,
+		Accepted:     result.Accepted,
+		IsFinal:      result.IsFinal,
+		Reason:       result.Reason,
+	})
+}
+
+// HandleRunLifecycle 处理 run 生命周期回调（accept/reject/complete/failed）。
+func (h *AgentHandler) HandleRunLifecycle(action service.RunLifecycleAction) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		runID, ok := middleware.PathRunID(c)
+		if !ok {
+			return
+		}
+		var req dto.RunLifecycleRequest
+		// 生命周期回调允许空请求体（如 complete 不带计数）。
+		if c.Request.ContentLength > 0 {
+			if err := c.ShouldBindJSON(&req); err != nil {
+				dto.FailWithCode(c, apperr.CodeCommonInvalidArgument, "请求体非法: "+err.Error())
+				return
+			}
+		}
+		run, err := h.tasks.HandleRunLifecycle(c.Request.Context(), service.RunLifecycleInput{
+			Agent:          middleware.AgentFrom(c),
+			RunID:          runID,
+			Action:         action,
+			Reason:         req.Reason,
+			CompletedCount: req.CompletedCount,
+			FailedCount:    req.FailedCount,
+		})
+		if err != nil {
+			dto.Fail(c, err)
+			return
+		}
+		dto.OK(c, dto.NewRunResponse(*run))
+	}
+}
+
+// Heartbeat 处理 POST /agent/v1/heartbeat（吊销后仍可用，用于排空状态机 16 §3.3）。
+func (h *AgentHandler) Heartbeat(c *gin.Context) {
+	var req dto.HeartbeatRequest
+	raw := []byte(nil)
+	if c.Request.ContentLength > 0 {
+		if err := c.ShouldBindJSON(&req); err != nil {
+			dto.FailWithCode(c, apperr.CodeCommonInvalidArgument, "请求体非法: "+err.Error())
+			return
+		}
+		if encoded, err := json.Marshal(req); err == nil {
+			raw = encoded
+		}
+	}
+	if err := h.auth.Heartbeat(c.Request.Context(), middleware.AgentFrom(c), service.HeartbeatInput{
+		Status:       req.Status,
+		CurrentRunID: req.CurrentRunID,
+		ProcessCount: req.ProcessCount,
+		WorkflowCode: req.WorkflowCode,
+		Workers:      dto.ToWorkerStats(req.Workers),
+		RawPayload:   raw,
+	}); err != nil {
+		dto.Fail(c, err)
+		return
+	}
+	dto.OK(c, gin.H{"status": "ok"})
+}

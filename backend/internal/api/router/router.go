@@ -17,6 +17,7 @@ import (
 	"github.com/whk-newbie/data-governance-platform/backend/internal/api/middleware"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/config"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/metrics"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/service"
 )
 
 // Options 是路由装配所需依赖。
@@ -33,6 +34,12 @@ type Options struct {
 	AuditHandler *handler.AuditHandler
 	// AssetHandler 提供资产与契约生命周期接口（M2）。
 	AssetHandler *handler.AssetHandler
+	// TaskHandler 提供用户面任务/run/Agent 管理接口（M3）。
+	TaskHandler *handler.TaskHandler
+	// AgentHandler 提供机器面接口（M3）。
+	AgentHandler *handler.AgentHandler
+	// AgentAuth 为机器面提供凭证解析（M3）。
+	AgentAuth middleware.AgentAuthenticator
 	// Audit 为写操作记录 HTTP 级审计（11 §4.2）。
 	Audit middleware.AuditRecorder
 }
@@ -117,11 +124,40 @@ func New(opts Options) *gin.Engine {
 	// TODO(M4): /api/v1/qc/*
 	// TODO(M5): /api/v1/qc/packages/*、/api/v1/task-logs/*
 
-	// ---- 机器面（M3 起：claim/结果/心跳/日志；契约见 14 §4.4~§4.7、16 §三）----
-	agentV1 := engine.Group("/agent/v1")
-	// TODO(M3): AgentAuth 中间件 + /runs/*、/tasks:claim、/capture-results、/heartbeat、/logs
+	// M3：用户面任务编排与 Agent 管理
+	if opts.TaskHandler != nil && opts.Auth != nil {
+		taskGroup := apiV1.Group("", middleware.AuthMiddleware(opts.Auth))
+		taskGroup.POST("/tasks/dispatch", middleware.RequirePermission("task:dispatch"), opts.TaskHandler.Dispatch)
+		taskGroup.GET("/runs", middleware.RequirePermission("task:view"), opts.TaskHandler.ListRuns)
+		taskGroup.GET("/runs/:run_id", middleware.RequirePermission("task:view"), opts.TaskHandler.GetRun)
+		taskGroup.POST("/runs/:run_id/cancel", middleware.RequirePermission("task:cancel"), opts.TaskHandler.CancelRun)
+		// 注册码在 Agent 存在之前签发（绑定 tenant_id + agent_name），故不挂 agent_id 路径参数。
+		taskGroup.POST("/agents/enrollment", middleware.RequirePermission("agent:register"), opts.TaskHandler.CreateEnrollment)
+		taskGroup.POST("/agents/:agent_id/revoke", middleware.RequirePermission("agent:revoke"), opts.TaskHandler.RevokeAgent)
+	}
 
-	_ = agentV1
+	// ---- 机器面（14 §4.3~§4.6、16 §三）：独立凭证通道，不接收用户 JWT ----
+	agentV1 := engine.Group("/agent/v1")
+	// 引导接口：无凭证，靠一次性 enrollment_token 防护（16 §3.1）。
+	if opts.AgentHandler != nil {
+		agentV1.POST("/register", opts.AgentHandler.Register)
+	}
+	if opts.AgentHandler != nil && opts.AgentAuth != nil {
+		agentSecured := agentV1.Group("", middleware.AgentAuthMiddleware(opts.AgentAuth))
+		// 心跳：吊销后仍可用（排空状态机，16 §3.3）。
+		agentSecured.POST("/heartbeat", opts.AgentHandler.Heartbeat)
+		// 业务端点：需凭证有效且未被吊销、非 offline。
+		active := agentSecured.Group("", middleware.RequireAgentNotRevoked(), middleware.RequireAgentActive())
+		active.POST("/tasks:claim", opts.AgentHandler.Claim)
+		active.POST("/capture-results", opts.AgentHandler.SubmitResult)
+		active.POST("/runs/:run_id/accept", opts.AgentHandler.HandleRunLifecycle(service.RunAccept))
+		active.POST("/runs/:run_id/reject", opts.AgentHandler.HandleRunLifecycle(service.RunReject))
+		active.POST("/runs/:run_id/complete", opts.AgentHandler.HandleRunLifecycle(service.RunComplete))
+		active.POST("/runs/:run_id/failed", opts.AgentHandler.HandleRunLifecycle(service.RunFailed))
+		active.POST("/runs/:run_id/progress", opts.AgentHandler.HandleRunLifecycle(service.RunAccept))
+		// TODO(M4/M5): /agent/v1/workflows/register、/agent/v1/logs（日志链路随 11 号落地）
+	}
+
 	return engine
 }
 

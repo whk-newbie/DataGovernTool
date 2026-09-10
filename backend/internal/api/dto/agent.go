@@ -1,0 +1,245 @@
+// Package dto 的机器面（/agent/v1）与任务面传输对象（14 §4）。
+package dto
+
+import (
+	"time"
+
+	"github.com/whk-newbie/data-governance-platform/backend/internal/domain/entity"
+)
+
+// AgentRegisterRequest 是 POST /agent/v1/register 请求体（16 §3.1）。
+type AgentRegisterRequest struct {
+	EnrollmentToken string `json:"enrollment_token" binding:"required"`
+	AgentName       string `json:"agent_name" binding:"max=100"`
+	DisplayName     string `json:"display_name" binding:"max=200"`
+	ImageVersion    string `json:"image_version" binding:"max=50"`
+}
+
+// AgentRegisterResponse 返回 per-agent API Key（仅此一次）。
+type AgentRegisterResponse struct {
+	AgentID   int64     `json:"agent_id"`
+	TenantID  int64     `json:"tenant_id"`
+	AgentName string    `json:"agent_name"`
+	AuthType  string    `json:"auth_type"`
+	APIKey    string    `json:"api_key"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// ClaimTaskRequest 是 POST /agent/v1/tasks:claim 请求体（14 §4.4）。
+//
+// 注意：不含 agent_id —— 身份以凭证为准（16 §3.2 S-3）。
+type ClaimTaskRequest struct {
+	RunID          int64  `json:"run_id" binding:"required"`
+	CaptureBatchID int64  `json:"capture_batch_id" binding:"required"`
+	WorkflowCode   string `json:"workflow_code" binding:"required,max=100"`
+}
+
+// ClaimTaskResponse 是领取结果（空队列返回 task=null）。
+type ClaimTaskResponse struct {
+	Task *TaskItemResponse `json:"task"`
+}
+
+// TaskItemResponse 是任务条目（14 §4.4 TaskItem）。
+type TaskItemResponse struct {
+	ID             int64          `json:"id"`
+	AttemptNo      int            `json:"attempt_no"`
+	Payload        map[string]any `json:"payload"`
+	LeaseToken     string         `json:"lease_token"`
+	LeaseExpiresAt time.Time      `json:"lease_expires_at"`
+	TaskName       string         `json:"task_name,omitempty"`
+}
+
+// NewTaskItemResponse 转换任务条目。
+func NewTaskItemResponse(item entity.TaskQueueItem) TaskItemResponse {
+	response := TaskItemResponse{
+		ID:        item.ID,
+		AttemptNo: item.AttemptCount,
+		Payload:   item.Payload,
+		TaskName:  item.TaskName,
+	}
+	if item.LeaseToken != nil {
+		response.LeaseToken = *item.LeaseToken
+	}
+	if item.LeaseExpiresAt != nil {
+		response.LeaseExpiresAt = *item.LeaseExpiresAt
+	}
+	return response
+}
+
+// SubmitResultRequest 是 POST /agent/v1/capture-results 请求体（14 §4.5）。
+type SubmitResultRequest struct {
+	QueueItemID     int64          `json:"queue_item_id" binding:"required"`
+	AttemptNo       int            `json:"attempt_no" binding:"required"`
+	LeaseToken      string         `json:"lease_token" binding:"required"`
+	Outcome         string         `json:"outcome" binding:"required"`
+	SourceData      map[string]any `json:"source_data"`
+	SourceSystem    string         `json:"source_system" binding:"max=100"`
+	SourceRecordID  string         `json:"source_record_id" binding:"max=200"`
+	ErrorMessage    string         `json:"error_message"`
+	ExecutionTimeMs int            `json:"execution_time_ms"`
+}
+
+// SubmitResultResponse 是结果提交响应（14 §4.5）。
+type SubmitResultResponse struct {
+	TaskResultID int64  `json:"task_result_id"`
+	Accepted     bool   `json:"accepted"`
+	IsFinal      bool   `json:"is_final"`
+	Reason       string `json:"reason,omitempty"`
+}
+
+// HeartbeatRequest 是 POST /agent/v1/heartbeat 请求体（14 §4.6）。
+type HeartbeatRequest struct {
+	Status              string              `json:"status"`
+	CurrentRunID        *int64              `json:"current_run_id"`
+	ProcessCount        int                 `json:"process_count"`
+	WorkflowCode        string              `json:"workflow_code" binding:"max=100"`
+	CPUUsagePercent     *float64            `json:"cpu_usage_percent"`
+	MemoryUsageMB       *int64              `json:"memory_usage_mb"`
+	BrowserProcessCount int                 `json:"browser_process_count"`
+	Workers             []WorkerStatRequest `json:"workers"`
+}
+
+// WorkerStatRequest 是 worker 级心跳（14 §4.8）。
+type WorkerStatRequest struct {
+	WorkerID            int        `json:"worker_id" binding:"required"`
+	Status              string     `json:"status"`
+	CPUPercent          *float64   `json:"cpu_percent"`
+	MemoryMB            *int64     `json:"memory_mb"`
+	BrowserProcessCount int        `json:"browser_process_count"`
+	TasksExecuted       int        `json:"tasks_executed"`
+	TasksSucceeded      int        `json:"tasks_succeeded"`
+	TasksFailed         int        `json:"tasks_failed"`
+	StartedAt           *time.Time `json:"started_at"`
+	CompletedAt         *time.Time `json:"completed_at"`
+}
+
+// ToWorkerStats 转换 worker 统计（agent_id/run_id 由服务端填充）。
+func ToWorkerStats(requests []WorkerStatRequest) []entity.WorkerStat {
+	workers := make([]entity.WorkerStat, 0, len(requests))
+	for _, item := range requests {
+		workers = append(workers, entity.WorkerStat{
+			WorkerID:            item.WorkerID,
+			Status:              item.Status,
+			CPUPercent:          item.CPUPercent,
+			MemoryMB:            item.MemoryMB,
+			BrowserProcessCount: item.BrowserProcessCount,
+			TasksExecuted:       item.TasksExecuted,
+			TasksSucceeded:      item.TasksSucceeded,
+			TasksFailed:         item.TasksFailed,
+			StartedAt:           item.StartedAt,
+			CompletedAt:         item.CompletedAt,
+		})
+	}
+	return workers
+}
+
+// RunLifecycleRequest 是 run 生命周期回调请求体（14 §4.3）。
+type RunLifecycleRequest struct {
+	AgentID        int64  `json:"agent_id"` // 冗余展示，服务端以凭证为准
+	Reason         string `json:"reason"`
+	CompletedCount int    `json:"completed_count"`
+	FailedCount    int    `json:"failed_count"`
+}
+
+// DispatchRequest 是 POST /api/v1/tasks/dispatch 请求体（14 §4.1）。
+type DispatchRequest struct {
+	IdempotencyKey    string `json:"idempotency_key" binding:"required,max=100"`
+	WorkflowCode      string `json:"workflow_code" binding:"required,max=100"`
+	WorkflowVersion   string `json:"workflow_version" binding:"required,max=50"`
+	AgentID           int64  `json:"agent_id" binding:"required"`
+	BusinessBatchName string `json:"business_batch_name" binding:"required,max=200"`
+	CaptureBatchName  string `json:"capture_batch_name" binding:"required,max=200"`
+
+	AgentExecutionConfig  AgentExecutionConfigRequest `json:"agent_execution_config" binding:"required"`
+	WorkflowRuntimeConfig map[string]any              `json:"workflow_runtime_config"`
+	DataSource            DataSourceRequest           `json:"data_source" binding:"required"`
+}
+
+// AgentExecutionConfigRequest 是统一执行配置（14 §4.1 R-4）。
+type AgentExecutionConfigRequest struct {
+	ProcessCount       int `json:"process_count" binding:"required,min=1,max=32"`
+	TaskTimeoutSeconds int `json:"task_timeout_seconds" binding:"required,min=30"`
+	MaxRetries         int `json:"max_retries" binding:"max=10"`
+}
+
+// DataSourceRequest 是下发数据源（14 §4.1；items 由文件解析/查询结果填充）。
+type DataSourceRequest struct {
+	Type         string            `json:"type" binding:"required"`
+	FileID       int64             `json:"file_id"`
+	QueryParams  map[string]any    `json:"query_params"`
+	SourceSystem string            `json:"source_system" binding:"max=100"`
+	Items        []TaskSpecRequest `json:"items" binding:"required,min=1,dive"`
+}
+
+// TaskSpecRequest 是单条任务规格。
+type TaskSpecRequest struct {
+	TaskName string         `json:"task_name" binding:"max=200"`
+	Payload  map[string]any `json:"payload" binding:"required"`
+}
+
+// RunResponse 是 run 视图。
+type RunResponse struct {
+	RunID            int64      `json:"run_id"`
+	RunNo            string     `json:"run_no"`
+	TenantID         int64      `json:"tenant_id"`
+	AgentID          int64      `json:"agent_id"`
+	ExecutionBatchID int64      `json:"execution_batch_id"`
+	Status           string     `json:"status"`
+	SourceSystem     string     `json:"source_system,omitempty"`
+	CompletedCount   int        `json:"completed_count"`
+	FailedCount      int        `json:"failed_count"`
+	ErrorMessage     string     `json:"error_message,omitempty"`
+	AcceptedAt       *time.Time `json:"accepted_at,omitempty"`
+	StartedAt        *time.Time `json:"started_at,omitempty"`
+	CompletedAt      *time.Time `json:"completed_at,omitempty"`
+	CreatedAt        time.Time  `json:"created_at"`
+}
+
+// NewRunResponse 转换 run。
+func NewRunResponse(run entity.TaskRun) RunResponse {
+	return RunResponse{
+		RunID:            run.ID,
+		RunNo:            run.RunNo,
+		TenantID:         run.TenantID,
+		AgentID:          run.AgentID,
+		ExecutionBatchID: run.ExecutionBatchID,
+		Status:           run.Status,
+		SourceSystem:     run.SourceSystem,
+		CompletedCount:   run.CompletedCount,
+		FailedCount:      run.FailedCount,
+		ErrorMessage:     run.ErrorMessage,
+		AcceptedAt:       run.AcceptedAt,
+		StartedAt:        run.StartedAt,
+		CompletedAt:      run.CompletedAt,
+		CreatedAt:        run.CreatedAt,
+	}
+}
+
+// EnrollmentRequest 是 POST /api/v1/agents/{agent_id}/enrollment 请求体。
+type EnrollmentRequest struct {
+	TenantID   int64  `json:"tenant_id" binding:"required"`
+	AgentName  string `json:"agent_name" binding:"required,max=100"`
+	AuthType   string `json:"auth_type" binding:"max=20"`
+	TTLMinutes int    `json:"ttl_minutes"`
+}
+
+// RevokeAgentRequest 是 POST /api/v1/agents/{agent_id}/revoke 请求体。
+type RevokeAgentRequest struct {
+	TenantID int64  `json:"tenant_id" binding:"required"`
+	Reason   string `json:"reason" binding:"max=500"`
+}
+
+// TaskSpecView 是任务规格的 DTO 形态（与 service.TaskSpec 结构一致，由 handler 转换）。
+type TaskSpecView struct {
+	TaskName string         `json:"task_name"`
+	Payload  map[string]any `json:"payload"`
+}
+
+// ToTaskSpecViews 转换任务规格。
+func ToTaskSpecViews(requests []TaskSpecRequest) []TaskSpecView {
+	specs := make([]TaskSpecView, 0, len(requests))
+	for _, item := range requests {
+		specs = append(specs, TaskSpecView{TaskName: item.TaskName, Payload: item.Payload})
+	}
+	return specs
+}

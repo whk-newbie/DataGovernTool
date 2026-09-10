@@ -22,9 +22,11 @@ import (
 	"github.com/whk-newbie/data-governance-platform/backend/internal/api/middleware"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/api/router"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/config"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/executor"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/database"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/logger"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/metrics"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/mq"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/secret"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/token"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/repository"
@@ -98,7 +100,7 @@ func run(configPath string) error {
 	}
 
 	// M1：认证与审计装配。依赖不可用时对应路由不注册（fail-closed，不降级为无鉴权）。
-	authHandler, auditHandler, assetHandler, tokenManager, auditService := buildAuthStack(cfg, log, postgres, pgErr, redisClient, redisErr)
+	authHandler, auditHandler, assetHandler, taskHandler, agentHandler, tokenManager, auditService, agentAuth := buildAuthStack(cfg, log, postgres, pgErr, redisClient, redisErr)
 
 	var auditRecorder middleware.AuditRecorder
 	if auditService != nil {
@@ -114,8 +116,18 @@ func run(configPath string) error {
 		AuthHandler:  authHandler,
 		AuditHandler: auditHandler,
 		AssetHandler: assetHandler,
+		TaskHandler:  taskHandler,
+		AgentHandler: agentHandler,
+		AgentAuth:    agentAuth,
 		Audit:        auditRecorder,
 	})
+
+	// M3：收敛执行器与周期调度（18 §三；多实例以 advisory lock 保证互斥）。
+	convergence := buildConvergenceExecutor(cfg, log, postgres, pgErr)
+	var stopScheduler func()
+	if convergence != nil {
+		stopScheduler = convergence.StartScheduler(ctx)
+	}
 
 	server := &http.Server{
 		Addr:         cfg.Server.Addr(),
@@ -150,6 +162,9 @@ func run(configPath string) error {
 	}
 
 	<-shutdownDone
+	if stopScheduler != nil {
+		stopScheduler()
+	}
 	// 审计队列排空：确保退出前的审计不丢失（11 §4.6 追加写语义）。
 	if auditService != nil {
 		auditService.Close()
@@ -201,17 +216,17 @@ func buildAuthStack(
 	pgErr error,
 	redisClient *database.Redis,
 	redisErr error,
-) (*handler.AuthHandler, *handler.AuditHandler, *handler.AssetHandler, *token.Manager, *service.AuditService) {
+) (*handler.AuthHandler, *handler.AuditHandler, *handler.AssetHandler, *handler.TaskHandler, *handler.AgentHandler, *token.Manager, *service.AuditService, *service.AgentAuthService) {
 	if pgErr != nil || postgres == nil || postgres.Pool == nil {
 		log.Warn("PostgreSQL 不可用，M1 认证与审计路由未启用")
-		return nil, nil, nil, nil, nil
+		return nil, nil, nil, nil, nil, nil, nil, nil
 	}
 
 	resolver := secret.Resolver{AllowLiteral: cfg.Server.Mode == "debug"}
 	rawSecret, err := resolver.Resolve(cfg.Auth.JWT.SecretRef)
 	if err != nil {
 		log.Error("JWT 密钥不可用，M1 认证路由未启用", slog.String("secret_ref", cfg.Auth.JWT.SecretRef), slog.Any("error", err))
-		return nil, nil, nil, nil, nil
+		return nil, nil, nil, nil, nil, nil, nil, nil
 	}
 	tokenManager, err := token.NewManager(token.Config{
 		Issuer:     cfg.Auth.JWT.Issuer,
@@ -221,7 +236,7 @@ func buildAuthStack(
 	})
 	if err != nil {
 		log.Error("JWT 配置非法，M1 认证路由未启用", slog.Any("error", err))
-		return nil, nil, nil, nil, nil
+		return nil, nil, nil, nil, nil, nil, nil, nil
 	}
 
 	identityRepo := repository.NewIdentityRepository()
@@ -241,9 +256,36 @@ func buildAuthStack(
 	assetRepo := repository.NewAssetRepository()
 	assetService := service.NewAssetService(postgres.Pool, assetRepo, cfg.Contract, log)
 
+	// M3：机器身份、任务编排与发件箱（MQ 未配置时退化为 Noop，消息留在 outbox 由 relay 补发）。
+	publisher := mq.New(cfg.RabbitMQ.URL, cfg.RabbitMQ.Exchange, cfg.RabbitMQ.QueuePrefix, log)
+	agentRepo := repository.NewAgentRepository()
+	taskRepo := repository.NewTaskRepository()
+	agentAuthService := service.NewAgentAuthService(postgres.Pool, agentRepo, cfg.Auth, log)
+	taskService := service.NewTaskService(postgres.Pool, taskRepo, agentRepo, assetRepo, identityRepo,
+		publisher, cfg.Lease, log)
+
 	return handler.NewAuthHandler(authService, identityRepo, postgres),
 		handler.NewAuditHandler(auditService),
 		handler.NewAssetHandler(assetService),
+		handler.NewTaskHandler(taskService, agentAuthService),
+		handler.NewAgentHandler(agentAuthService, taskService),
 		tokenManager,
-		auditService
+		auditService,
+		agentAuthService
+}
+
+// buildConvergenceExecutor 装配收敛执行器（18 §三）。
+func buildConvergenceExecutor(
+	cfg *config.Config,
+	log *slog.Logger,
+	postgres *database.Postgres,
+	pgErr error,
+) *executor.ConvergenceExecutor {
+	if pgErr != nil || postgres == nil || postgres.Pool == nil {
+		log.Warn("PostgreSQL 不可用，收敛执行器未启动")
+		return nil
+	}
+	publisher := mq.New(cfg.RabbitMQ.URL, cfg.RabbitMQ.Exchange, cfg.RabbitMQ.QueuePrefix, log)
+	return executor.NewConvergenceExecutor(postgres.Pool, repository.NewTaskRepository(),
+		repository.NewAgentRepository(), publisher, cfg.Scheduler, cfg.Alerts, log)
 }
