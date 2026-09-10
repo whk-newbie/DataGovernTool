@@ -175,6 +175,20 @@ Agent 心跳超时置 offline。消息**先落库再发 MQ**，MQ 不可用时�
 闭环：`QC 问题 → 补救批次/项 → 提交+校验 → 执行回填 → 复检结算`。
 **stale 保护**：源记录缺失或契约版本变化时拒绝写入并标记 `stale`（保留证据，不覆盖新数据）。
 
+## 已实现接口（M5：规则包导入导出）
+
+| 方法 | 路径 | 权限 | 说明 |
+| --- | --- | --- | --- |
+| POST | `/api/v1/qc/packages/import` | `qc_package:import` | 上传并预览规则包（multipart `file` 或原始 YAML 包体） |
+| GET | `/api/v1/qc/packages/imports` / `{id}` | `qc_package:preview` | 导入批次列表 / 详情 |
+| POST | `/api/v1/qc/packages/imports/{id}/apply?preview_token=` | `qc_package:import` | 确认执行，落**草稿**规则/组/模板 |
+| POST | `/api/v1/qc/packages/export` | `qc_package:export` | 导出已发布对象为 YAML 包（含字段依赖） |
+| GET | `/api/v1/qc/packages/exports` | `qc_package:export` | 导出作业列表 |
+
+预览阶段返回：`static_check_status`、`field_check_status`（`verified`/`missing_fields`/`asset_missing` + 逐资产缺失清单）、
+`conflict_analysis`（`will_create`/`new_version`）与 30 分钟有效期的 `preview_token`（确认执行必须携带）。
+`strict_field_check=true` 时字段核验未通过即整包拒绝。导入只产生 **draft**，发布仍需走 21 号闸口。
+
 ## 本地开发（不使用容器运行后端）
 
 ```bash
