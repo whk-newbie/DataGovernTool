@@ -44,6 +44,8 @@ type Options struct {
 	QcHandler *handler.QcHandler
 	// TaskLogHandler 提供运行日志上报/检索/SSE（M5）。
 	TaskLogHandler *handler.TaskLogHandler
+	// FillHandler 提供回填（补救）闭环接口（M5）。
+	FillHandler *handler.FillHandler
 	// Audit 为写操作记录 HTTP 级审计（11 §4.2）。
 	Audit middleware.AuditRecorder
 }
@@ -140,6 +142,16 @@ func New(opts Options) *gin.Engine {
 		logGroup := apiV1.Group("", middleware.AuthMiddleware(opts.Auth))
 		logGroup.GET("/task-logs", middleware.RequirePermission("task_log:view"), opts.TaskLogHandler.List)
 		logGroup.GET("/task-logs/stream", middleware.RequirePermission("task_log:view"), opts.TaskLogHandler.Stream)
+		// M5：回填（补救）闭环（03 §6）
+		if opts.FillHandler != nil {
+			fillGroup := apiV1.Group("", middleware.AuthMiddleware(opts.Auth))
+			fillGroup.POST("/fill/batches", middleware.RequirePermission("qc_issue:resolve"), opts.FillHandler.CreateBatch)
+			fillGroup.GET("/fill/batches", middleware.RequirePermission("qc_issue:view"), opts.FillHandler.ListBatches)
+			fillGroup.GET("/fill/batches/:batch_id", middleware.RequirePermission("qc_issue:view"), opts.FillHandler.GetBatch)
+			fillGroup.POST("/fill/batches/:batch_id/values", middleware.RequirePermission("qc_issue:resolve"), opts.FillHandler.SubmitValues)
+			fillGroup.POST("/fill/batches/:batch_id/execute", middleware.RequirePermission("qc_issue:resolve"), opts.FillHandler.ExecuteFill)
+			fillGroup.POST("/fill/batches/:batch_id/recheck", middleware.RequirePermission("qc_run:execute"), opts.FillHandler.Recheck)
+		}
 		// TODO(M5): /api/v1/qc/packages/*（规则包导入导出）、/api/v1/task-logs/export
 	}
 

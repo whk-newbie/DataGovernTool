@@ -183,6 +183,12 @@ func (s *QcRunService) RunQc(ctx context.Context, input RunQcInput) (*RunQcResul
 	if err != nil {
 		return nil, err
 	}
+	// alias → asset_code 反向映射：规则 SQL 未返回 asset_code 时据引用资产补齐
+	// （qc_issues.asset_code 是回填/复检的定位依据，不能为空）。
+	aliasAsset := make(map[string]string, len(bindings))
+	for _, binding := range bindings {
+		aliasAsset[binding.AssetAlias] = binding.AssetCode
+	}
 	// 机构范围语义（19 §4.2 / 20 §六）：
 	//   nil（未限制）→ 展开为本租户全部机构 = 全租户可见；
 	//   非 nil 空切片 → 无任何机构范围 = 缺省拒绝（越权/未授权会话查不到数据）。
@@ -261,7 +267,7 @@ func (s *QcRunService) RunQc(ctx context.Context, input RunQcInput) (*RunQcResul
 	}
 
 	for _, rule := range rules {
-		ruleResult := s.runSingleRule(ctx, rule, scope, input, runID, mode, maxIssues, totalChecked)
+		ruleResult := s.runSingleRule(ctx, rule, scope, input, runID, mode, maxIssues, totalChecked, aliasAsset)
 		result.RuleResults = append(result.RuleResults, ruleResult)
 		result.TotalIssues += ruleResult.IssueCount
 		if ruleResult.Status == "failed" {
@@ -300,6 +306,7 @@ func (s *QcRunService) runSingleRule(
 	mode string,
 	maxIssues int,
 	totalChecked int,
+	aliasAsset map[string]string,
 ) QcRuleResult {
 	result := QcRuleResult{RuleVersionID: rule.ID, RuleCode: rule.RuleCode, Status: "success"}
 
@@ -323,6 +330,23 @@ func (s *QcRunService) runSingleRule(
 		result.Status = "failed"
 		result.Error = err.Error()
 		return result
+	}
+
+	// asset_code 补齐：优先用规则返回值，缺失时按编译期引用资产推导；
+	// 一个规则引用多个资产且未标注 asset_code 时取首个并告警（12 §5.3 字段依赖建议显式标注）。
+	for index := range rows {
+		if rows[index].AssetCode != "" {
+			continue
+		}
+		if len(compiled.ReferencedAssets) == 1 {
+			rows[index].AssetCode = aliasAsset[compiled.ReferencedAssets[0]]
+		} else if len(compiled.ReferencedAssets) > 1 {
+			rows[index].AssetCode = aliasAsset[compiled.ReferencedAssets[0]]
+			s.log.Warn("规则引用多个资产但未返回 asset_code，已取首个引用资产",
+				slog.String("rule_code", rule.RuleCode),
+				slog.String("assets", strings.Join(compiled.ReferencedAssets, ",")),
+			)
+		}
 	}
 	result.IssueCount = len(rows)
 	result.ExecutionMs = compiled.EstimatedTimeMs

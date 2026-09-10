@@ -357,6 +357,7 @@ func actorFrom(c *gin.Context) service.Actor {
 		actor.UserID = claims.UserID
 		actor.Username = claims.Username
 		actor.TenantID = claims.TenantID
+		actor.OrgUnitIDs = claims.OrgUnitScopes
 	}
 	return actor
 }
