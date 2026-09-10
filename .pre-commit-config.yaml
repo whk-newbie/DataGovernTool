@@ -1,0 +1,38 @@
+# 提交前门禁（见 30-development-plan.md §3.4）
+# 安装：pip install pre-commit && pre-commit install --hook-type pre-commit --hook-type commit-msg
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v4.6.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-merge-conflict
+      - id: check-added-large-files
+        args: ["--maxkb=2048"]
+
+  # Go：格式化与静态检查（在 backend 目录执行）
+  - repo: local
+    hooks:
+      - id: gofmt
+        name: gofmt
+        entry: bash -c 'cd backend && gofmt -l -w .'
+        language: system
+        files: ^backend/.*\.go$
+      - id: goimports
+        name: goimports
+        entry: bash -c 'cd backend && goimports -l -w .'
+        language: system
+        files: ^backend/.*\.go$
+      - id: golangci-lint
+        name: golangci-lint
+        entry: bash -c 'cd backend && golangci-lint run ./...'
+        language: system
+        files: ^backend/.*\.go$
+        pass_filenames: false
+
+      # 提交信息规范：Conventional Commits（英文 type/scope + 中文简述）
+      - id: commit-msg-convention
+        name: commit-msg convention
+        entry: scripts/check_commit_msg.sh
+        language: system
+        stages: [commit-msg]
