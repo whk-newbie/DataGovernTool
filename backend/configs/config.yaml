@@ -98,6 +98,14 @@ metrics:
   enabled: true
   path: /metrics
 
+qc:
+  # 05 §八 执行层：单语句超时（秒）
+  default_timeout_seconds: 300
+  # 02 §5.11：单次运行问题数上限（超过截断并告警）
+  default_max_issues: 10000
+  # 05 §六 沙盒试跑采样上限
+  sandbox_sample_limit: 100
+
 contract:
   # 06 §十五：兼容变更（patch/minor）自动发布并执行 DDL；Major 永远人工 review
   auto_publish_compatible: true

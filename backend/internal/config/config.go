@@ -32,6 +32,7 @@ type Config struct {
 	Metrics      MetricsConfig      `yaml:"metrics"`
 	Compliance   ComplianceConfig   `yaml:"compliance"`
 	Contract     ContractConfig     `yaml:"contract"`
+	Qc           QcConfig           `yaml:"qc"`
 	ImportExport ImportExportConfig `yaml:"import_export"`
 }
 
@@ -192,6 +193,16 @@ type ContractConfig struct {
 	MaxFieldsPerContract int `yaml:"max_fields_per_contract"`
 }
 
+// QcConfig 是质控执行策略（05 §六 沙盒 / 02 §5.9 qc_runs）。
+type QcConfig struct {
+	// DefaultTimeoutSeconds 单次质控执行的语句超时（05 §八 执行层）。
+	DefaultTimeoutSeconds int `yaml:"default_timeout_seconds"`
+	// DefaultMaxIssues 单次运行问题数上限（超过即截断并告警，02 §5.11）。
+	DefaultMaxIssues int `yaml:"default_max_issues"`
+	// SandboxSampleLimit 沙盒试跑采样上限（05 §六）。
+	SandboxSampleLimit int `yaml:"sandbox_sample_limit"`
+}
+
 // ImportExportConfig 是规则包导入导出参数（12 §十三）。
 type ImportExportConfig struct {
 	MaxFileBytes    int64         `yaml:"max_file_bytes"`
@@ -272,6 +283,15 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Auth.JWT.RefreshTTL == 0 {
 		c.Auth.JWT.RefreshTTL = 7 * 24 * time.Hour
+	}
+	if c.Qc.DefaultTimeoutSeconds == 0 {
+		c.Qc.DefaultTimeoutSeconds = 300
+	}
+	if c.Qc.DefaultMaxIssues == 0 {
+		c.Qc.DefaultMaxIssues = 10000
+	}
+	if c.Qc.SandboxSampleLimit == 0 {
+		c.Qc.SandboxSampleLimit = 100
 	}
 	if c.Contract.MaxFieldsPerContract == 0 {
 		c.Contract.MaxFieldsPerContract = 300
