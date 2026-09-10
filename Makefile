@@ -1,0 +1,83 @@
+# RPA 数据治理平台 —— 仓库根 Makefile
+# 规范见 30-development-plan.md；后端优先，命令默认作用于 backend/
+SHELL := /usr/bin/env bash
+
+BACKEND_DIR := backend
+MIGRATIONS_DIR := $(BACKEND_DIR)/migrations
+
+# 工作区内 Go 缓存（沙箱/离线友好；可被外部环境变量覆盖）
+GO            ?= go
+GOMODCACHE    ?= $(CURDIR)/.cache/gomod
+GOCACHE       ?= $(CURDIR)/.cache/gobuild
+export GOMODCACHE GOCACHE
+
+.DEFAULT_GOAL := help
+
+.PHONY: help
+help: ## 显示可用命令
+	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
+
+# ---------- 依赖环境 ----------
+.PHONY: dev-up
+dev-up: ## 启动开发依赖（PG15/Redis/Mongo 核心三件套）
+	docker compose -f deploy/docker-compose.dev.yml up -d
+	@echo "依赖已启动；健康检查：docker compose -f deploy/docker-compose.dev.yml ps"
+
+.PHONY: dev-up-full
+dev-up-full: ## 启动全部开发依赖（含 RabbitMQ/MinIO/Vault，需可拉取镜像）
+	docker compose -f deploy/docker-compose.dev.yml --profile full up -d
+	@echo "完整依赖已启动（MQ/MinIO/Vault 见 15672/9001/8200 端口）"
+
+.PHONY: dev-down
+dev-down: ## 停止开发依赖（保留数据卷）
+	docker compose -f deploy/docker-compose.dev.yml --profile full down
+
+.PHONY: dev-reset
+dev-reset: ## 停止依赖并清空数据卷（危险：仅本地）
+	docker compose -f deploy/docker-compose.dev.yml down -v
+
+# ---------- 构建与运行 ----------
+.PHONY: build
+build: ## 编译后端二进制到 backend/bin/server
+	cd $(BACKEND_DIR) && $(GO) build -trimpath -o bin/server ./cmd/server
+
+.PHONY: run
+run: ## 本地运行后端（读取 configs/config.yaml）
+	cd $(BACKEND_DIR) && $(GO) run ./cmd/server -config configs/config.yaml
+
+.PHONY: tidy
+tidy: ## 整理 go.mod/go.sum
+	cd $(BACKEND_DIR) && $(GO) mod tidy
+
+# ---------- 数据库迁移（forward-only，见 29-table-inventory-migrations.md） ----------
+.PHONY: migrate-up
+migrate-up: ## 执行全部迁移
+	cd $(BACKEND_DIR) && $(GO) run ./cmd/migrate -config configs/config.yaml up
+
+.PHONY: migrate-down
+migrate-down: ## 回滚一步（仅本地开发；生产用补偿迁移）
+	cd $(BACKEND_DIR) && $(GO) run ./cmd/migrate -config configs/config.yaml down 1
+
+.PHONY: migrate-version
+migrate-version: ## 查看当前迁移版本
+	cd $(BACKEND_DIR) && $(GO) run ./cmd/migrate -config configs/config.yaml version
+
+# ---------- 质量门禁 ----------
+.PHONY: fmt
+fmt: ## 格式化 Go 代码
+	cd $(BACKEND_DIR) && gofmt -l -w . && goimports -l -w .
+
+.PHONY: lint
+lint: ## 静态检查
+	cd $(BACKEND_DIR) && $(GO) vet ./... && golangci-lint run ./...
+
+.PHONY: test
+test: ## 单元测试（含竞态）
+	cd $(BACKEND_DIR) && $(GO) test -race -count=1 ./...
+
+.PHONY: test-integration
+test-integration: ## 集成测试（需 dev-up 提供依赖）
+	cd $(BACKEND_DIR) && $(GO) test -tags=integration -count=1 ./tests/integration/...
+
+.PHONY: check
+check: fmt lint test ## 提交前完整检查
