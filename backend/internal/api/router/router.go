@@ -46,6 +46,8 @@ type Options struct {
 	TaskLogHandler *handler.TaskLogHandler
 	// FillHandler 提供回填（补救）闭环接口（M5）。
 	FillHandler *handler.FillHandler
+	// QcPackageHandler 提供规则包导入导出接口（M5）。
+	QcPackageHandler *handler.QcPackageHandler
 	// Audit 为写操作记录 HTTP 级审计（11 §4.2）。
 	Audit middleware.AuditRecorder
 }
@@ -152,7 +154,17 @@ func New(opts Options) *gin.Engine {
 			fillGroup.POST("/fill/batches/:batch_id/execute", middleware.RequirePermission("qc_issue:resolve"), opts.FillHandler.ExecuteFill)
 			fillGroup.POST("/fill/batches/:batch_id/recheck", middleware.RequirePermission("qc_run:execute"), opts.FillHandler.Recheck)
 		}
-		// TODO(M5): /api/v1/qc/packages/*（规则包导入导出）、/api/v1/task-logs/export
+		// M5：规则包导入导出（12 §四/§5）
+		if opts.QcPackageHandler != nil {
+			packageGroup := apiV1.Group("", middleware.AuthMiddleware(opts.Auth))
+			packageGroup.POST("/qc/packages/import", middleware.RequirePermission("qc_package:import"), opts.QcPackageHandler.PreviewImport)
+			packageGroup.GET("/qc/packages/imports", middleware.RequirePermission("qc_package:preview"), opts.QcPackageHandler.ListImports)
+			packageGroup.GET("/qc/packages/imports/:import_batch_id", middleware.RequirePermission("qc_package:preview"), opts.QcPackageHandler.GetImport)
+			packageGroup.POST("/qc/packages/imports/:import_batch_id/apply", middleware.RequirePermission("qc_package:import"), opts.QcPackageHandler.ApplyImport)
+			packageGroup.POST("/qc/packages/export", middleware.RequirePermission("qc_package:export"), opts.QcPackageHandler.ExportPackage)
+			packageGroup.GET("/qc/packages/exports", middleware.RequirePermission("qc_package:export"), opts.QcPackageHandler.ListExports)
+		}
+		// TODO(M5 剩余): /api/v1/task-logs/export（日志导出）
 	}
 
 	// M3：用户面任务编排与 Agent 管理
