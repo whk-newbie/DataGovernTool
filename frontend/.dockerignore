@@ -1,0 +1,8 @@
+# 前端构建上下文裁剪
+node_modules/
+dist/
+.cache/
+npm-debug.log*
+*.md
+Dockerfile
+.dockerignore

@@ -17,6 +17,9 @@ vendor/
 .env
 .env.*
 !.env.example
+# 前端 Vite 环境文件不含密钥，按 Vite 约定入库（私有覆盖用 .env.local）
+!frontend/.env.development
+!frontend/.env.production
 *.pem
 *.key
 secrets/
