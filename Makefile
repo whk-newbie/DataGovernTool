@@ -41,9 +41,12 @@ dev-reset: ## 停止依赖并清空数据卷（危险：仅本地）
 build: ## 编译后端二进制到 backend/bin/server
 	cd $(BACKEND_DIR) && $(GO) build -trimpath -o bin/server ./cmd/server
 
+# 本地开发用 JWT 密钥（仅 debug 模式兜底；生产由 .env / Vault 注入）
+DEV_JWT_SECRET ?= dev-only-jwt-secret-please-override-in-production
+
 .PHONY: run
 run: ## 本地运行后端（读取 configs/config.yaml）
-	cd $(BACKEND_DIR) && $(GO) run ./cmd/server -config configs/config.yaml
+	cd $(BACKEND_DIR) && DGP_JWT_SECRET="$${DGP_JWT_SECRET:-$(DEV_JWT_SECRET)}" $(GO) run ./cmd/server -config configs/config.yaml
 
 .PHONY: tidy
 tidy: ## 整理 go.mod/go.sum

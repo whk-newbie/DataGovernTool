@@ -55,6 +55,33 @@ make docker-migrate               # 栈内执行迁移
 make docker-push REGISTRY=registry.example.com/dgp IMAGE_TAG=<sha>
 ```
 
+## 已实现接口（M1：身份、权限与审计）
+
+| 方法 | 路径 | 权限 | 说明 |
+| --- | --- | --- | --- |
+| POST | `/api/v1/auth/login` | 公开 | 登录，返回用户/租户/角色/权限/令牌对 |
+| POST | `/api/v1/auth/refresh` | 公开 | 刷新令牌（同会话轮换 jti，旧令牌即刻失效） |
+| POST | `/api/v1/auth/logout` | 登录态 | 按 `sid` 废止整会话 |
+| GET | `/api/v1/me` | 登录态 | 当前会话（权限与机构范围实时装载） |
+| GET | `/api/v1/permissions` | `system:role.manage` | 权限点目录（65 项，按资源分组） |
+| GET | `/api/v1/audit/logs` | `audit:view` | 请求级审计检索（action/username/时间范围分页） |
+| GET | `/api/v1/audit/objects` | `audit:view` | 对象变更历史（before/after/diff，M4 起写入） |
+
+**演示账号**（000008 种子，仅本地/演示环境，首次登录后请改密）：
+
+| 账号 | 默认口令 | 角色 | 数据范围 |
+| --- | --- | --- | --- |
+| `sysadmin` | `Platform@12345` | platform_admin（平台级） | 全租户 |
+| `admin` | `Admin@12345` | tenant_admin（demo 租户） | 全租户 |
+| `org_user` | `Admin@12345` | org_qc_user | 仅质控科（`org_unit_scopes` 裁剪） |
+
+JWT 密钥通过引用注入，配置文件只写 `secret_ref: env:DGP_JWT_SECRET`：
+
+```bash
+openssl rand -base64 48                 # 生成密钥
+export DGP_JWT_SECRET='<上面的值>'        # 本地：make run 已内置开发用默认值
+```
+
 ## 本地开发（不使用容器运行后端）
 
 ```bash
@@ -74,6 +101,12 @@ cd frontend && npm ci && npm run dev   # http://127.0.0.1:5173
 curl -s localhost:8080/healthz   # 存活
 curl -s localhost:8080/readyz    # 就绪（检查 PG/Redis/Mongo）
 curl -s localhost:8080/metrics   # Prometheus 指标
+
+# 6) M1 鉴权冒烟 + 集成测试（需 dev-up + migrate-up）
+TOKEN=$(curl -s -X POST localhost:8080/api/v1/auth/login -H 'Content-Type: application/json' \
+  -d '{"username":"admin","password":"Admin@12345"}' | python3 -c 'import sys,json;print(json.load(sys.stdin)["data"]["tokens"]["access_token"])')
+curl -s localhost:8080/api/v1/me -H "Authorization: Bearer $TOKEN"
+make test-integration
 ```
 
 ## 常用命令
@@ -85,7 +118,8 @@ curl -s localhost:8080/metrics   # Prometheus 指标
 | `make dev-up` / `dev-down` / `dev-reset` | 启停开发依赖 |
 | `make migrate-up` / `migrate-down` / `migrate-version` | 迁移（forward-only） |
 | `make build` / `run` | 构建 / 运行后端 |
-| `make fmt` / `lint` / `test` / `check` | 格式化 / 静态检查 / 测试 / 全量检查 |
+| `make fmt` / `lint` / `test` / `check` | 格式化 / 静态检查 / 单元测试 / 全量检查 |
+| `make test-integration` | 集成测试（M1 认证/权限/审计/RLS，需 dev-up + migrate-up） |
 | `make docker-build` / `docker-up` / `docker-down` | 镜像构建 / 全栈起停 |
 | `make docker-ps` / `docker-logs` / `docker-migrate` | 容器栈状态 / 日志 / 栈内迁移 |
 | `make compose-config` | 校验生产编排文件 |

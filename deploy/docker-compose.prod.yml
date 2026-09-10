@@ -96,6 +96,9 @@ services:
         DGP_REDIS_PASSWORD: ${REDIS_PASSWORD:-app}
         DGP_MONGO_URI: mongodb://${MONGO_USER:-app}:${MONGO_PASSWORD:-app}@mongo:27017/?authSource=admin
         DGP_MONGO_DATABASE: ${MONGO_DATABASE:-rpa_logs}
+        # 密钥引用：配置文件只写 env:DGP_JWT_SECRET，明文由环境注入（24 §三/§十四）
+        DGP_AUTH_JWT_SECRET_REF: env:DGP_JWT_SECRET
+        DGP_JWT_SECRET: ${JWT_SECRET:?JWT_SECRET 必须在 .env 中设置（openssl rand -base64 48）}
         TZ: ${TZ:-Asia/Shanghai}
     depends_on:
       postgres:
