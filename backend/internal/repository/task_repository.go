@@ -1,0 +1,711 @@
+package repository
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/whk-newbie/data-governance-platform/backend/internal/domain/entity"
+)
+
+// TaskRepository 访问任务队列、结果、运行与发件箱（01 §3.6~§3.12、14 §4、18 §三~§六）。
+type TaskRepository struct{}
+
+// NewTaskRepository 构造仓储。
+func NewTaskRepository() *TaskRepository { return &TaskRepository{} }
+
+// DispatchContext 是下发所需的批次上下文（已存在的部分）。
+type DispatchContext struct {
+	BusinessBatchID  int64
+	CaptureBatchID   int64
+	ExecutionBatchID int64
+	TaskRunID        int64
+	RunNo            string
+}
+
+// FindDispatchByIdempotencyKey 按幂等键查找已存在的下发结果（18 §6.3 F7）。
+//
+// 批次层级：business_batches → capture_batches → execution_batches → task_runs，
+// run 指针由 business_batches.task_run_id 落库（000011）。
+func (r *TaskRepository) FindDispatchByIdempotencyKey(ctx context.Context, tx pgx.Tx, tenantID int64, key string) (*DispatchContext, error) {
+	const query = `
+		SELECT b.id, cb.id, eb.id, r.id, COALESCE(r.run_no, '')
+		FROM business_batches b
+		JOIN capture_batches cb ON cb.business_batch_id = b.id
+		JOIN execution_batches eb ON eb.capture_batch_id = cb.id
+		JOIN task_runs r ON r.execution_batch_id = eb.id AND r.id = b.task_run_id
+		WHERE b.tenant_id = $1 AND b.idempotency_key = $2
+		ORDER BY b.id DESC
+		LIMIT 1`
+	var result DispatchContext
+	err := tx.QueryRow(ctx, query, tenantID, key).Scan(
+		&result.BusinessBatchID, &result.CaptureBatchID, &result.ExecutionBatchID, &result.TaskRunID, &result.RunNo)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("查询下发幂等记录失败: %w", err)
+	}
+	return &result, nil
+}
+
+// FindWorkflowVersion 查询已发布工作流版本。
+func (r *TaskRepository) FindWorkflowVersion(ctx context.Context, tx pgx.Tx, workflowCode, version string) (int64, error) {
+	const query = `
+		SELECT v.id
+		FROM workflow_versions v
+		JOIN workflow_definitions d ON d.id = v.workflow_definition_id
+		WHERE d.code = $1 AND v.version = $2
+		LIMIT 1`
+	var versionID int64
+	err := tx.QueryRow(ctx, query, workflowCode, version).Scan(&versionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	if err != nil {
+		return 0, fmt.Errorf("查询工作流版本失败: %w", err)
+	}
+	return versionID, nil
+}
+
+// InsertBusinessBatch 创建业务批次（带幂等键）。
+func (r *TaskRepository) InsertBusinessBatch(ctx context.Context, tx pgx.Tx, tenantID int64, orgUnitID *int64, batchNo, name, idempotencyKey, createdBy string) (int64, error) {
+	const query = `
+		INSERT INTO business_batches (tenant_id, org_unit_id, batch_no, name, idempotency_key, created_by)
+		VALUES ($1, $2, $3, $4, NULLIF($5, ''), NULLIF($6, ''))
+		RETURNING id`
+	var id int64
+	if err := tx.QueryRow(ctx, query, tenantID, orgUnitID, batchNo, name, idempotencyKey, createdBy).Scan(&id); err != nil {
+		if isUniqueViolation(err) {
+			return 0, ErrConflict
+		}
+		return 0, fmt.Errorf("创建业务批次失败: %w", err)
+	}
+	return id, nil
+}
+
+// InsertCaptureBatch 创建采集批次。
+func (r *TaskRepository) InsertCaptureBatch(ctx context.Context, tx pgx.Tx, tenantID int64, orgUnitID *int64, businessBatchID int64, batchNo, name, createdBy string) (int64, error) {
+	const query = `
+		INSERT INTO capture_batches (tenant_id, org_unit_id, business_batch_id, capture_batch_no, name, status, created_by)
+		VALUES ($1, $2, $3, $4, $5, 'pending', NULLIF($6, ''))
+		RETURNING id`
+	var id int64
+	if err := tx.QueryRow(ctx, query, tenantID, orgUnitID, businessBatchID, batchNo, name, createdBy).Scan(&id); err != nil {
+		return 0, fmt.Errorf("创建采集批次失败: %w", err)
+	}
+	return id, nil
+}
+
+// InsertCaptureBatchAsset 绑定批次的资产与契约版本（批次钉住版本，06 §十九）。
+func (r *TaskRepository) InsertCaptureBatchAsset(ctx context.Context, tx pgx.Tx, captureBatchID, assetID, contractVersionID int64, required bool) error {
+	const query = `
+		INSERT INTO capture_batch_assets (capture_batch_id, asset_id, contract_version_id, required_for_qc)
+		VALUES ($1, $2, $3, $4)
+		ON CONFLICT (capture_batch_id, asset_id) DO NOTHING`
+	if _, err := tx.Exec(ctx, query, captureBatchID, assetID, contractVersionID, required); err != nil {
+		return fmt.Errorf("绑定批次资产失败: %w", err)
+	}
+	return nil
+}
+
+// InsertExecutionBatch 创建执行批次。
+func (r *TaskRepository) InsertExecutionBatch(ctx context.Context, tx pgx.Tx, tenantID, captureBatchID, workflowVersionID int64, batchNo, name, createdBy string) (int64, error) {
+	const query = `
+		INSERT INTO execution_batches (tenant_id, capture_batch_id, workflow_version_id, batch_no, name, status, created_by)
+		VALUES ($1, $2, $3, $4, $5, 'pending', NULLIF($6, ''))
+		RETURNING id`
+	var id int64
+	if err := tx.QueryRow(ctx, query, tenantID, captureBatchID, workflowVersionID, batchNo, name, createdBy).Scan(&id); err != nil {
+		return 0, fmt.Errorf("创建执行批次失败: %w", err)
+	}
+	return id, nil
+}
+
+// InsertTaskRun 创建 run（pending）。
+func (r *TaskRepository) InsertTaskRun(ctx context.Context, tx pgx.Tx, tenantID, executionBatchID, agentID int64, runNo, sourceSystem string) (int64, error) {
+	const query = `
+		INSERT INTO task_runs (tenant_id, execution_batch_id, agent_id, run_no, status, source_system)
+		VALUES ($1, $2, $3, $4, 'pending', NULLIF($5, ''))
+		RETURNING id`
+	var id int64
+	if err := tx.QueryRow(ctx, query, tenantID, executionBatchID, agentID, runNo, sourceSystem).Scan(&id); err != nil {
+		return 0, fmt.Errorf("创建 run 失败: %w", err)
+	}
+	return id, nil
+}
+
+// LinkBatchRun 把 run 回填到业务批次（幂等键查回时可直接取 run_id）。
+func (r *TaskRepository) LinkBatchRun(ctx context.Context, tx pgx.Tx, businessBatchID, runID int64) error {
+	if _, err := tx.Exec(ctx, `UPDATE business_batches SET task_run_id = $2, updated_at = NOW() WHERE id = $1`, businessBatchID, runID); err != nil {
+		return fmt.Errorf("回填业务批次 run 失败: %w", err)
+	}
+	return nil
+}
+
+// InsertTaskItem 入队单条任务。
+func (r *TaskRepository) InsertTaskItem(ctx context.Context, tx pgx.Tx, item entity.TaskQueueItem) (int64, error) {
+	const query = `
+		INSERT INTO task_queue (
+			tenant_id, org_unit_id, capture_batch_id, workflow_code, workflow_version, task_run_id,
+			payload, source_file_id, source_row_number, task_name, status, priority, max_attempts
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULLIF($10, ''), 'pending', $11, $12)
+		RETURNING id`
+	var id int64
+	if err := tx.QueryRow(ctx, query, item.TenantID, nil, item.CaptureBatchID, item.WorkflowCode,
+		item.WorkflowVersion, item.TaskRunID, item.Payload, nil, item.SourceRowNumber, item.TaskName,
+		item.Priority, item.MaxAttempts).Scan(&id); err != nil {
+		return 0, fmt.Errorf("任务入队失败: %w", err)
+	}
+	return id, nil
+}
+
+// ClaimTask 原子领取一条任务（14 §4.4 / 18 §4.1 的 SQL 契约）。
+//
+// run 隔离 + attempt 自增 + SKIP LOCKED 在同一语句完成；
+// lease 过期任务不在此回收（由 ConvergenceExecutor 统一处置，避免双写）。
+func (r *TaskRepository) ClaimTask(ctx context.Context, tx pgx.Tx, tenantID, runID, captureBatchID, agentID int64, workflowCode string, leaseTTL time.Duration) (*entity.TaskQueueItem, error) {
+	const query = `
+		UPDATE task_queue
+		SET status = 'leased',
+		    attempt_count = attempt_count + 1,
+		    lease_token = $1,
+		    lease_agent_id = $2,
+		    lease_run_id = $3,
+		    lease_expires_at = NOW() + $4::interval,
+		    updated_at = NOW()
+		WHERE id = (
+		    SELECT id FROM task_queue
+		    WHERE tenant_id = $5
+		      AND capture_batch_id = $6
+		      AND workflow_code = $7
+		      AND task_run_id = $3
+		      AND status = 'pending'
+		    ORDER BY priority DESC, id ASC
+		    LIMIT 1
+		    FOR UPDATE SKIP LOCKED
+		)
+		RETURNING id, tenant_id, capture_batch_id, workflow_code, workflow_version, task_run_id,
+		          payload, COALESCE(task_name, ''), status, attempt_count, max_attempts,
+		          source_row_number, lease_token, lease_agent_id, lease_expires_at`
+	var item entity.TaskQueueItem
+	err := tx.QueryRow(ctx, query, uuid.NewString(), agentID, runID,
+		fmt.Sprintf("%d seconds", int(leaseTTL.Seconds())), tenantID, captureBatchID, workflowCode).
+		Scan(&item.ID, &item.TenantID, &item.CaptureBatchID, &item.WorkflowCode, &item.WorkflowVersion,
+			&item.TaskRunID, &item.Payload, &item.TaskName, &item.Status, &item.AttemptCount, &item.MaxAttempts,
+			&item.SourceRowNumber, &item.LeaseToken, &item.LeaseAgentID, &item.LeaseExpiresAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound // 空队列：上层返回 200 {"task": null}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("领取任务失败: %w", err)
+	}
+	return &item, nil
+}
+
+// FindTaskItem 按主键读取任务（提交结果时校验租约）。
+func (r *TaskRepository) FindTaskItem(ctx context.Context, tx pgx.Tx, taskID int64) (*entity.TaskQueueItem, error) {
+	const query = `
+		SELECT id, tenant_id, capture_batch_id, workflow_code, workflow_version, task_run_id,
+		       payload, COALESCE(task_name, ''), status, attempt_count, max_attempts,
+		       source_row_number, lease_token, lease_agent_id, lease_expires_at
+		FROM task_queue WHERE id = $1`
+	var item entity.TaskQueueItem
+	err := tx.QueryRow(ctx, query, taskID).Scan(&item.ID, &item.TenantID, &item.CaptureBatchID,
+		&item.WorkflowCode, &item.WorkflowVersion, &item.TaskRunID, &item.Payload, &item.TaskName,
+		&item.Status, &item.AttemptCount, &item.MaxAttempts, &item.SourceRowNumber,
+		&item.LeaseToken, &item.LeaseAgentID, &item.LeaseExpiresAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("查询任务失败: %w", err)
+	}
+	return &item, nil
+}
+
+// InsertTaskResult 幂等写入任务结果（18 §4.2：ON CONFLICT 覆盖同 attempt）。
+func (r *TaskRepository) InsertTaskResult(ctx context.Context, tx pgx.Tx, result entity.TaskResult) (int64, error) {
+	const query = `
+		INSERT INTO task_results (
+			tenant_id, org_unit_id, capture_batch_id, queue_item_id, run_id, agent_id, attempt_no,
+			is_final, outcome, execution_detail, error_code, error_message, artifact_ids,
+			captured_record_refs, persist_source, started_at, finished_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULLIF($11, ''), NULLIF($12, ''),
+		          $13, $14, 'api', $15, NOW())
+		ON CONFLICT (queue_item_id, attempt_no) DO UPDATE
+		SET is_final = EXCLUDED.is_final,
+		    outcome = EXCLUDED.outcome,
+		    execution_detail = EXCLUDED.execution_detail,
+		    error_message = EXCLUDED.error_message,
+		    captured_record_refs = EXCLUDED.captured_record_refs,
+		    finished_at = NOW()
+		RETURNING id`
+	var id int64
+	err := tx.QueryRow(ctx, query, result.TenantID, result.OrgUnitID, result.CaptureBatchID, result.QueueItemID,
+		result.RunID, result.AgentID, result.AttemptNo, result.IsFinal, result.Outcome,
+		result.ExecutionDetail, result.ErrorCode, result.ErrorMessage, result.ArtifactIDs,
+		result.CapturedRecordRefs, result.StartedAt).Scan(&id)
+	if err != nil {
+		return 0, fmt.Errorf("写入任务结果失败: %w", err)
+	}
+	return id, nil
+}
+
+// FindTaskResultByAttempt 查询某次尝试的已有结果（重复提交幂等短路，18 §4.2）。
+func (r *TaskRepository) FindTaskResultByAttempt(ctx context.Context, tx pgx.Tx, queueItemID int64, attemptNo int) (int64, bool, error) {
+	const query = `
+		SELECT id, is_final FROM task_results
+		WHERE queue_item_id = $1 AND attempt_no = $2`
+	var (
+		id      int64
+		isFinal bool
+	)
+	err := tx.QueryRow(ctx, query, queueItemID, attemptNo).Scan(&id, &isFinal)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("查询任务结果失败: %w", err)
+	}
+	return id, isFinal, nil
+}
+
+// MarkTaskTerminal 把任务置为终态（succeeded/failed）。
+func (r *TaskRepository) MarkTaskTerminal(ctx context.Context, tx pgx.Tx, taskID int64, status, errorMessage string) error {
+	const query = `
+		UPDATE task_queue
+		SET status = $2::varchar, error_message = NULLIF($3, ''),
+		    lease_token = NULL, lease_agent_id = NULL, lease_run_id = NULL, lease_expires_at = NULL,
+		    updated_at = NOW()
+		WHERE id = $1`
+	if _, err := tx.Exec(ctx, query, taskID, status, errorMessage); err != nil {
+		return fmt.Errorf("更新任务状态失败: %w", err)
+	}
+	return nil
+}
+
+// RequeueTask 把任务置回 pending（未达 attempt 上限的失败重试，18 §4.2）。
+func (r *TaskRepository) RequeueTask(ctx context.Context, tx pgx.Tx, taskID int64) error {
+	const query = `
+		UPDATE task_queue
+		SET status = 'pending', lease_token = NULL, lease_agent_id = NULL,
+		    lease_run_id = NULL, lease_expires_at = NULL, updated_at = NOW()
+		WHERE id = $1 AND status IN ('leased', 'running')`
+	if _, err := tx.Exec(ctx, query, taskID); err != nil {
+		return fmt.Errorf("任务置回 pending 失败: %w", err)
+	}
+	return nil
+}
+
+// CountRunRemainingTasks 统计 run 下未终态任务数。
+func (r *TaskRepository) CountRunRemainingTasks(ctx context.Context, tx pgx.Tx, runID int64) (remaining int, failed int, err error) {
+	const query = `
+		SELECT
+		    COUNT(*) FILTER (WHERE status IN ('pending', 'leased', 'running')),
+		    COUNT(*) FILTER (WHERE status = 'failed')
+		FROM task_queue WHERE task_run_id = $1`
+	if err := tx.QueryRow(ctx, query, runID).Scan(&remaining, &failed); err != nil {
+		return 0, 0, fmt.Errorf("统计 run 任务失败: %w", err)
+	}
+	return remaining, failed, nil
+}
+
+// UpdateRunStatus 更新 run 状态与计数（幂等：终态后不再变更）。
+func (r *TaskRepository) UpdateRunStatus(ctx context.Context, tx pgx.Tx, runID int64, status, errorMessage string, completedCount, failedCount int, note string) error {
+	const query = `
+		UPDATE task_runs
+		SET status = $2::varchar,
+		    error_message = COALESCE(NULLIF($3, ''), error_message),
+		    completed_count = GREATEST(completed_count, $4),
+		    failed_count = GREATEST(failed_count, $5),
+		    convergence_note = COALESCE(NULLIF($6, ''), convergence_note),
+		    accepted_at = CASE WHEN $2::text = 'accepted' THEN COALESCE(accepted_at, NOW()) ELSE accepted_at END,
+		    started_at = CASE WHEN $2::text = 'running' THEN COALESCE(started_at, NOW()) ELSE started_at END,
+		    completed_at = CASE WHEN $2::text IN ('completed', 'failed') THEN NOW() ELSE completed_at END,
+		    updated_at = NOW()
+		WHERE id = $1`
+	if _, err := tx.Exec(ctx, query, runID, status, errorMessage, completedCount, failedCount, note); err != nil {
+		return fmt.Errorf("更新 run 状态失败: %w", err)
+	}
+	return nil
+}
+
+// FindRun 读取 run。
+func (r *TaskRepository) FindRun(ctx context.Context, tx pgx.Tx, runID int64) (*entity.TaskRun, error) {
+	const query = `
+		SELECT id, tenant_id, execution_batch_id, agent_id, run_no, status,
+		       COALESCE(source_system, ''), COALESCE(error_message, ''),
+		       COALESCE(completed_count, 0), COALESCE(failed_count, 0),
+		       accepted_at, started_at, completed_at, created_at, updated_at
+		FROM task_runs WHERE id = $1`
+	var run entity.TaskRun
+	err := tx.QueryRow(ctx, query, runID).Scan(&run.ID, &run.TenantID, &run.ExecutionBatchID, &run.AgentID,
+		&run.RunNo, &run.Status, &run.SourceSystem, &run.ErrorMessage, &run.CompletedCount, &run.FailedCount,
+		&run.AcceptedAt, &run.StartedAt, &run.CompletedAt, &run.CreatedAt, &run.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("查询 run 失败: %w", err)
+	}
+	return &run, nil
+}
+
+// ListRuns 按租户列出 run（前端监控用）。
+func (r *TaskRepository) ListRuns(ctx context.Context, tx pgx.Tx, tenantID int64, status string, page, pageSize int) ([]entity.TaskRun, int64, error) {
+	const countQuery = `
+		SELECT COUNT(*) FROM task_runs
+		WHERE tenant_id = $1 AND ($2 = '' OR status = $2)`
+	var total int64
+	if err := tx.QueryRow(ctx, countQuery, tenantID, status).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("统计 run 失败: %w", err)
+	}
+
+	const query = `
+		SELECT id, tenant_id, execution_batch_id, agent_id, run_no, status,
+		       COALESCE(source_system, ''), COALESCE(error_message, ''),
+		       COALESCE(completed_count, 0), COALESCE(failed_count, 0),
+		       accepted_at, started_at, completed_at, created_at, updated_at
+		FROM task_runs
+		WHERE tenant_id = $1 AND ($2 = '' OR status = $2)
+		ORDER BY id DESC
+		LIMIT $3 OFFSET $4`
+	rows, err := tx.Query(ctx, query, tenantID, status, pageSize, (page-1)*pageSize)
+	if err != nil {
+		return nil, 0, fmt.Errorf("查询 run 列表失败: %w", err)
+	}
+	defer rows.Close()
+
+	runs := make([]entity.TaskRun, 0, pageSize)
+	for rows.Next() {
+		var run entity.TaskRun
+		if err := rows.Scan(&run.ID, &run.TenantID, &run.ExecutionBatchID, &run.AgentID, &run.RunNo,
+			&run.Status, &run.SourceSystem, &run.ErrorMessage, &run.CompletedCount, &run.FailedCount,
+			&run.AcceptedAt, &run.StartedAt, &run.CompletedAt, &run.CreatedAt, &run.UpdatedAt); err != nil {
+			return nil, 0, fmt.Errorf("扫描 run 失败: %w", err)
+		}
+		runs = append(runs, run)
+	}
+	return runs, total, rows.Err()
+}
+
+// InsertOutboxEvent 写入发件箱事件（与业务同事务，18 §6.2）。
+func (r *TaskRepository) InsertOutboxEvent(ctx context.Context, tx pgx.Tx, aggregateType string, aggregateID int64, eventType string, payload any) error {
+	const query = `
+		INSERT INTO outbox_events (aggregate_type, aggregate_id, event_type, payload, status, next_retry_at)
+		VALUES ($1, $2, $3, $4, 'pending', NOW())`
+	if _, err := tx.Exec(ctx, query, aggregateType, aggregateID, eventType, payload); err != nil {
+		return fmt.Errorf("写入发件箱事件失败: %w", err)
+	}
+	return nil
+}
+
+// FetchPendingOutbox 取待发送事件（SKIP LOCKED，多实例安全）。
+func (r *TaskRepository) FetchPendingOutbox(ctx context.Context, tx pgx.Tx, limit int) ([]entity.OutboxEvent, error) {
+	const query = `
+		SELECT id, aggregate_type, aggregate_id, event_type, payload, status, COALESCE(retry_count, 0),
+		       COALESCE(last_error, ''), published_at, next_retry_at, created_at
+		FROM outbox_events
+		WHERE status IN ('pending', 'failed')
+		  AND (next_retry_at IS NULL OR next_retry_at <= NOW())
+		ORDER BY id
+		LIMIT $1
+		FOR UPDATE SKIP LOCKED`
+	rows, err := tx.Query(ctx, query, limit)
+	if err != nil {
+		return nil, fmt.Errorf("读取发件箱失败: %w", err)
+	}
+	defer rows.Close()
+
+	events := make([]entity.OutboxEvent, 0, limit)
+	for rows.Next() {
+		var event entity.OutboxEvent
+		if err := rows.Scan(&event.ID, &event.AggregateType, &event.AggregateID, &event.EventType,
+			&event.Payload, &event.Status, &event.RetryCount, &event.LastError,
+			&event.PublishedAt, &event.NextRetryAt, &event.CreatedAt); err != nil {
+			return nil, fmt.Errorf("扫描发件箱失败: %w", err)
+		}
+		events = append(events, event)
+	}
+	return events, rows.Err()
+}
+
+// MarkOutboxPublished 标记事件已发布。
+func (r *TaskRepository) MarkOutboxPublished(ctx context.Context, tx pgx.Tx, eventID int64) error {
+	const query = `
+		UPDATE outbox_events
+		SET status = 'published', published_at = NOW(), retry_count = retry_count + 1,
+		    last_error = NULL, next_retry_at = NULL, updated_at = NOW()
+		WHERE id = $1`
+	if _, err := tx.Exec(ctx, query, eventID); err != nil {
+		return fmt.Errorf("标记发件箱已发布失败: %w", err)
+	}
+	return nil
+}
+
+// MarkOutboxFailed 记录发送失败并设置下次重试时间（指数退避）。
+func (r *TaskRepository) MarkOutboxFailed(ctx context.Context, tx pgx.Tx, eventID int64, cause string, nextRetry time.Time, deadLetter bool) error {
+	status := "failed"
+	if deadLetter {
+		status = "dead_letter"
+	}
+	const query = `
+		UPDATE outbox_events
+		SET status = $2, retry_count = retry_count + 1, last_error = $3, next_retry_at = $4, updated_at = NOW()
+		WHERE id = $1`
+	if _, err := tx.Exec(ctx, query, eventID, status, cause, nextRetry); err != nil {
+		return fmt.Errorf("标记发件箱失败状态失败: %w", err)
+	}
+	return nil
+}
+
+// RecoverExpiredLeases 回收过期租约（18 §3.1）：
+//   - 未达 attempt 上限 → 置回 pending；
+//   - 达到上限 → 置 failed（终态原因 attempt_exhausted）。
+//
+// 返回 (requeued, exhausted) 数量。
+func (r *TaskRepository) RecoverExpiredLeases(ctx context.Context, tx pgx.Tx, limit int) (int, int, error) {
+	const requeueQuery = `
+		WITH expired AS (
+		    SELECT id FROM task_queue
+		    WHERE status IN ('leased', 'running')
+		      AND lease_expires_at IS NOT NULL AND lease_expires_at < NOW()
+		      AND attempt_count < max_attempts
+		    ORDER BY lease_expires_at
+		    LIMIT $1
+		    FOR UPDATE SKIP LOCKED
+		)
+		UPDATE task_queue q
+		SET status = 'pending', lease_token = NULL, lease_agent_id = NULL,
+		    lease_run_id = NULL, lease_expires_at = NULL, updated_at = NOW()
+		FROM expired
+		WHERE q.id = expired.id`
+	requeuedTag, err := tx.Exec(ctx, requeueQuery, limit)
+	if err != nil {
+		return 0, 0, fmt.Errorf("回收过期租约（重派）失败: %w", err)
+	}
+
+	const exhaustQuery = `
+		WITH expired AS (
+		    SELECT id FROM task_queue
+		    WHERE status IN ('leased', 'running')
+		      AND lease_expires_at IS NOT NULL AND lease_expires_at < NOW()
+		      AND attempt_count >= max_attempts
+		    ORDER BY lease_expires_at
+		    LIMIT $1
+		    FOR UPDATE SKIP LOCKED
+		)
+		UPDATE task_queue q
+		SET status = 'failed', error_message = COALESCE(q.error_message, 'attempt_exhausted'),
+		    lease_token = NULL, lease_agent_id = NULL, lease_run_id = NULL,
+		    lease_expires_at = NULL, updated_at = NOW()
+		FROM expired
+		WHERE q.id = expired.id`
+	exhaustedTag, err := tx.Exec(ctx, exhaustQuery, limit)
+	if err != nil {
+		return 0, 0, fmt.Errorf("回收过期租约（耗尽）失败: %w", err)
+	}
+	return int(requeuedTag.RowsAffected()), int(exhaustedTag.RowsAffected()), nil
+}
+
+// FailRunTasks 把 run 下未终态任务置为 failed（孤儿 run 收敛，18 §3.1）。
+func (r *TaskRepository) FailRunTasks(ctx context.Context, tx pgx.Tx, runID int64, reason string) error {
+	const query = `
+		UPDATE task_queue
+		SET status = 'failed', error_message = COALESCE(error_message, $2),
+		    lease_token = NULL, lease_agent_id = NULL, lease_run_id = NULL,
+		    lease_expires_at = NULL, updated_at = NOW()
+		WHERE task_run_id = $1 AND status IN ('pending', 'leased', 'running')`
+	if _, err := tx.Exec(ctx, query, runID, reason); err != nil {
+		return fmt.Errorf("收敛 run 任务失败: %w", err)
+	}
+	return nil
+}
+
+// ListOrphanRuns 返回“运行中但无可存活 Agent”的 run（18 §3.1 convergeOrphanRuns）。
+func (r *TaskRepository) ListOrphanRuns(ctx context.Context, tx pgx.Tx, limit int) ([]entity.TaskRun, error) {
+	const query = `
+		SELECT r.id, r.tenant_id, r.execution_batch_id, r.agent_id, r.run_no, r.status,
+		       COALESCE(r.source_system, ''), COALESCE(r.error_message, ''),
+		       COALESCE(r.completed_count, 0), COALESCE(r.failed_count, 0),
+		       r.accepted_at, r.started_at, r.completed_at, r.created_at, r.updated_at
+		FROM task_runs r
+		JOIN agents a ON a.id = r.agent_id
+		WHERE r.status IN ('accepted', 'running')
+		  AND (a.status = 'offline' OR a.revoked_at IS NOT NULL)
+		  AND EXISTS (SELECT 1 FROM task_queue q WHERE q.task_run_id = r.id AND q.status IN ('pending', 'leased', 'running'))
+		ORDER BY r.id
+		LIMIT $1`
+	rows, err := tx.Query(ctx, query, limit)
+	if err != nil {
+		return nil, fmt.Errorf("查询孤儿 run 失败: %w", err)
+	}
+	defer rows.Close()
+
+	runs := make([]entity.TaskRun, 0, limit)
+	for rows.Next() {
+		var run entity.TaskRun
+		if err := rows.Scan(&run.ID, &run.TenantID, &run.ExecutionBatchID, &run.AgentID, &run.RunNo,
+			&run.Status, &run.SourceSystem, &run.ErrorMessage, &run.CompletedCount, &run.FailedCount,
+			&run.AcceptedAt, &run.StartedAt, &run.CompletedAt, &run.CreatedAt, &run.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("扫描孤儿 run 失败: %w", err)
+		}
+		runs = append(runs, run)
+	}
+	return runs, rows.Err()
+}
+
+// ReassignRunTasks 把孤儿 run 的未终态任务改派给新 run（可重派路径）。
+func (r *TaskRepository) ReassignRunTasks(ctx context.Context, tx pgx.Tx, fromRunID, toRunID int64) (int, error) {
+	const query = `
+		UPDATE task_queue
+		SET task_run_id = $2, status = 'pending', lease_token = NULL, lease_agent_id = NULL,
+		    lease_run_id = NULL, lease_expires_at = NULL, updated_at = NOW()
+		WHERE task_run_id = $1 AND status IN ('pending', 'leased', 'running')`
+	tag, err := tx.Exec(ctx, query, fromRunID, toRunID)
+	if err != nil {
+		return 0, fmt.Errorf("改派任务失败: %w", err)
+	}
+	return int(tag.RowsAffected()), nil
+}
+
+// ListFinalizableCaptureBatches 返回“所有 run 终态但批次未收尾”的采集批次（18 §3.2）。
+func (r *TaskRepository) ListFinalizableCaptureBatches(ctx context.Context, tx pgx.Tx, limit int) ([]int64, error) {
+	const query = `
+		SELECT b.id
+		FROM capture_batches b
+		WHERE b.status IN ('pending', 'in_progress')
+		  AND EXISTS (SELECT 1 FROM execution_batches e WHERE e.capture_batch_id = b.id)
+		  AND NOT EXISTS (
+		      SELECT 1 FROM execution_batches e
+		      JOIN task_runs r ON r.execution_batch_id = e.id
+		      WHERE e.capture_batch_id = b.id AND r.status NOT IN ('completed', 'failed')
+		  )
+		  AND NOT EXISTS (
+		      SELECT 1 FROM task_queue q
+		      WHERE q.capture_batch_id = b.id AND q.status IN ('pending', 'leased', 'running')
+		  )
+		ORDER BY b.id
+		LIMIT $1`
+	rows, err := tx.Query(ctx, query, limit)
+	if err != nil {
+		return nil, fmt.Errorf("查询待收尾批次失败: %w", err)
+	}
+	defer rows.Close()
+
+	ids := make([]int64, 0, limit)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("扫描批次 id 失败: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// FinalizeCaptureBatch 收尾采集批次（状态 + 计数 + 内容 hash 占位）。
+func (r *TaskRepository) FinalizeCaptureBatch(ctx context.Context, tx pgx.Tx, captureBatchID int64, status string) error {
+	const query = `
+		UPDATE capture_batches
+		SET status = $2::varchar,
+		    capture_completed_at = CASE WHEN $2::text = 'capture_completed' THEN NOW() ELSE capture_completed_at END,
+		    updated_at = NOW()
+		WHERE id = $1 AND status IN ('pending', 'in_progress')`
+	if _, err := tx.Exec(ctx, query, captureBatchID, status); err != nil {
+		return fmt.Errorf("收尾采集批次失败: %w", err)
+	}
+	return nil
+}
+
+// UpdateCaptureBatchStatus 把批次置为进行中（dispatch 后）。
+func (r *TaskRepository) UpdateCaptureBatchStatus(ctx context.Context, tx pgx.Tx, captureBatchID int64, status string) error {
+	const query = `
+		UPDATE capture_batches SET status = $2::varchar, started_at = COALESCE(started_at, NOW()), updated_at = NOW()
+		WHERE id = $1`
+	if _, err := tx.Exec(ctx, query, captureBatchID, status); err != nil {
+		return fmt.Errorf("更新采集批次状态失败: %w", err)
+	}
+	return nil
+}
+
+// UpdateExecutionBatchStatus 更新执行批次状态。
+func (r *TaskRepository) UpdateExecutionBatchStatus(ctx context.Context, tx pgx.Tx, executionBatchID int64, status string) error {
+	const query = `
+		UPDATE execution_batches
+		SET status = $2::varchar, started_at = COALESCE(started_at, NOW()),
+		    completed_at = CASE WHEN $2::text IN ('completed', 'failed') THEN NOW() ELSE completed_at END,
+		    updated_at = NOW()
+		WHERE id = $1`
+	if _, err := tx.Exec(ctx, query, executionBatchID, status); err != nil {
+		return fmt.Errorf("更新执行批次状态失败: %w", err)
+	}
+	return nil
+}
+
+// ListCaptureBatchAssets 返回批次绑定的资产与契约版本（capture 写入与字段核验的基准）。
+func (r *TaskRepository) ListCaptureBatchAssets(ctx context.Context, tx pgx.Tx, captureBatchID int64) ([]CaptureBatchAsset, error) {
+	const query = `
+		SELECT cba.asset_id, cba.contract_version_id, da.code, da.name
+		FROM capture_batch_assets cba
+		JOIN data_assets da ON da.id = cba.asset_id
+		WHERE cba.capture_batch_id = $1
+		ORDER BY da.code`
+	rows, err := tx.Query(ctx, query, captureBatchID)
+	if err != nil {
+		return nil, fmt.Errorf("查询批次资产失败: %w", err)
+	}
+	defer rows.Close()
+
+	assets := make([]CaptureBatchAsset, 0, 4)
+	for rows.Next() {
+		var asset CaptureBatchAsset
+		if err := rows.Scan(&asset.AssetID, &asset.ContractVersionID, &asset.AssetCode, &asset.AssetName); err != nil {
+			return nil, fmt.Errorf("扫描批次资产失败: %w", err)
+		}
+		assets = append(assets, asset)
+	}
+	return assets, rows.Err()
+}
+
+// CaptureBatchAsset 是批次绑定的资产与契约版本。
+type CaptureBatchAsset struct {
+	AssetID           int64
+	ContractVersionID int64
+	AssetCode         string
+	AssetName         string
+}
+
+// CountPendingTasks 统计 run 下的 pending 任务数（收尾检查用）。
+func (r *TaskRepository) CountPendingTasks(ctx context.Context, tx pgx.Tx, runID int64) (int, error) {
+	var count int
+	if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM task_queue WHERE task_run_id = $1 AND status IN ('pending','leased','running')`, runID).Scan(&count); err != nil {
+		return 0, fmt.Errorf("统计待办任务失败: %w", err)
+	}
+	return count, nil
+}
+
+// CloneRunForReassign 为改派创建新 run（同一 execution_batch 下的新 run）。
+func (r *TaskRepository) CloneRunForReassign(ctx context.Context, tx pgx.Tx, source entity.TaskRun, agentID int64) (int64, error) {
+	runNo := fmt.Sprintf("%s-r%d", source.RunNo, time.Now().Unix()%100000)
+	const query = `
+		INSERT INTO task_runs (tenant_id, execution_batch_id, agent_id, run_no, status, source_system)
+		VALUES ($1, $2, $3, $4, 'pending', NULLIF($5, ''))
+		RETURNING id`
+	var id int64
+	if err := tx.QueryRow(ctx, query, source.TenantID, source.ExecutionBatchID, agentID, runNo, source.SourceSystem).Scan(&id); err != nil {
+		return 0, fmt.Errorf("创建改派 run 失败: %w", err)
+	}
+	return id, nil
+}
+
+// Ping 检查仓储可用（供巡检健康检查）。
+func (r *TaskRepository) Ping(ctx context.Context, tx pgx.Tx) error {
+	var one int
+	return tx.QueryRow(ctx, `SELECT 1`).Scan(&one)
+}

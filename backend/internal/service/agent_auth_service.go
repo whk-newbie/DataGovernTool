@@ -1,0 +1,369 @@
+package service
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/whk-newbie/data-governance-platform/backend/internal/config"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/domain/entity"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/apperr"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/database"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/password"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/repository"
+)
+
+// API Key 形态（16 §3.1）：agentak_ + 前缀 + 随机体。
+const (
+	apiKeyPrefix = "agentak_"
+	// enrollmentPrefix 是注册码前缀（与 API Key 区分，便于日志与误用识别）。
+	enrollmentPrefix = "enroll_"
+	// prefixLength 是入库的前缀长度（用于快速定位候选行后再做 bcrypt 比对）。
+	prefixLength = len(apiKeyPrefix) + 8
+	// randomBytes API Key / 注册码的随机熵（32 字节 → 256bit）。
+	randomBytes = 32
+)
+
+// AgentAuthService 负责机器身份签发、解析与吊销（16 §三）。
+type AgentAuthService struct {
+	pool *pgxpool.Pool
+	repo *repository.AgentRepository
+	cfg  config.AuthConfig
+	log  *slog.Logger
+}
+
+// NewAgentAuthService 构造服务。
+func NewAgentAuthService(pool *pgxpool.Pool, repo *repository.AgentRepository, cfg config.AuthConfig, log *slog.Logger) *AgentAuthService {
+	return &AgentAuthService{pool: pool, repo: repo, cfg: cfg, log: log}
+}
+
+// CreateEnrollmentInput 是创建注册码输入（平台/租户管理员调用）。
+type CreateEnrollmentInput struct {
+	TenantID  int64
+	AgentName string
+	AuthType  string
+	TTL       time.Duration
+	Actor     Actor
+}
+
+// CreateEnrollmentResult 返回一次性注册码明文（仅此一次）。
+type CreateEnrollmentResult struct {
+	EnrollmentToken string    `json:"enrollment_token"`
+	AgentName       string    `json:"agent_name"`
+	TenantID        int64     `json:"tenant_id"`
+	AuthType        string    `json:"auth_type"`
+	ExpiresAt       time.Time `json:"expires_at"`
+}
+
+// CreateEnrollmentToken 生成一次性注册码（16 §3.1 第 1 步）。
+func (s *AgentAuthService) CreateEnrollmentToken(ctx context.Context, input CreateEnrollmentInput) (*CreateEnrollmentResult, error) {
+	agentName := strings.TrimSpace(input.AgentName)
+	if agentName == "" {
+		return nil, apperr.New(apperr.CodeCommonInvalidArgument, "agent_name 不能为空")
+	}
+	if input.TenantID <= 0 {
+		return nil, apperr.New(apperr.CodeCommonInvalidArgument, "tenant_id 不能为空")
+	}
+	authType := input.AuthType
+	if authType == "" {
+		authType = entity.AgentAuthToken
+	}
+	if authType != entity.AgentAuthToken && authType != entity.AgentAuthMTLS {
+		return nil, apperr.Newf(apperr.CodeCommonInvalidArgument, "auth_type 只能是 %s 或 %s", entity.AgentAuthToken, entity.AgentAuthMTLS)
+	}
+	if authType == entity.AgentAuthMTLS {
+		return nil, apperr.New(apperr.CodeCommonUnavailable, "mTLS 凭证签发需接入 CA（16 §4.1），当前仅支持 token 模式")
+	}
+
+	ttl := input.TTL
+	if ttl <= 0 {
+		ttl = s.cfg.Agent.EnrollmentTTL
+	}
+	if ttl <= 0 {
+		ttl = 15 * time.Minute
+	}
+
+	plain, prefix, hash, err := newCredential(enrollmentPrefix)
+	if err != nil {
+		return nil, apperr.Wrap(apperr.CodeCommonInternal, "生成注册码失败", err)
+	}
+	expiresAt := time.Now().Add(ttl)
+
+	if err := database.WithTx(ctx, s.pool, database.PlatformScope(), func(tx pgx.Tx) error {
+		_, err := s.repo.InsertEnrollmentToken(ctx, tx, entity.EnrollmentToken{
+			TenantID:    input.TenantID,
+			AgentName:   agentName,
+			AuthType:    authType,
+			TokenHash:   hash,
+			TokenPrefix: prefix,
+			ExpiresAt:   expiresAt,
+			CreatedBy:   input.Actor.Username,
+		})
+		return err
+	}); err != nil {
+		return nil, apperr.Wrap(apperr.CodeCommonInternal, "写入注册码失败", err)
+	}
+
+	s.log.Info("已签发 Agent 注册码",
+		slog.String("agent_name", agentName),
+		slog.Int64("tenant_id", input.TenantID),
+		slog.Time("expires_at", expiresAt),
+	)
+	// 明文只在此处返回一次（16 §3.1），既不落库也不入日志。
+	return &CreateEnrollmentResult{
+		EnrollmentToken: plain,
+		AgentName:       agentName,
+		TenantID:        input.TenantID,
+		AuthType:        authType,
+		ExpiresAt:       expiresAt,
+	}, nil
+}
+
+// RegisterInput 是 Agent 注册输入（16 §3.1 第 2 步）。
+type RegisterInput struct {
+	EnrollmentToken string
+	AgentName       string
+	DisplayName     string
+	ImageVersion    string
+}
+
+// RegisterResult 返回 per-agent API Key 明文（仅此一次）与解析到的身份。
+type RegisterResult struct {
+	AgentID   int64     `json:"agent_id"`
+	TenantID  int64     `json:"tenant_id"`
+	AgentName string    `json:"agent_name"`
+	APIKey    string    `json:"api_key"`
+	AuthType  string    `json:"auth_type"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// Register 用一次性注册码换取 per-agent API Key（引导接口，无凭证可用）。
+func (s *AgentAuthService) Register(ctx context.Context, input RegisterInput) (*RegisterResult, error) {
+	token := strings.TrimSpace(input.EnrollmentToken)
+	if token == "" || !strings.HasPrefix(token, enrollmentPrefix) {
+		return nil, apperr.New(apperr.CodeAgentUnauthorized, "注册码无效")
+	}
+	prefix := prefixOf(token)
+
+	ttl := s.cfg.Agent.TokenTTL
+	if ttl <= 0 {
+		ttl = 90 * 24 * time.Hour
+	}
+	apiKey, apiPrefix, apiHash, err := newCredential(apiKeyPrefix)
+	if err != nil {
+		return nil, apperr.Wrap(apperr.CodeCommonInternal, "生成 API Key 失败", err)
+	}
+	expiresAt := time.Now().Add(ttl)
+
+	result := &RegisterResult{AuthType: entity.AgentAuthToken, ExpiresAt: expiresAt}
+	err = database.WithTx(ctx, s.pool, database.PlatformScope(), func(tx pgx.Tx) error {
+		enrollment, err := s.repo.FindPendingEnrollmentByPrefix(ctx, tx, prefix)
+		if err != nil {
+			if errors.Is(err, repository.ErrNotFound) {
+				return apperr.New(apperr.CodeAgentUnauthorized, "注册码不存在或已使用")
+			}
+			return err
+		}
+		if time.Now().After(enrollment.ExpiresAt) {
+			return apperr.New(apperr.CodeAgentUnauthorized, "注册码已过期")
+		}
+		if err := password.Verify(enrollment.TokenHash, token); err != nil {
+			return apperr.New(apperr.CodeAgentUnauthorized, "注册码无效")
+		}
+		// 注册码绑定的 agent_name 为权威（防冒名注册其它 Agent，16 §3.1）。
+		agentName := enrollment.AgentName
+		if requestName := strings.TrimSpace(input.AgentName); requestName != "" && requestName != agentName {
+			return apperr.Newf(apperr.CodeCommonInvalidArgument, "agent_name 与注册码不匹配（期望 %s）", agentName)
+		}
+
+		agent, err := s.repo.UpsertAgent(ctx, tx, entity.Agent{
+			TenantID:        enrollment.TenantID,
+			AgentName:       agentName,
+			DisplayName:     input.DisplayName,
+			ImageVersion:    input.ImageVersion,
+			AuthType:        entity.AgentAuthToken,
+			APIKeyHash:      apiHash,
+			APIKeyPrefix:    apiPrefix,
+			APIKeyExpiresAt: &expiresAt,
+			CreatedBy:       enrollment.CreatedBy,
+		})
+		if err != nil {
+			return err
+		}
+		if err := s.repo.ConsumeEnrollmentToken(ctx, tx, enrollment.ID, agent.ID); err != nil {
+			if errors.Is(err, repository.ErrConflict) {
+				return apperr.New(apperr.CodeAgentUnauthorized, "注册码已被使用")
+			}
+			return err
+		}
+		result.AgentID = agent.ID
+		result.TenantID = agent.TenantID
+		result.AgentName = agent.AgentName
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	result.APIKey = apiKey
+
+	s.log.Info("Agent 注册成功",
+		slog.Int64("agent_id", result.AgentID),
+		slog.String("agent_name", result.AgentName),
+		slog.Int64("tenant_id", result.TenantID),
+	)
+	return result, nil
+}
+
+// AuthenticateAgent 解析机器面凭证（16 §3.2 第 2~3 步）。
+//
+// 返回的 Agent 已确认：凭证有效、未吊销、状态非 offline（offline 仅允许 heartbeat，
+// 由调用方按端点决定，故此处不直接拒绝 offline）。
+func (s *AgentAuthService) AuthenticateAgent(ctx context.Context, apiKey string) (*entity.Agent, error) {
+	if strings.TrimSpace(apiKey) == "" {
+		return nil, apperr.New(apperr.CodeAgentUnauthorized, "缺少 Agent 凭证")
+	}
+	if !strings.HasPrefix(apiKey, apiKeyPrefix) {
+		return nil, apperr.New(apperr.CodeAgentUnauthorized, "Agent 凭证格式非法")
+	}
+	prefix := prefixOf(apiKey)
+
+	var matched *entity.Agent
+	err := database.WithTx(ctx, s.pool, database.PlatformScope(), func(tx pgx.Tx) error {
+		candidates, err := s.repo.FindAgentsByAPIKeyPrefix(ctx, tx, prefix)
+		if err != nil {
+			return err
+		}
+		for i := range candidates {
+			if password.Verify(candidates[i].APIKeyHash, apiKey) == nil {
+				matched = &candidates[i]
+				return nil
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, apperr.Wrap(apperr.CodeCommonInternal, "解析 Agent 凭证失败", err)
+	}
+	if matched == nil {
+		return nil, apperr.New(apperr.CodeAgentUnauthorized, "Agent 凭证无效")
+	}
+	if matched.IsRevoked() {
+		return nil, apperr.New(apperr.CodeAgentRevoked, "Agent 凭证已吊销")
+	}
+	if matched.IsAPIKeyExpired(time.Now()) {
+		return nil, apperr.New(apperr.CodeAgentUnauthorized, "Agent 凭证已过期，请重新注册")
+	}
+	return matched, nil
+}
+
+// RevokeInput 是吊销输入。
+type RevokeInput struct {
+	AgentID  int64
+	TenantID int64
+	Reason   string
+	Actor    Actor
+}
+
+// Revoke 吊销 Agent 凭证（16 §3.3：吊销后仅 heartbeat 可用）。
+func (s *AgentAuthService) Revoke(ctx context.Context, input RevokeInput) error {
+	err := database.WithTx(ctx, s.pool, database.PlatformScope(), func(tx pgx.Tx) error {
+		return s.repo.RevokeAgent(ctx, tx, input.AgentID, input.TenantID, input.Reason, input.Actor.Username)
+	})
+	if err != nil {
+		if errors.Is(err, repository.ErrNotFound) {
+			return apperr.New(apperr.CodeCommonNotFound, "Agent 不存在或已吊销")
+		}
+		return apperr.Wrap(apperr.CodeCommonInternal, "吊销 Agent 失败", err)
+	}
+	s.log.Info("Agent 凭证已吊销",
+		slog.Int64("agent_id", input.AgentID),
+		slog.String("by", input.Actor.Username),
+	)
+	return nil
+}
+
+// HeartbeatInput 是心跳输入（14 §4.6）。
+type HeartbeatInput struct {
+	Status       string
+	CurrentRunID *int64
+	ProcessCount int
+	WorkflowCode string
+	Workers      []entity.WorkerStat
+	RawPayload   []byte
+}
+
+// Heartbeat 更新 Agent 心跳与 worker 统计（14 §4.6/§4.8）。
+//
+// 服务端以凭证身份为准：请求体中的 agent_id/tenant_id 一律忽略（16 §3.2 S-3）。
+func (s *AgentAuthService) Heartbeat(ctx context.Context, agent *entity.Agent, input HeartbeatInput) error {
+	if agent == nil {
+		return apperr.New(apperr.CodeAgentUnauthorized, "缺少 Agent 身份")
+	}
+	status := normalizeAgentStatus(input.Status, agent.Status)
+
+	return database.WithTx(ctx, s.pool, database.TenantScope(agent.TenantID), func(tx pgx.Tx) error {
+		if err := s.repo.UpdateAgentHeartbeat(ctx, tx, agent.ID, agent.TenantID, status,
+			input.CurrentRunID, input.WorkflowCode, input.ProcessCount, input.RawPayload); err != nil {
+			return err
+		}
+		for _, worker := range input.Workers {
+			worker.AgentID = agent.ID
+			if worker.RunID == 0 && input.CurrentRunID != nil {
+				worker.RunID = *input.CurrentRunID
+			}
+			if worker.Status == "" {
+				worker.Status = "running"
+			}
+			if err := s.repo.UpsertWorkerStats(ctx, tx, worker); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// normalizeAgentStatus 归一 Agent 状态（14 §4.8 单一枚举；非法值回退为原状态）。
+func normalizeAgentStatus(requested, fallback string) string {
+	switch requested {
+	case entity.AgentIdle, entity.AgentRunning, entity.AgentDraining, entity.AgentOffline, entity.AgentError:
+		return requested
+	default:
+		if fallback == "" {
+			return entity.AgentIdle
+		}
+		return fallback
+	}
+}
+
+// newCredential 生成凭证：返回明文、入库前缀与 bcrypt 哈希。
+func newCredential(prefix string) (plain, keyPrefix, hash string, err error) {
+	random := make([]byte, randomBytes)
+	if _, err := rand.Read(random); err != nil {
+		return "", "", "", fmt.Errorf("生成随机数失败: %w", err)
+	}
+	body := base64.RawURLEncoding.EncodeToString(random)
+	plain = prefix + body
+	keyPrefix = prefixOf(plain)
+
+	hashed, err := password.Hash(plain)
+	if err != nil {
+		return "", "", "", err
+	}
+	return plain, keyPrefix, hashed, nil
+}
+
+// prefixOf 截取凭证前缀（用于候选定位）。
+func prefixOf(credential string) string {
+	if len(credential) < prefixLength {
+		return credential
+	}
+	return credential[:prefixLength]
+}

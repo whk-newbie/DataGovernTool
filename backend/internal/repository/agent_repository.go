@@ -1,0 +1,284 @@
+package repository
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/whk-newbie/data-governance-platform/backend/internal/domain/entity"
+)
+
+// AgentRepository 访问 Agent 机器身份与心跳统计（01 §3.11、16 §3.1、14 §4.8）。
+type AgentRepository struct{}
+
+// NewAgentRepository 构造仓储。
+func NewAgentRepository() *AgentRepository { return &AgentRepository{} }
+
+// agentColumns 是 agents 的统一查询列（避免各处列漂移）。
+const agentColumns = `
+	id, tenant_id, agent_name, COALESCE(display_name, ''), status, COALESCE(image_version, ''),
+	auth_type, COALESCE(api_key_hash, ''), COALESCE(api_key_prefix, ''), api_key_expires_at,
+	COALESCE(cert_fingerprint, ''), current_run_id, COALESCE(current_workflow_code, ''),
+	COALESCE(current_process_count, 0), last_heartbeat_at,
+	COALESCE(total_runs_executed, 0), COALESCE(total_tasks_executed, 0),
+	revoked_at, COALESCE(revoked_by, ''), COALESCE(revoke_reason, ''), registered_at, updated_at`
+
+// FindAgentByName 按 (tenant, agent_name) 查找。
+func (r *AgentRepository) FindAgentByName(ctx context.Context, tx pgx.Tx, tenantID int64, agentName string) (*entity.Agent, error) {
+	return scanAgent(tx.QueryRow(ctx, `SELECT `+agentColumns+` FROM agents WHERE tenant_id = $1 AND agent_name = $2`, tenantID, agentName))
+}
+
+// FindAgentByID 按主键查找。
+func (r *AgentRepository) FindAgentByID(ctx context.Context, tx pgx.Tx, agentID int64) (*entity.Agent, error) {
+	return scanAgent(tx.QueryRow(ctx, `SELECT `+agentColumns+` FROM agents WHERE id = $1`, agentID))
+}
+
+// FindAgentsByAPIKeyPrefix 按 API Key 前缀查找候选 Agent（再做 bcrypt 比对）。
+//
+// 前缀设计避免对全表做哈希比对（16 §3.1：agentak_ + 8 位随机）。
+func (r *AgentRepository) FindAgentsByAPIKeyPrefix(ctx context.Context, tx pgx.Tx, prefix string) ([]entity.Agent, error) {
+	rows, err := tx.Query(ctx, `SELECT `+agentColumns+` FROM agents WHERE api_key_prefix = $1`, prefix)
+	if err != nil {
+		return nil, fmt.Errorf("查询 Agent 凭证失败: %w", err)
+	}
+	defer rows.Close()
+
+	agents := make([]entity.Agent, 0, 2)
+	for rows.Next() {
+		agent, err := scanAgent(rows)
+		if err != nil {
+			return nil, err
+		}
+		agents = append(agents, *agent)
+	}
+	return agents, rows.Err()
+}
+
+// UpsertAgent 注册/更新 Agent（注册流程写入凭证材料）。
+func (r *AgentRepository) UpsertAgent(ctx context.Context, tx pgx.Tx, agent entity.Agent) (*entity.Agent, error) {
+	const query = `
+		INSERT INTO agents (
+			tenant_id, agent_name, display_name, status, image_version,
+			auth_type, api_key_hash, api_key_prefix, api_key_expires_at, api_key_issued_at, created_by
+		) VALUES ($1, $2, NULLIF($3, ''), $4, NULLIF($5, ''), $6, NULLIF($7, ''), NULLIF($8, ''), $9, NOW(), NULLIF($10, ''))
+		ON CONFLICT (tenant_id, agent_name) DO UPDATE
+		SET display_name = COALESCE(NULLIF(EXCLUDED.display_name, ''), agents.display_name),
+		    image_version = COALESCE(NULLIF(EXCLUDED.image_version, ''), agents.image_version),
+		    auth_type = EXCLUDED.auth_type,
+		    api_key_hash = COALESCE(NULLIF(EXCLUDED.api_key_hash, ''), agents.api_key_hash),
+		    api_key_prefix = COALESCE(NULLIF(EXCLUDED.api_key_prefix, ''), agents.api_key_prefix),
+		    api_key_expires_at = COALESCE(EXCLUDED.api_key_expires_at, agents.api_key_expires_at),
+		    api_key_issued_at = NOW(),
+		    status = 'idle',
+		    revoked_at = NULL,
+		    revoked_by = NULL,
+		    revoke_reason = NULL,
+		    updated_at = NOW()
+		RETURNING ` + agentColumns
+	return scanAgent(tx.QueryRow(ctx, query,
+		agent.TenantID, agent.AgentName, agent.DisplayName, entity.AgentIdle, agent.ImageVersion,
+		agent.AuthType, agent.APIKeyHash, agent.APIKeyPrefix, agent.APIKeyExpiresAt, agent.CreatedBy))
+}
+
+// UpdateAgentHeartbeat 更新心跳与运行期状态（14 §4.6）。
+func (r *AgentRepository) UpdateAgentHeartbeat(ctx context.Context, tx pgx.Tx, agentID, tenantID int64, status string, currentRunID *int64, workflowCode string, processCount int, heartbeatData []byte) error {
+	const query = `
+		UPDATE agents
+		SET status = $3,
+		    current_run_id = $4,
+		    current_workflow_code = NULLIF($5, ''),
+		    current_process_count = $6,
+		    last_heartbeat_at = NOW(),
+		    last_heartbeat_data = COALESCE($7, last_heartbeat_data),
+		    updated_at = NOW()
+		WHERE id = $1 AND tenant_id = $2`
+	if _, err := tx.Exec(ctx, query, agentID, tenantID, status, currentRunID, workflowCode, processCount, heartbeatData); err != nil {
+		return fmt.Errorf("更新 Agent 心跳失败: %w", err)
+	}
+	return nil
+}
+
+// UpsertWorkerStats 写入 worker 级心跳统计（14 §4.8：按 (agent, run, worker) 唯一）。
+func (r *AgentRepository) UpsertWorkerStats(ctx context.Context, tx pgx.Tx, stats entity.WorkerStat) error {
+	const query = `
+		INSERT INTO agent_worker_stats (
+			agent_id, run_id, worker_id, status, cpu_percent, memory_mb, browser_process_count,
+			tasks_executed, tasks_succeeded, tasks_failed, started_at, completed_at, reported_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NOW())
+		ON CONFLICT (agent_id, run_id, worker_id) DO UPDATE
+		SET status = EXCLUDED.status,
+		    cpu_percent = EXCLUDED.cpu_percent,
+		    memory_mb = EXCLUDED.memory_mb,
+		    browser_process_count = EXCLUDED.browser_process_count,
+		    tasks_executed = EXCLUDED.tasks_executed,
+		    tasks_succeeded = EXCLUDED.tasks_succeeded,
+		    tasks_failed = EXCLUDED.tasks_failed,
+		    completed_at = EXCLUDED.completed_at,
+		    reported_at = NOW(),
+		    updated_at = NOW()`
+	if _, err := tx.Exec(ctx, query, stats.AgentID, stats.RunID, stats.WorkerID, stats.Status,
+		stats.CPUPercent, stats.MemoryMB, stats.BrowserProcessCount,
+		stats.TasksExecuted, stats.TasksSucceeded, stats.TasksFailed,
+		stats.StartedAt, stats.CompletedAt); err != nil {
+		return fmt.Errorf("写入 worker 统计失败: %w", err)
+	}
+	return nil
+}
+
+// MarkAgentRunning 把 Agent 置为 running 并绑定当前 run（14 §4.8 状态机）。
+func (r *AgentRepository) MarkAgentRunning(ctx context.Context, tx pgx.Tx, agentID, runID int64, workflowCode string) error {
+	const query = `
+		UPDATE agents
+		SET status = 'running', current_run_id = $2, current_workflow_code = NULLIF($3, ''),
+		    run_started_at = COALESCE(run_started_at, NOW()), last_heartbeat_at = NOW(), updated_at = NOW()
+		WHERE id = $1`
+	if _, err := tx.Exec(ctx, query, agentID, runID, workflowCode); err != nil {
+		return fmt.Errorf("置 Agent running 失败: %w", err)
+	}
+	return nil
+}
+
+// ReleaseAgentRun 结束 Agent 当前 run：回到 idle 并累计运行次数（14 §4.8）。
+func (r *AgentRepository) ReleaseAgentRun(ctx context.Context, tx pgx.Tx, agentID int64) error {
+	const query = `
+		UPDATE agents
+		SET status = 'idle', current_run_id = NULL, current_workflow_code = NULL,
+		    current_process_count = 0, run_started_at = NULL,
+		    total_runs_executed = COALESCE(total_runs_executed, 0) + 1,
+		    updated_at = NOW()
+		WHERE id = $1 AND status IN ('running', 'draining')`
+	if _, err := tx.Exec(ctx, query, agentID); err != nil {
+		return fmt.Errorf("释放 Agent run 失败: %w", err)
+	}
+	return nil
+}
+
+// RevokeAgent 吊销 Agent 凭证（16 §3.3：吊销后仅 heartbeat 可用）。
+//
+// 保留 api_key_hash：凭证解析需要先定位到 Agent 才能返回明确的 AGENT_AUTH_REVOKED，
+// 否则会退化为“凭证无效”（无法区分吊销与伪造，16 §八 用例 5 要求可区分）。
+func (r *AgentRepository) RevokeAgent(ctx context.Context, tx pgx.Tx, agentID, tenantID int64, reason, actor string) error {
+	const query = `
+		UPDATE agents
+		SET revoked_at = NOW(), revoked_by = NULLIF($3, ''), revoke_reason = NULLIF($4, ''),
+		    status = 'offline', updated_at = NOW()
+		WHERE id = $1 AND tenant_id = $2 AND revoked_at IS NULL`
+	tag, err := tx.Exec(ctx, query, agentID, tenantID, actor, reason)
+	if err != nil {
+		return fmt.Errorf("吊销 Agent 失败: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// ListStaleAgents 返回心跳超时的在线 Agent（收敛巡检用，14 §4.8 / 09 §6）。
+func (r *AgentRepository) ListStaleAgents(ctx context.Context, tx pgx.Tx, timeout time.Duration, limit int) ([]entity.Agent, error) {
+	const query = `SELECT ` + agentColumns + `
+		FROM agents
+		WHERE status IN ('idle', 'running')
+		  AND (last_heartbeat_at IS NULL OR last_heartbeat_at < NOW() - $1::interval)
+		ORDER BY last_heartbeat_at NULLS FIRST
+		LIMIT $2`
+	rows, err := tx.Query(ctx, query, fmt.Sprintf("%d seconds", int(timeout.Seconds())), limit)
+	if err != nil {
+		return nil, fmt.Errorf("查询心跳超时 Agent 失败: %w", err)
+	}
+	defer rows.Close()
+
+	agents := make([]entity.Agent, 0, limit)
+	for rows.Next() {
+		agent, err := scanAgent(rows)
+		if err != nil {
+			return nil, err
+		}
+		agents = append(agents, *agent)
+	}
+	return agents, rows.Err()
+}
+
+// MarkAgentOffline 把心跳超时的 Agent 置为 offline（巡检动作，写收敛说明）。
+func (r *AgentRepository) MarkAgentOffline(ctx context.Context, tx pgx.Tx, agentID int64) error {
+	const query = `
+		UPDATE agents
+		SET status = 'offline', updated_at = NOW()
+		WHERE id = $1 AND status IN ('idle', 'running')`
+	if _, err := tx.Exec(ctx, query, agentID); err != nil {
+		return fmt.Errorf("置 Agent offline 失败: %w", err)
+	}
+	return nil
+}
+
+// InsertEnrollmentToken 写入一次性注册码（仅存哈希）。
+func (r *AgentRepository) InsertEnrollmentToken(ctx context.Context, tx pgx.Tx, token entity.EnrollmentToken) (*entity.EnrollmentToken, error) {
+	const query = `
+		INSERT INTO agent_enrollment_tokens (tenant_id, agent_name, auth_type, token_hash, token_prefix, expires_at, created_by)
+		VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''))
+		RETURNING id, tenant_id, agent_name, auth_type, token_hash, token_prefix, status, expires_at, used_at, COALESCE(created_by, '')`
+	var created entity.EnrollmentToken
+	err := tx.QueryRow(ctx, query, token.TenantID, token.AgentName, token.AuthType,
+		token.TokenHash, token.TokenPrefix, token.ExpiresAt, token.CreatedBy).
+		Scan(&created.ID, &created.TenantID, &created.AgentName, &created.AuthType,
+			&created.TokenHash, &created.TokenPrefix, &created.Status, &created.ExpiresAt, &created.UsedAt, &created.CreatedBy)
+	if err != nil {
+		return nil, fmt.Errorf("写入注册码失败: %w", err)
+	}
+	return &created, nil
+}
+
+// FindPendingEnrollmentByPrefix 按前缀查找待使用的注册码。
+func (r *AgentRepository) FindPendingEnrollmentByPrefix(ctx context.Context, tx pgx.Tx, prefix string) (*entity.EnrollmentToken, error) {
+	const query = `
+		SELECT id, tenant_id, agent_name, auth_type, token_hash, token_prefix, status, expires_at, used_at, COALESCE(created_by, '')
+		FROM agent_enrollment_tokens
+		WHERE token_prefix = $1 AND status = 'pending'
+		ORDER BY id DESC
+		LIMIT 1`
+	var token entity.EnrollmentToken
+	err := tx.QueryRow(ctx, query, prefix).Scan(&token.ID, &token.TenantID, &token.AgentName, &token.AuthType,
+		&token.TokenHash, &token.TokenPrefix, &token.Status, &token.ExpiresAt, &token.UsedAt, &token.CreatedBy)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("查询注册码失败: %w", err)
+	}
+	return &token, nil
+}
+
+// ConsumeEnrollmentToken 标记注册码已使用（单次）。
+func (r *AgentRepository) ConsumeEnrollmentToken(ctx context.Context, tx pgx.Tx, tokenID, agentID int64) error {
+	const query = `
+		UPDATE agent_enrollment_tokens
+		SET status = 'used', used_at = NOW(), used_by_agent_id = $2
+		WHERE id = $1 AND status = 'pending'`
+	tag, err := tx.Exec(ctx, query, tokenID, agentID)
+	if err != nil {
+		return fmt.Errorf("消费注册码失败: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrConflict
+	}
+	return nil
+}
+
+// scanAgent 扫描 Agent 行（pgx.Row 与 pgx.Rows 共用）。
+func scanAgent(row pgx.Row) (*entity.Agent, error) {
+	var agent entity.Agent
+	err := row.Scan(&agent.ID, &agent.TenantID, &agent.AgentName, &agent.DisplayName, &agent.Status,
+		&agent.ImageVersion, &agent.AuthType, &agent.APIKeyHash, &agent.APIKeyPrefix, &agent.APIKeyExpiresAt,
+		&agent.CertFingerprint, &agent.CurrentRunID, &agent.CurrentWorkflowCode, &agent.CurrentProcessCount,
+		&agent.LastHeartbeatAt, &agent.TotalRunsExecuted, &agent.TotalTasksExecuted,
+		&agent.RevokedAt, &agent.RevokedBy, &agent.RevokeReason, &agent.RegisteredAt, &agent.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("扫描 Agent 失败: %w", err)
+	}
+	return &agent, nil
+}
