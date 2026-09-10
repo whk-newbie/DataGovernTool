@@ -25,7 +25,7 @@ repos:
         files: ^backend/.*\.go$
       - id: golangci-lint
         name: golangci-lint
-        entry: bash -c 'cd backend && golangci-lint run ./...'
+        entry: bash -c 'cd backend && command -v golangci-lint >/dev/null 2>&1 || { echo "跳过：未安装 golangci-lint（make tools 安装）"; exit 0; }; golangci-lint run ./...'
         language: system
         files: ^backend/.*\.go$
         pass_filenames: false
