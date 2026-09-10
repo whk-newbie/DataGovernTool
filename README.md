@@ -147,6 +147,21 @@ Agent 心跳超时置 offline。消息**先落库再发 MQ**，MQ 不可用时�
 **机构范围语义**（19 §4.2 / 20 §六）：`org_unit_scope_ids` 为 NULL（全租户）→ 展开为本租户全部机构；
 显式空清单 → 缺省拒绝（查不到任何数据）。用户 SQL 无法影响范围与表名——两者都由服务端注入。
 
+## 已实现接口（M5：任务运行日志链路）
+
+| 方法 | 路径 | 鉴权 | 说明 |
+| --- | --- | --- | --- |
+| POST | `/agent/v1/logs` | Agent 凭证 | 批量上报运行日志（≤500 条/批；tenant/agent 取自凭证） |
+| GET | `/api/v1/task-logs` | `task_log:view` | 按 `task_id` / `task_name` / `run_id` + `level`/`keyword`/时间范围检索（热层优先，自动回退冷层） |
+| GET | `/api/v1/task-logs/stream` | `task_log:view` | SSE 实时订阅任务日志（`?task_type=&task_id=&since=`） |
+
+**链路**（11 §十 单一事实源）：Agent/Executor → `Write`（Redis Stream `log:task:{tenant}:{type}:{id}`，`XTRIM MAXLEN ~ 50000`）
+→ 归档执行器消费组 `archive`（XREADGROUP + XACK）→ MongoDB `task_logs`（稳定 `_id` + replaceOne 幂等，四类索引）
+→ 消费完清理空 key。检索时热层优先、冷层回退，并按 `doc_id` 去重合并（响应含 `source: hot | hot+cold`）。
+
+**任务名/run 检索**：写入时维护租户任务索引（`log:index:{tenant}`）与 run 索引（`log:run:{tenant}:{run_id}`）
+及任务元数据（`log:meta:*` 的 `task_name`/`run_id`），故"刚跑完尚未归档"的日志同样可检索。
+
 ## 本地开发（不使用容器运行后端）
 
 ```bash
