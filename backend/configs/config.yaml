@@ -1,0 +1,112 @@
+# 后端配置（结构对应 24-backend-engineering-ops.md §三）
+# 说明：密钥一律用 *_ref 引用（Vault/K8s Secret），禁止在此写明文
+server:
+  host: 0.0.0.0
+  port: 8080
+  read_timeout: 30s
+  write_timeout: 60s
+  shutdown_timeout: 10s
+  mode: debug # debug | release
+
+logger:
+  level: info # debug | info | warn | error
+  format: json # json | text
+  output: stdout # stdout | stderr | 文件路径
+
+database:
+  dsn: postgres://app:app@localhost:5432/rpa_governance?sslmode=disable
+  max_open_conns: 20
+  max_idle_conns: 10
+  conn_max_lifetime: 1h
+  connect_timeout: 3s
+
+redis:
+  addr: localhost:6379
+  password: ""
+  db: 0
+  connect_timeout: 2s
+
+mongo:
+  uri: mongodb://app:app@localhost:27017/?authSource=admin
+  database: rpa_logs
+  connect_timeout: 3s
+
+rabbitmq:
+  url: amqp://app:app@localhost:5672/
+  exchange: rpa.direct
+  queue_prefix: agent. # 队列名 agent.{agent_name}（14 §R-3）
+
+storage:
+  endpoint: localhost:9000
+  bucket: rpa-artifacts
+  region: us-east-1
+  access_key_ref: secret/storage/access_key
+  secret_key_ref: secret/storage/secret_key
+
+auth:
+  jwt:
+    issuer: rpa-governance
+    access_ttl: 15m
+    refresh_ttl: 168h
+    secret_ref: secret/auth/jwt
+  agent:
+    mtls_enabled: true
+    ca_cert_path: /etc/rpa/ca/ca.crt
+    token_ttl: 2160h # 90 天（16 §4.2）
+    enrollment_ttl: 15m
+
+lease:
+  task_ttl: 5m # 任务租约（10 §五）
+  recovery_interval: 30s # 回收周期（18 §三）
+  max_attempts_default: 3
+
+archive:
+  redis_maxlen_per_task: 50000 # 23 §三
+  spool_path: /var/log/agent/spool
+  lag_alert_after: 10m
+
+alerts:
+  heartbeat_timeout: 2m # 09 §6
+  cpu_warn: 90
+  memory_warn_mb: 4096
+  browser_warn: 50
+  fail_rate_warn: 0.2
+
+executor:
+  import_pool_size: 2
+  qc_pool_size: 2
+  export_pool_size: 1
+  fill_pool_size: 1
+  archive_pool_size: 1
+
+scheduler:
+  enabled: true
+  recover_expired_leases: 30s
+  converge_orphan_runs: 30s
+  finalize_capture_batches: 60s
+  dispatch_outbox: 1s
+  reconcile_agents: 30s
+  archive_logs: 30s
+
+sse:
+  heartbeat_interval: 15s
+  idle_timeout: 60s
+  buffer: 1000
+  ticket_ttl: 60s # 一次性 ticket（24 §六）
+
+metrics:
+  enabled: true
+  path: /metrics
+
+compliance:
+  secret_deny_export: true # secret 级禁止导出明文（20 §4.1）
+  approval_ttl: 72h
+  retention_days:
+    audit_logs: 730
+    task_logs: 180
+    export_files: 90
+
+import_export:
+  max_file_bytes: 104857600 # 100MB（12 §十三）
+  max_objects: 20000
+  preview_token_ttl: 30m
