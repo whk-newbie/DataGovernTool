@@ -33,6 +33,7 @@ type Config struct {
 	Compliance   ComplianceConfig   `yaml:"compliance"`
 	Contract     ContractConfig     `yaml:"contract"`
 	Qc           QcConfig           `yaml:"qc"`
+	Log          LogConfig          `yaml:"log"`
 	ImportExport ImportExportConfig `yaml:"import_export"`
 }
 
@@ -203,6 +204,20 @@ type QcConfig struct {
 	SandboxSampleLimit int `yaml:"sandbox_sample_limit"`
 }
 
+// LogConfig 是任务运行日志链路参数（11 §5.3/§11.1）。
+type LogConfig struct {
+	// StreamMaxLen 单任务 Redis Stream 的 MAXLEN 上限（防单任务爆炸）。
+	StreamMaxLen int `yaml:"stream_maxlen"`
+	// ArchiveBatchSize 单轮归档消费条数（11 §11.2 XREADGROUP COUNT）。
+	ArchiveBatchSize int `yaml:"archive_batch_size"`
+	// ArchiveInterval 归档周期（11 §三：ArchivePool 定期 XREAD）。
+	ArchiveInterval time.Duration `yaml:"archive_interval"`
+	// LagAlertAfter 归档滞后告警阈值（11 §11.1：滞后 ≥10min 告警）。
+	LagAlertAfter time.Duration `yaml:"lag_alert_after"`
+	// IndexTTL 任务索引（任务名 → 热层 key）保留期；冷层才是事实源。
+	IndexTTL time.Duration `yaml:"index_ttl"`
+}
+
 // ImportExportConfig 是规则包导入导出参数（12 §十三）。
 type ImportExportConfig struct {
 	MaxFileBytes    int64         `yaml:"max_file_bytes"`
@@ -283,6 +298,21 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Auth.JWT.RefreshTTL == 0 {
 		c.Auth.JWT.RefreshTTL = 7 * 24 * time.Hour
+	}
+	if c.Log.StreamMaxLen == 0 {
+		c.Log.StreamMaxLen = 50000
+	}
+	if c.Log.ArchiveBatchSize == 0 {
+		c.Log.ArchiveBatchSize = 500
+	}
+	if c.Log.ArchiveInterval == 0 {
+		c.Log.ArchiveInterval = 30 * time.Second
+	}
+	if c.Log.LagAlertAfter == 0 {
+		c.Log.LagAlertAfter = 10 * time.Minute
+	}
+	if c.Log.IndexTTL == 0 {
+		c.Log.IndexTTL = 7 * 24 * time.Hour
 	}
 	if c.Qc.DefaultTimeoutSeconds == 0 {
 		c.Qc.DefaultTimeoutSeconds = 300

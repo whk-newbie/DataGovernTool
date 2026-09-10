@@ -64,6 +64,8 @@ archive:
   redis_maxlen_per_task: 50000 # 23 §三
   spool_path: /var/log/agent/spool
   lag_alert_after: 10m
+  # 任务索引（任务名 → 热层 key）保留期
+  index_ttl: 168h
 
 alerts:
   heartbeat_timeout: 2m # 09 §6
@@ -97,6 +99,17 @@ sse:
 metrics:
   enabled: true
   path: /metrics
+
+log:
+  # 11 §11.1：单任务 Stream 上限（XTRIM MAXLEN ~ N，不做整 key TTL）
+  stream_maxlen: 50000
+  # 11 §11.2：单轮归档消费条数
+  archive_batch_size: 500
+  # 归档周期与滞后告警阈值
+  archive_interval: 30s
+  lag_alert_after: 10m
+  # 任务索引（任务名 → 热层 key）保留期
+  index_ttl: 168h
 
 qc:
   # 05 §八 执行层：单语句超时（秒）
