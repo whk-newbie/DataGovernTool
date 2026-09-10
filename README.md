@@ -130,6 +130,23 @@ export DGP_JWT_SECRET='<上面的值>'        # 本地：make run 已内置开�
 `attempt_exhausted`）、孤儿 run 收敛、批次收尾（`capture_completed`）、outbox 中继（指数退避 + 死信）、
 Agent 心跳超时置 offline。消息**先落库再发 MQ**，MQ 不可用时事件留在 outbox 由 relay 补发。
 
+## 已实现接口（M4：QC 引擎）
+
+| 方法 | 路径 | 权限 | 说明 |
+| --- | --- | --- | --- |
+| POST | `/api/v1/qc/runs` | `qc_run:execute` | 运行质控（`mode=sandbox` 为沙盒试跑，不落库） |
+| GET | `/api/v1/qc/runs` | `qc_run:view` | 质控运行列表 |
+| GET | `/api/v1/qc/runs/{run_id}` | `qc_run:view` | 运行详情 + 规则汇总（`total_checked/issue_count/pass_rate/扣分`） |
+| GET | `/api/v1/qc/issues` | `qc_issue:view` | 问题检索（按 run/asset/status/severity 过滤） |
+| POST | `/api/v1/qc/templates/{id}/publish` | `qc_template:publish` | 模板发布（21 号闭包闸口；未通过返回 409 + 逐对象错误清单） |
+
+**执行链路**：模板闭包（模板→组→规则）→ 05 编译器（宏展开 + 范围 CTE + 参数绑定 + 安全校验）→
+**READ ONLY 事务 + `statement_timeout`** 执行 → `record_id` 列契约校验 → `max_issues` 截断告警 →
+写 `qc_snapshots/qc_runs/qc_summaries/qc_issues` → 审计 `qc.run.execute`。
+
+**机构范围语义**（19 §4.2 / 20 §六）：`org_unit_scope_ids` 为 NULL（全租户）→ 展开为本租户全部机构；
+显式空清单 → 缺省拒绝（查不到任何数据）。用户 SQL 无法影响范围与表名——两者都由服务端注入。
+
 ## 本地开发（不使用容器运行后端）
 
 ```bash
