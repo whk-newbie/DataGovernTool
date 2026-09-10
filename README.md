@@ -82,6 +82,28 @@ openssl rand -base64 48                 # 生成密钥
 export DGP_JWT_SECRET='<上面的值>'        # 本地：make run 已内置开发用默认值
 ```
 
+## 已实现接口（M2：资产与契约生命周期）
+
+| 方法 | 路径 | 权限 | 说明 |
+| --- | --- | --- | --- |
+| POST | `/api/v1/assets` | `asset:create` | 创建数据资产 |
+| GET | `/api/v1/assets` | `asset:view` | 资产列表（keyword 模糊 + 分页） |
+| GET/PUT | `/api/v1/assets/{asset_id}` | `asset:view` / `asset:create` | 资产详情（含契约版本）/ 更新元数据 |
+| POST | `/api/v1/assets/{asset_id}/contracts` | `asset:create` | **契约上报**：submitted→draft，兼容自动 publish、Major 进 review |
+| GET | `/api/v1/assets/{asset_id}/contracts` | `asset:view` | 契约版本列表 |
+| POST | `/api/v1/assets/{asset_id}/verify-fields` | `asset:view` | 字段核验（基准=租户绑定的 published 契约，12 §5.3） |
+| GET | `/api/v1/contracts/{id}` | `asset:view` | 契约版本 + 字段 |
+| POST | `/api/v1/contracts/{id}/review` | `asset.contract.review` | 提交评审 |
+| POST | `/api/v1/contracts/{id}/approve` | `asset.contract.review` | 批准并发布（触发 DDL；提交人不可自批） |
+| POST | `/api/v1/contracts/{id}/reject` | `asset.contract.review` | 驳回回 draft |
+| POST | `/api/v1/contracts/{id}/publish` | `asset.contract.publish` | 发布（兼容变更；Major 须先 review） |
+| POST | `/api/v1/contracts/{id}/deprecate` | `asset.contract.deprecate` | 停用契约 |
+| POST | `/api/v1/tenant-assets/{asset_id}/bind` | `asset.contract.publish` | 租户绑定契约版本 |
+
+契约状态机（06 §十一）：`submitted → draft → review → published → deprecated`，**DDL 只在 publish 触发**；
+变更分级（06 §十二）：patch/minor 兼容自动发布，**major 必须人工 review**，且按 C-4 不改旧表（多版本表路由见 P1-8）。
+每次状态迁移写 `object_change_logs`（before/after/diff + 原因 + trace_id），可在 `/api/v1/audit/objects` 检索。
+
 ## 本地开发（不使用容器运行后端）
 
 ```bash
