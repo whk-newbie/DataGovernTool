@@ -104,6 +104,32 @@ export DGP_JWT_SECRET='<上面的值>'        # 本地：make run 已内置开�
 变更分级（06 §十二）：patch/minor 兼容自动发布，**major 必须人工 review**，且按 C-4 不改旧表（多版本表路由见 P1-8）。
 每次状态迁移写 `object_change_logs`（before/after/diff + 原因 + trace_id），可在 `/api/v1/audit/objects` 检索。
 
+## 已实现接口（M3：任务、批次与收敛）
+
+**用户面（/api/v1，JWT + 权限点）**
+
+| 方法 | 路径 | 权限 | 说明 |
+| --- | --- | --- | --- |
+| POST | `/api/v1/tasks/dispatch` | `task:dispatch` | 任务下发（幂等键；批次 + run + 队列 + outbox 同事务） |
+| GET | `/api/v1/runs` / `/runs/{run_id}` | `task:view` | run 列表 / 详情 |
+| POST | `/api/v1/runs/{run_id}/cancel` | `task:cancel` | 取消（outbox 下发 run.cancel） |
+| POST | `/api/v1/agents/enrollment` | `agent:register` | 签发一次性注册码（TTL 15min，绑定租户+agent 名） |
+| POST | `/api/v1/agents/{agent_id}/revoke` | `agent:revoke` | 吊销 Agent 凭证（吊销后仅心跳可用） |
+
+**机器面（/agent/v1，per-agent 凭证；**不经公网入口**，16 §五）**
+
+| 方法 | 路径 | 鉴权 | 说明 |
+| --- | --- | --- | --- |
+| POST | `/agent/v1/register` | enrollment_token | 注册并换取 API Key（`agentak_`，仅返回一次） |
+| POST | `/agent/v1/tasks:claim` | Agent 凭证 | 领取 1 条任务（run 隔离 + attempt 自增 + SKIP LOCKED，空队列 `task=null`） |
+| POST | `/agent/v1/capture-results` | Agent 凭证 | 提交结果（重复提交短路 + 租约校验 + 幂等 upsert） |
+| POST | `/agent/v1/runs/{id}/accept\|reject\|complete\|failed\|progress` | Agent 凭证 | run 生命周期（幂等、归属校验、排空校验） |
+| POST | `/agent/v1/heartbeat` | Agent 凭证 | 心跳 + worker 统计（吊销后仍可上报，便于排空） |
+
+**收敛与中继（周期调度，多实例 advisory lock 互斥）**：过期租约回收（按 attempt 重派或置
+`attempt_exhausted`）、孤儿 run 收敛、批次收尾（`capture_completed`）、outbox 中继（指数退避 + 死信）、
+Agent 心跳超时置 offline。消息**先落库再发 MQ**，MQ 不可用时事件留在 outbox 由 relay 补发。
+
 ## 本地开发（不使用容器运行后端）
 
 ```bash
