@@ -162,6 +162,19 @@ Agent 心跳超时置 offline。消息**先落库再发 MQ**，MQ 不可用时�
 **任务名/run 检索**：写入时维护租户任务索引（`log:index:{tenant}`）与 run 索引（`log:run:{tenant}:{run_id}`）
 及任务元数据（`log:meta:*` 的 `task_name`/`run_id`），故"刚跑完尚未归档"的日志同样可检索。
 
+## 已实现接口（M5：回填（补救）闭环）
+
+| 方法 | 路径 | 权限 | 说明 |
+| --- | --- | --- | --- |
+| POST | `/api/v1/fill/batches` | `qc_issue:resolve` | 由 QC 运行生成补救批次与补救项（快照原始值与源版本） |
+| GET | `/api/v1/fill/batches` / `{batch_id}` | `qc_issue:view` | 批次列表 / 批次详情（含补救项、原值与回填值） |
+| POST | `/api/v1/fill/batches/{batch_id}/values` | `qc_issue:resolve` | 提交回填值并按**已发布契约**校验（越权字段/只读/必填/类型） |
+| POST | `/api/v1/fill/batches/{batch_id}/execute` | `qc_issue:resolve` | 执行回填（stale 检测 → 写 `capture_*` → `fill_execution_logs`） |
+| POST | `/api/v1/fill/batches/{batch_id}/recheck` | `qc_run:execute` | 复检：重跑质控 → 按问题身份结算 `resolved`/`remaining` |
+
+闭环：`QC 问题 → 补救批次/项 → 提交+校验 → 执行回填 → 复检结算`。
+**stale 保护**：源记录缺失或契约版本变化时拒绝写入并标记 `stale`（保留证据，不覆盖新数据）。
+
 ## 本地开发（不使用容器运行后端）
 
 ```bash
