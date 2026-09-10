@@ -1,0 +1,114 @@
+# 开发依赖编排（M0；生产编排见 24 §十一~§十九）
+# 启动：make dev-up          停止：make dev-down          清空：make dev-reset
+# 说明：
+#   - 默认启动核心依赖（postgres/redis/mongo），离线环境可用本地镜像；
+#   - RabbitMQ/MinIO/Vault 属"完整模式"，用 `docker compose --profile full up -d` 或 `make dev-up-full` 启动；
+#   - 生产按 24 §十二 使用 PG15/K8s 清单，本文件仅用于本地开发。
+name: rpa-governance-dev
+
+services:
+  postgres:
+    image: postgres:15-alpine
+    container_name: rpa-pg
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app
+      POSTGRES_DB: rpa_governance
+      # PG15：NULLS NOT DISTINCT 等特性依赖
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale=C"
+    ports: ["5432:5432"]
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d rpa_governance"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:7
+    container_name: rpa-redis
+    command: ["redis-server", "--appendonly", "yes"]
+    ports: ["6379:6379"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  mongo:
+    image: mongo:7
+    container_name: rpa-mongo
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: app
+      MONGO_INITDB_ROOT_PASSWORD: app
+      MONGO_INITDB_DATABASE: rpa_logs
+    ports: ["27017:27017"]
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD-SHELL", "mongosh --quiet --eval 'db.runCommand({ping:1}).ok' | grep 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    container_name: rpa-mq
+    profiles: ["full"]
+    environment:
+      RABBITMQ_DEFAULT_USER: app
+      RABBITMQ_DEFAULT_PASS: app
+    ports:
+      - "5672:5672"
+      - "15672:15672"   # 管理台
+    volumes:
+      - mq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
+  minio:
+    image: minio/minio:latest
+    container_name: rpa-minio
+    profiles: ["full"]
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: app
+      MINIO_ROOT_PASSWORD: appappapp
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
+  vault:
+    image: hashicorp/vault:1.15
+    container_name: rpa-vault
+    profiles: ["full"]
+    environment:
+      VAULT_DEV_ROOT_TOKEN_ID: dev-root-token
+      VAULT_DEV_LISTEN_ADDRESS: 0.0.0.0:8200
+    ports: ["8200:8200"]
+    cap_add: ["IPC_LOCK"]
+    healthcheck:
+      test: ["CMD", "vault", "status"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
+volumes:
+  pg_data:
+  redis_data:
+  mongo_data:
+  mq_data:
+  minio_data:
