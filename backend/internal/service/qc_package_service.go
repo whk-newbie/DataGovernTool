@@ -1,0 +1,622 @@
+package service
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/whk-newbie/data-governance-platform/backend/internal/domain/contract"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/domain/rulespkg"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/apperr"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/database"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/repository"
+)
+
+// previewTokenTTL 是导入预览令牌有效期（12 §5.5：确认执行需携带预览令牌）。
+const previewTokenTTL = 30 * time.Minute
+
+// QcPackageService 实现规则包导入导出（12 §四/§5）。
+type QcPackageService struct {
+	pool   *pgxpool.Pool
+	repo   *repository.QcPackageRepository
+	assets *repository.AssetRepository
+	audit  *AuditService
+	log    *slog.Logger
+}
+
+// NewQcPackageService 构造服务。
+func NewQcPackageService(
+	pool *pgxpool.Pool,
+	repo *repository.QcPackageRepository,
+	assets *repository.AssetRepository,
+	audit *AuditService,
+	log *slog.Logger,
+) *QcPackageService {
+	return &QcPackageService{pool: pool, repo: repo, assets: assets, audit: audit, log: log}
+}
+
+// ImportPreviewInput 是导入预览输入。
+type ImportPreviewInput struct {
+	TenantID int64
+	Format   string // yaml（M5 支持 YAML；XLSX 见 12 §3.3 待接）
+	FileName string
+	Content  []byte
+	Actor    Actor
+	// StrictFieldCheck 为真时字段核验不通过即整包拒绝（12 §5.3）。
+	StrictFieldCheck bool
+}
+
+// ImportPreviewResult 是导入预览结果（12 §5.3/§5.4）。
+type ImportPreviewResult struct {
+	ImportBatchID     int64                     `json:"import_batch_id"`
+	PackageName       string                    `json:"package_name"`
+	FormatVersion     string                    `json:"format_version"`
+	TotalRules        int                       `json:"total_rules"`
+	TotalRuleGroups   int                       `json:"total_rule_groups"`
+	TotalTemplates    int                       `json:"total_templates"`
+	ReferencedAssets  []string                  `json:"referenced_asset_codes"`
+	StaticCheckStatus string                    `json:"static_check_status"`
+	FieldCheckStatus  string                    `json:"field_check_status"`
+	FieldCheckReport  map[string][]string       `json:"field_check_report,omitempty"`
+	Conflicts         []rulespkg.ObjectConflict `json:"conflict_analysis"`
+	PreviewToken      string                    `json:"preview_token"`
+	PreviewExpiresAt  time.Time                 `json:"preview_expires_at"`
+}
+
+// PreviewImport 解析并预览规则包：静态校验 → 字段核验 → 冲突分析 → 预览令牌（12 §5）。
+//
+// 落库状态：解析成功与否都写入 qc_config_import_batches（parse_status/static_check_status/...），
+// 便于前端展示逐对象结论与后续确认执行。
+func (s *QcPackageService) PreviewImport(ctx context.Context, input ImportPreviewInput) (*ImportPreviewResult, error) {
+	if input.TenantID <= 0 {
+		return nil, apperr.New(apperr.CodeCommonInvalidArgument, "缺少租户上下文")
+	}
+	format := strings.ToLower(strings.TrimSpace(input.Format))
+	if format == "" {
+		format = "yaml"
+	}
+	if format != "yaml" {
+		return nil, apperr.Newf(apperr.CodeCommonInvalidArgument, "当前仅支持 yaml 格式（XLSX 见 12 §3.3，待接入）")
+	}
+	if len(input.Content) == 0 {
+		return nil, apperr.New(apperr.CodeCommonInvalidArgument, "规则包内容为空")
+	}
+
+	result := &ImportPreviewResult{}
+	var (
+		pkg      *rulespkg.RulesPackage
+		parseErr error
+		batchID  int64
+	)
+	pkg, parseErr = rulespkg.Parse(input.Content)
+
+	if err := database.WithTx(ctx, s.pool, database.TenantScope(input.TenantID), func(tx pgx.Tx) error {
+		packageName := ""
+		if pkg != nil {
+			packageName = pkg.Package.Name
+		}
+		artifactID, err := s.repo.InsertArtifact(ctx, tx, input.TenantID, input.FileName,
+			int64(len(input.Content)), checksumOf(input.Content), input.Actor.Username)
+		if err != nil {
+			return err
+		}
+		created, err := s.repo.InsertImportBatch(ctx, tx, input.TenantID, artifactID, input.Actor.Username, format,
+			packageName, int64(len(input.Content)))
+		if err != nil {
+			return err
+		}
+		batchID = created
+		result.ImportBatchID = created
+
+		update := repository.ImportPreviewUpdate{ParseStatus: "parsed"}
+		if parseErr != nil {
+			update.ParseStatus = "parse_failed"
+			update.ParseError = parseErr.Error()
+			update.StaticCheckStatus = "failed"
+			update.FieldCheckStatus = rulespkg.FieldNotRun
+			update.ReferencedAssets = []string{}
+			update.FieldDependencies = map[string][]string{}
+			return s.repo.UpdateImportPreview(ctx, tx, created, update)
+		}
+
+		// 静态校验通过：统计与字段核验。
+		dependencies := pkg.ExtractFieldDependencies()
+		referenced := make([]string, 0, len(dependencies))
+		for assetCode := range dependencies {
+			referenced = append(referenced, assetCode)
+		}
+
+		fieldStatus, report, err := s.checkFields(ctx, tx, input.TenantID, dependencies)
+		if err != nil {
+			return err
+		}
+		if input.StrictFieldCheck && fieldStatus != rulespkg.FieldVerified {
+			// 硬校验：整包拒绝（12 §5.3 可选项）。
+			update.ParseStatus = "parsed"
+			update.StaticCheckStatus = "passed"
+			update.FieldCheckStatus = fieldStatus
+			update.FieldCheckReport = report
+			update.StrictFieldCheckPending = true
+			update.FormatVersion = pkg.FormatVersion
+			update.PackageName = pkg.Package.Name
+			update.TotalRules = len(pkg.Rules)
+			update.TotalRuleGroups = len(pkg.RuleGroups)
+			update.TotalTemplates = len(pkg.Templates)
+			update.ReferencedAssets = referenced
+			update.FieldDependencies = dependencies
+			if err := s.repo.UpdateImportPreview(ctx, tx, created, update); err != nil {
+				return err
+			}
+			return apperr.Newf(apperr.CodeCommonConflict,
+				"字段核验未通过（%s）且启用了硬校验，整包拒绝导入", fieldStatus)
+		}
+
+		// 冲突分析。
+		ruleCodes := make([]string, 0, len(pkg.Rules))
+		for _, rule := range pkg.Rules {
+			ruleCodes = append(ruleCodes, rule.RuleCode)
+		}
+		templateCodes := make([]string, 0, len(pkg.Templates))
+		for _, template := range pkg.Templates {
+			templateCodes = append(templateCodes, template.TemplateCode)
+		}
+		existingRules, err := s.repo.LoadExistingRuleObjects(ctx, tx, input.TenantID, ruleCodes)
+		if err != nil {
+			return err
+		}
+		existingTemplates, err := s.repo.LoadExistingTemplateObjects(ctx, tx, input.TenantID, templateCodes)
+		if err != nil {
+			return err
+		}
+		conflicts := pkg.AnalyzeConflicts(existingRules, existingTemplates)
+
+		previewToken := uuid.NewString()
+		expiresAt := time.Now().Add(previewTokenTTL)
+
+		update.FormatVersion = pkg.FormatVersion
+		update.PackageName = pkg.Package.Name
+		update.TotalRules = len(pkg.Rules)
+		update.TotalRuleGroups = len(pkg.RuleGroups)
+		update.TotalTemplates = len(pkg.Templates)
+		update.ReferencedAssets = referenced
+		update.FieldDependencies = dependencies
+		update.StaticCheckStatus = "passed"
+		update.FieldCheckStatus = fieldStatus
+		update.FieldCheckReport = report
+		update.ConflictAnalysis = conflicts
+		update.PreviewToken = previewToken
+		update.PreviewExpiresAt = &expiresAt
+		if err := s.repo.UpdateImportPreview(ctx, tx, created, update); err != nil {
+			return err
+		}
+
+		result.PackageName = pkg.Package.Name
+		result.FormatVersion = pkg.FormatVersion
+		result.TotalRules = len(pkg.Rules)
+		result.TotalRuleGroups = len(pkg.RuleGroups)
+		result.TotalTemplates = len(pkg.Templates)
+		result.ReferencedAssets = referenced
+		result.StaticCheckStatus = "passed"
+		result.FieldCheckStatus = fieldStatus
+		result.FieldCheckReport = report
+		result.Conflicts = conflicts
+		result.PreviewToken = previewToken
+		result.PreviewExpiresAt = expiresAt
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+
+	// 解析/静态校验失败：批次已留痕（parse_failed），同时向调用方返回明确错误。
+	if parseErr != nil {
+		return nil, apperr.Wrap(apperr.CodePkgParseFailed, "规则包解析或静态校验失败", parseErr).
+			WithDetails(map[string]any{"import_batch_id": batchID})
+	}
+
+	s.writeAudit(ctx, input.Actor, input.TenantID, "qc.package.import_preview", batchID,
+		result.PackageName, "success", fmt.Sprintf("field_check=%s", result.FieldCheckStatus))
+	s.log.Info("规则包导入预览完成",
+		slog.Int64("import_batch_id", batchID),
+		slog.String("package", result.PackageName),
+		slog.String("field_check", result.FieldCheckStatus),
+		slog.Int("rules", result.TotalRules),
+	)
+	return result, nil
+}
+
+// checksumOf 计算上传包的内容哈希（供 artifacts.checksum 与去重比对）。
+func checksumOf(content []byte) string {
+	sum := sha256.Sum256(content)
+	return hex.EncodeToString(sum[:])
+}
+
+// checkFields 以目标租户已发布契约做字段核验（12 §5.3）。
+func (s *QcPackageService) checkFields(ctx context.Context, tx pgx.Tx, tenantID int64, dependencies map[string][]string) (string, map[string][]string, error) {
+	report := map[string][]string{}
+	if len(dependencies) == 0 {
+		return rulespkg.FieldVerified, report, nil
+	}
+
+	assetMissing := false
+	overall := rulespkg.FieldVerified
+	for assetCode, required := range dependencies {
+		asset, err := s.assets.FindAssetByCode(ctx, tx, assetCode)
+		if err != nil {
+			if errors.Is(err, repository.ErrNotFound) {
+				assetMissing = true
+				report[assetCode] = required
+				continue
+			}
+			return "", nil, err
+		}
+		bound, err := s.assets.FindBoundContract(ctx, tx, tenantID, asset.ID)
+		if err != nil {
+			assetMissing = true
+			report[assetCode] = required
+			continue
+		}
+		fields, err := s.assets.ListContractFields(ctx, tx, bound.ID)
+		if err != nil {
+			return "", nil, err
+		}
+		available := map[string]struct{}{}
+		for _, field := range fields {
+			available[field.FieldCode] = struct{}{}
+			available[field.PhysicalColumnName] = struct{}{}
+		}
+		missing := make([]string, 0, len(required))
+		for _, field := range required {
+			if _, ok := available[field]; !ok {
+				missing = append(missing, field)
+			}
+		}
+		if len(missing) > 0 {
+			report[assetCode] = missing
+			overall = rulespkg.FieldMissing
+		}
+	}
+	if overall == rulespkg.FieldVerified && assetMissing {
+		overall = rulespkg.FieldAssetMiss
+	}
+	return overall, report, nil
+}
+
+// ApplyImportInput 是确认执行输入（12 §5.5）。
+type ApplyImportInput struct {
+	TenantID      int64
+	ImportBatchID int64
+	PreviewToken  string
+	// AllowPartial 为真时忽略冲突对象，仅导入可导入项（12 §5.5 冲突策略）。
+	AllowPartial bool
+	Content      []byte
+	Actor        Actor
+}
+
+// ApplyImportResult 是执行结果。
+type ApplyImportResult struct {
+	ImportBatchID int64          `json:"import_batch_id"`
+	ApplyStatus   string         `json:"apply_status"`
+	Stats         map[string]int `json:"apply_stats"`
+}
+
+// ApplyImport 把预览通过的包落为 draft 对象（版本由导入侧分配，不改动已发布版本）。
+func (s *QcPackageService) ApplyImport(ctx context.Context, input ApplyImportInput) (*ApplyImportResult, error) {
+	if input.ImportBatchID <= 0 {
+		return nil, apperr.New(apperr.CodeCommonInvalidArgument, "import_batch_id 必填")
+	}
+	if strings.TrimSpace(input.PreviewToken) == "" {
+		return nil, apperr.New(apperr.CodeCommonInvalidArgument, "preview_token 必填（确认执行需携带预览令牌）")
+	}
+
+	result := &ApplyImportResult{ImportBatchID: input.ImportBatchID, Stats: map[string]int{}}
+	err := database.WithTx(ctx, s.pool, database.TenantScope(input.TenantID), func(tx pgx.Tx) error {
+		batch, err := s.repo.FindImportBatch(ctx, tx, input.ImportBatchID)
+		if err != nil {
+			return err
+		}
+		if batch.TenantID != input.TenantID {
+			return apperr.New(apperr.CodePermissionDenied, "导入批次不属于当前租户")
+		}
+		if batch.ParseStatus != "parsed" || batch.StaticCheckStatus != "passed" {
+			return apperr.Newf(apperr.CodeCommonConflict, "导入批次未通过静态校验（parse=%s static=%s）",
+				batch.ParseStatus, batch.StaticCheckStatus)
+		}
+		if batch.ApplyStatus == "applied" {
+			return apperr.New(apperr.CodeCommonConflict, "该导入批次已执行过，请勿重复导入")
+		}
+		if batch.PreviewToken != input.PreviewToken {
+			return apperr.New(apperr.CodePermissionDenied, "预览令牌不匹配")
+		}
+		if batch.PreviewExpiresAt == nil || time.Now().After(*batch.PreviewExpiresAt) {
+			return apperr.New(apperr.CodePkgPreviewExpired, "预览令牌已过期，请重新上传预览")
+		}
+		if len(input.Content) == 0 {
+			return apperr.New(apperr.CodeCommonInvalidArgument, "缺少规则包内容（确认执行需重新提交包体）")
+		}
+
+		pkg, err := rulespkg.Parse(input.Content)
+		if err != nil {
+			return apperr.Wrap(apperr.CodePkgParseFailed, "确认执行时重新解析失败", err)
+		}
+
+		ruleIDs := map[string]int64{}
+		groupIDs := map[string]int64{}
+
+		// 1) 规则草稿。
+		for _, rule := range pkg.Rules {
+			version, err := s.repo.NextRuleVersion(ctx, tx, input.TenantID, rule.RuleCode)
+			if err != nil {
+				return err
+			}
+			id, err := s.repo.InsertDraftRule(ctx, tx, input.TenantID, rule, version, input.Actor.Username)
+			if err != nil {
+				return err
+			}
+			ruleIDs[rule.Ref] = id
+			result.Stats["rules_created"]++
+		}
+
+		// 2) 规则组草稿（成员按 ref 解析）。
+		for _, group := range pkg.RuleGroups {
+			version, err := s.repo.NextRuleGroupVersion(ctx, tx, input.TenantID, group.GroupCode)
+			if err != nil {
+				return err
+			}
+			id, err := s.repo.InsertDraftRuleGroup(ctx, tx, input.TenantID, group, version, input.Actor.Username, ruleIDs)
+			if err != nil {
+				return err
+			}
+			groupIDs[group.Ref] = id
+			result.Stats["rule_groups_created"]++
+		}
+
+		// 3) 模板草稿（资产绑定 + 成员）。
+		for _, template := range pkg.Templates {
+			version, err := s.repo.NextTemplateVersion(ctx, tx, input.TenantID, template.TemplateCode)
+			if err != nil {
+				return err
+			}
+			if _, err := s.repo.InsertDraftTemplate(ctx, tx, input.TenantID, template, version,
+				input.Actor.Username, ruleIDs, groupIDs); err != nil {
+				return err
+			}
+			result.Stats["templates_created"]++
+		}
+
+		result.ApplyStatus = "applied"
+		return s.repo.UpdateImportApply(ctx, tx, input.ImportBatchID, "applied", result.Stats)
+	})
+	if err != nil {
+		if errors.Is(err, repository.ErrNotFound) {
+			return nil, apperr.New(apperr.CodeCommonNotFound, "导入批次不存在")
+		}
+		return nil, err
+	}
+
+	s.writeAudit(ctx, input.Actor, input.TenantID, "qc.package.import_apply", input.ImportBatchID, "",
+		"success", fmt.Sprintf("rules=%d groups=%d templates=%d",
+			result.Stats["rules_created"], result.Stats["rule_groups_created"], result.Stats["templates_created"]))
+	s.log.Info("规则包导入执行完成", slog.Int64("import_batch_id", input.ImportBatchID),
+		slog.Int("rules", result.Stats["rules_created"]),
+		slog.Int("templates", result.Stats["templates_created"]))
+	return result, nil
+}
+
+// GetImportBatch 读取导入批次详情。
+func (s *QcPackageService) GetImportBatch(ctx context.Context, tenantID, batchID int64) (*repository.ImportBatch, error) {
+	var batch *repository.ImportBatch
+	if err := database.WithTx(ctx, s.pool, database.TenantScope(tenantID), func(tx pgx.Tx) error {
+		found, err := s.repo.FindImportBatch(ctx, tx, batchID)
+		if err != nil {
+			return err
+		}
+		if found.TenantID != tenantID {
+			return apperr.New(apperr.CodePermissionDenied, "导入批次不属于当前租户")
+		}
+		batch = found
+		return nil
+	}); err != nil {
+		if errors.Is(err, repository.ErrNotFound) {
+			return nil, apperr.New(apperr.CodeCommonNotFound, "导入批次不存在")
+		}
+		return nil, err
+	}
+	return batch, nil
+}
+
+// ListImportBatches 列出导入批次。
+func (s *QcPackageService) ListImportBatches(ctx context.Context, tenantID int64, page, pageSize int) ([]repository.ImportBatch, int64, error) {
+	normalizePaging(&page, &pageSize)
+	var (
+		batches []repository.ImportBatch
+		total   int64
+	)
+	if err := database.WithTx(ctx, s.pool, database.TenantScope(tenantID), func(tx pgx.Tx) error {
+		list, count, err := s.repo.ListImportBatches(ctx, tx, tenantID, page, pageSize)
+		if err != nil {
+			return err
+		}
+		batches, total = list, count
+		return nil
+	}); err != nil {
+		return nil, 0, apperr.Wrap(apperr.CodeCommonInternal, "查询导入批次失败", err)
+	}
+	return batches, total, nil
+}
+
+// ExportInput 是导出输入（12 §4.1）。
+type ExportInput struct {
+	TenantID      int64
+	TemplateCodes []string
+	IncludeDicts  bool
+	Actor         Actor
+}
+
+// ExportResult 是导出结果。
+type ExportResult struct {
+	ExportJobID    int64  `json:"export_job_id"`
+	PackageName    string `json:"package_name"`
+	Format         string `json:"format"`
+	Content        string `json:"content"`
+	TotalRules     int    `json:"total_rules"`
+	TotalGroups    int    `json:"total_rule_groups"`
+	TotalTemplates int    `json:"total_templates"`
+}
+
+// ExportPackage 导出规则包（YAML）：按已发布版本组装 + 提取字段依赖（12 §4.2）。
+//
+// 说明：产物直接返回内容（M5 未接对象存储）；qc_config_export_jobs 记录作业状态与范围，
+// 后续接入 artifacts/MinIO 时只需补 output_artifact_id。
+func (s *QcPackageService) ExportPackage(ctx context.Context, input ExportInput) (*ExportResult, error) {
+	result := &ExportResult{Format: "yaml"}
+	var (
+		pkg       *rulespkg.RulesPackage
+		exportJob int64
+	)
+
+	err := database.WithTx(ctx, s.pool, database.TenantScope(input.TenantID), func(tx pgx.Tx) error {
+		jobID, err := s.repo.InsertExportJob(ctx, tx, input.TenantID, input.Actor.Username, "by_template",
+			input.TemplateCodes, input.IncludeDicts, "published_only", "yaml", "running", "")
+		if err != nil {
+			return err
+		}
+		exportJob = jobID
+
+		templates, _, _, err := s.repo.LoadPublishedTemplatesForExport(ctx, tx, input.TenantID, input.TemplateCodes)
+		if err != nil {
+			return err
+		}
+		if len(templates) == 0 {
+			return apperr.New(apperr.CodeCommonNotFound, "没有可导出的已发布模板")
+		}
+
+		ruleCodes := map[string]struct{}{}
+		groupCodes := map[string]struct{}{}
+		for _, template := range templates {
+			for _, ref := range template.Rules {
+				if strings.HasPrefix(ref.Ref, "rules.") {
+					ruleCodes[strings.TrimPrefix(ref.Ref, "rules.")] = struct{}{}
+				}
+				if strings.HasPrefix(ref.Ref, "groups.") {
+					groupCodes[strings.TrimPrefix(ref.Ref, "groups.")] = struct{}{}
+				}
+			}
+		}
+
+		rules := make([]rulespkg.RuleExport, 0, len(ruleCodes))
+		for code := range ruleCodes {
+			rule, err := s.repo.LoadPublishedRuleExport(ctx, tx, input.TenantID, code)
+			if err != nil {
+				if errors.Is(err, repository.ErrNotFound) {
+					continue
+				}
+				return err
+			}
+			rules = append(rules, *rule)
+		}
+
+		groups := make([]rulespkg.RuleGroupExport, 0, len(groupCodes))
+		for code := range groupCodes {
+			group, err := s.repo.LoadPublishedRuleGroupExport(ctx, tx, input.TenantID, code)
+			if err != nil {
+				if errors.Is(err, repository.ErrNotFound) {
+					continue
+				}
+				return err
+			}
+			groups = append(groups, *group)
+		}
+
+		pkg = &rulespkg.RulesPackage{
+			FormatVersion: rulespkg.SupportedFormatVersion,
+			Package: rulespkg.PackageMeta{
+				Name:        fmt.Sprintf("质控规则包-%s", time.Now().Format("20060102")),
+				Description: fmt.Sprintf("导出自租户 %d", input.TenantID),
+				ExportedBy:  input.Actor.Username,
+				ExportedAt:  time.Now().Format(time.RFC3339),
+			},
+			Templates:  templates,
+			RuleGroups: groups,
+			Rules:      rules,
+		}
+		pkg.FieldDependencies = pkg.ExtractFieldDependencies()
+
+		result.TotalRules = len(rules)
+		result.TotalGroups = len(groups)
+		result.TotalTemplates = len(templates)
+		result.PackageName = pkg.Package.Name
+		return s.repo.UpdateExportJobStatus(ctx, tx, jobID, "completed", "")
+	})
+	if err != nil {
+		if exportJob > 0 {
+			_ = database.WithTx(ctx, s.pool, database.TenantScope(input.TenantID), func(tx pgx.Tx) error {
+				return s.repo.UpdateExportJobStatus(ctx, tx, exportJob, "failed", err.Error())
+			})
+		}
+		return nil, err
+	}
+
+	content, err := rulespkg.Render(pkg)
+	if err != nil {
+		return nil, apperr.Wrap(apperr.CodeCommonInternal, "渲染规则包失败", err)
+	}
+	result.ExportJobID = exportJob
+	result.Content = string(content)
+
+	s.writeAudit(ctx, input.Actor, input.TenantID, "qc.config.export", exportJob, result.PackageName, "success",
+		fmt.Sprintf("rules=%d groups=%d templates=%d", result.TotalRules, result.TotalGroups, result.TotalTemplates))
+	s.log.Info("规则包导出完成", slog.Int64("export_job_id", exportJob),
+		slog.Int("rules", result.TotalRules), slog.Int("templates", result.TotalTemplates))
+	return result, nil
+}
+
+// ListExportJobs 列出导出作业。
+func (s *QcPackageService) ListExportJobs(ctx context.Context, tenantID int64, page, pageSize int) ([]map[string]any, int64, error) {
+	normalizePaging(&page, &pageSize)
+	var (
+		jobs  []map[string]any
+		total int64
+	)
+	if err := database.WithTx(ctx, s.pool, database.TenantScope(tenantID), func(tx pgx.Tx) error {
+		list, count, err := s.repo.ListExportJobs(ctx, tx, tenantID, page, pageSize)
+		if err != nil {
+			return err
+		}
+		jobs, total = list, count
+		return nil
+	}); err != nil {
+		return nil, 0, apperr.Wrap(apperr.CodeCommonInternal, "查询导出作业失败", err)
+	}
+	return jobs, total, nil
+}
+
+// writeAudit 写规则包审计（11 §4.4 + 12 §4.2 包级审计）。
+func (s *QcPackageService) writeAudit(ctx context.Context, actor Actor, tenantID int64, action string, resourceID int64, resourceName, result, detail string) {
+	if s.audit == nil {
+		return
+	}
+	userID := actor.UserID
+	payload := []byte(nil)
+	if detail != "" {
+		payload, _ = json.Marshal(map[string]string{"detail": detail})
+	}
+	s.audit.RecordAsync(ctx, repository.AuditEntry{
+		TenantID: &tenantID, UserID: &userID, Username: actor.Username, Action: action,
+		ResourceType: "qc_package", ResourceID: &resourceID, ResourceName: resourceName,
+		ActionResult: result, RequestIP: actor.RequestIP, RequestUserAgent: actor.UserAgent,
+		TraceID: actor.TraceID, RequestPayload: payload,
+	})
+}
+
+// 编译期断言：contract 包在字段核验路径中使用。
+var _ = contract.Field{}
