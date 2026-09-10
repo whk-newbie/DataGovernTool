@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -23,14 +24,41 @@ import (
 	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/metrics"
 )
 
+// version 由构建时注入：-ldflags "-X main.version=v0.1.0"（见 Dockerfile）。
+var version = "dev"
+
 func main() {
 	configPath := flag.String("config", "configs/config.yaml", "配置文件路径")
+	healthCheckURL := flag.String("health-check", "", "仅做存活探测：请求该 URL 后退出，供容器 HEALTHCHECK 使用")
 	flag.Parse()
+
+	// scratch 运行镜像内没有 shell 与 curl，容器健康检查复用本二进制。
+	if *healthCheckURL != "" {
+		if err := probe(*healthCheckURL); err != nil {
+			slog.Error("健康探测失败", slog.String("url", *healthCheckURL), slog.Any("error", err))
+			os.Exit(1)
+		}
+		return
+	}
 
 	if err := run(*configPath); err != nil {
 		slog.Error("服务启动失败", slog.Any("error", err))
 		os.Exit(1)
 	}
+}
+
+// probe 请求指定 URL，2xx 视为健康。
+func probe(url string) error {
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Get(url)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return fmt.Errorf("健康探测返回状态码 %d", resp.StatusCode)
+	}
+	return nil
 }
 
 // run 执行完整启动流程，便于测试与复用。
@@ -92,7 +120,11 @@ func run(configPath string) error {
 		}
 	}()
 
-	log.Info("HTTP 服务启动", slog.String("addr", cfg.Server.Addr()), slog.String("mode", cfg.Server.Mode))
+	log.Info("HTTP 服务启动",
+		slog.String("addr", cfg.Server.Addr()),
+		slog.String("mode", cfg.Server.Mode),
+		slog.String("version", version),
+	)
 	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}

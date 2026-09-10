@@ -201,6 +201,11 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("解析配置文件失败 %s: %w", path, err)
 	}
 
+	// 环境变量优先于配置文件，便于同一镜像在多环境部署（见 env.go）。
+	if err := applyEnv(cfg); err != nil {
+		return nil, err
+	}
+
 	cfg.applyDefaults()
 	if err := cfg.Validate(); err != nil {
 		return nil, err
