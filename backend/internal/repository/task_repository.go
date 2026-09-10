@@ -413,7 +413,9 @@ func (r *TaskRepository) FetchPendingOutbox(ctx context.Context, tx pgx.Tx, limi
 		FROM outbox_events
 		WHERE status IN ('pending', 'failed')
 		  AND (next_retry_at IS NULL OR next_retry_at <= NOW())
-		ORDER BY id
+		-- 饥饿避免：pending（新事件）优先于 failed（重试事件）。
+		-- 否则历史重试积压会占满 LIMIT，使新事件长期不被投递（18 §6.2）。
+		ORDER BY (status = 'pending') DESC, id
 		LIMIT $1
 		FOR UPDATE SKIP LOCKED`
 	rows, err := tx.Query(ctx, query, limit)
