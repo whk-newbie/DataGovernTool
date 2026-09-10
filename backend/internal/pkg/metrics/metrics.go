@@ -15,10 +15,10 @@ import (
 
 // Metrics 持有全局指标集合。
 type Metrics struct {
-	registry       *prometheus.Registry
-	httpRequests   *prometheus.CounterVec
-	httpDuration   *prometheus.HistogramVec
-	httpInFlight   prometheus.Gauge
+	registry     *prometheus.Registry
+	httpRequests *prometheus.CounterVec
+	httpDuration *prometheus.HistogramVec
+	httpInFlight prometheus.Gauge
 }
 
 // New 创建并注册指标集合。

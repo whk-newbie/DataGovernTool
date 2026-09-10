@@ -98,7 +98,7 @@ type StorageConfig struct {
 
 // AuthConfig 是用户 JWT 与 Agent 机器身份参数（16/19）。
 type AuthConfig struct {
-	JWT   JWTConfig   `yaml:"jwt"`
+	JWT   JWTConfig       `yaml:"jwt"`
 	Agent AgentAuthConfig `yaml:"agent"`
 }
 
@@ -152,13 +152,13 @@ type ExecutorConfig struct {
 
 // SchedulerConfig 是周期任务间隔（24 §二，advisory lock 多实例安全）。
 type SchedulerConfig struct {
-	Enabled                 bool          `yaml:"enabled"`
-	RecoverExpiredLeases    time.Duration `yaml:"recover_expired_leases"`
-	ConvergeOrphanRuns      time.Duration `yaml:"converge_orphan_runs"`
-	FinalizeCaptureBatches  time.Duration `yaml:"finalize_capture_batches"`
-	DispatchOutbox          time.Duration `yaml:"dispatch_outbox"`
-	ReconcileAgents         time.Duration `yaml:"reconcile_agents"`
-	ArchiveLogs             time.Duration `yaml:"archive_logs"`
+	Enabled                bool          `yaml:"enabled"`
+	RecoverExpiredLeases   time.Duration `yaml:"recover_expired_leases"`
+	ConvergeOrphanRuns     time.Duration `yaml:"converge_orphan_runs"`
+	FinalizeCaptureBatches time.Duration `yaml:"finalize_capture_batches"`
+	DispatchOutbox         time.Duration `yaml:"dispatch_outbox"`
+	ReconcileAgents        time.Duration `yaml:"reconcile_agents"`
+	ArchiveLogs            time.Duration `yaml:"archive_logs"`
 }
 
 // SSEConfig 是 SSE 网关参数（24 §六）。
@@ -177,9 +177,9 @@ type MetricsConfig struct {
 
 // ComplianceConfig 是合规参数（20 §四/§八）。
 type ComplianceConfig struct {
-	SecretDenyExport bool             `yaml:"secret_deny_export"`
-	ApprovalTTL      time.Duration    `yaml:"approval_ttl"`
-	RetentionDays    map[string]int   `yaml:"retention_days"`
+	SecretDenyExport bool           `yaml:"secret_deny_export"`
+	ApprovalTTL      time.Duration  `yaml:"approval_ttl"`
+	RetentionDays    map[string]int `yaml:"retention_days"`
 }
 
 // ImportExportConfig 是规则包导入导出参数（12 §十三）。
