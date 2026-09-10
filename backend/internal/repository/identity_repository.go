@@ -20,6 +20,9 @@ import (
 // ErrNotFound 表示记录不存在。
 var ErrNotFound = errors.New("记录不存在")
 
+// ErrConflict 表示唯一约束冲突（如资产码/契约版本已存在）。
+var ErrConflict = errors.New("记录已存在")
+
 // IdentityRepository 访问身份与权限相关表（01 §2）。
 type IdentityRepository struct{}
 
