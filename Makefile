@@ -91,3 +91,57 @@ test-integration: ## 集成测试（需 dev-up 提供依赖）
 
 .PHONY: check
 check: fmt lint test ## 提交前完整检查
+
+# ---------- 容器化交付（24 §十一~§十九；数据库同样容器化） ----------
+COMPOSE_PROD := docker compose -f deploy/docker-compose.prod.yml
+IMAGE_TAG    ?= dev
+# 离线/沙箱环境下 buildx 需要可写的配置目录
+DOCKER_CONFIG ?= $(CURDIR)/.cache/docker
+export DOCKER_CONFIG
+
+.PHONY: docker-build
+docker-build: ## 构建后端/前端镜像（tag 取 IMAGE_TAG）
+	docker build --build-arg VERSION=$(IMAGE_TAG) -t dgp-backend:$(IMAGE_TAG) ./backend
+	docker build -t dgp-frontend:$(IMAGE_TAG) ./frontend
+	@docker images --format '{{.Repository}}:{{.Tag}}\t{{.Size}}' | grep '^dgp-'
+
+.PHONY: docker-up
+docker-up: ## 启动完整容器栈（PG/Redis/Mongo + 迁移 + 后端 + 前端）
+	$(COMPOSE_PROD) up -d --build
+	@echo "前端入口: http://127.0.0.1:$${HTTP_PORT:-8080}  就绪检查: curl -fsS http://127.0.0.1:$${HTTP_PORT:-8080}/readyz"
+
+.PHONY: docker-up-full
+docker-up-full: ## 启动含 RabbitMQ/MinIO 的完整栈
+	$(COMPOSE_PROD) --profile full up -d --build
+
+.PHONY: docker-down
+docker-down: ## 停止容器栈（保留数据卷）
+	$(COMPOSE_PROD) --profile full down
+
+.PHONY: docker-reset
+docker-reset: ## 停止容器栈并删除数据卷（危险：数据丢失）
+	$(COMPOSE_PROD) --profile full down -v
+
+.PHONY: docker-ps
+docker-ps: ## 查看容器栈状态与健康
+	$(COMPOSE_PROD) ps
+
+.PHONY: docker-logs
+docker-logs: ## 跟踪容器栈日志（SERVICE=backend 可指定单个服务）
+	$(COMPOSE_PROD) logs -f $(SERVICE)
+
+.PHONY: docker-migrate
+docker-migrate: ## 在容器栈内执行迁移（一次性任务）
+	$(COMPOSE_PROD) run --rm migrate -config /app/configs/config.yaml up
+
+.PHONY: docker-push
+docker-push: ## 推送镜像到仓库（需先 docker login 并设置 REGISTRY）
+	@test -n "$(REGISTRY)" || { echo "用法: make docker-push REGISTRY=registry.example.com/dgp IMAGE_TAG=<sha>"; exit 1; }
+	docker tag dgp-backend:$(IMAGE_TAG) $(REGISTRY)/dgp-backend:$(IMAGE_TAG)
+	docker tag dgp-frontend:$(IMAGE_TAG) $(REGISTRY)/dgp-frontend:$(IMAGE_TAG)
+	docker push $(REGISTRY)/dgp-backend:$(IMAGE_TAG)
+	docker push $(REGISTRY)/dgp-frontend:$(IMAGE_TAG)
+
+.PHONY: compose-config
+compose-config: ## 校验生产编排文件语法与变量插值
+	$(COMPOSE_PROD) config --quiet && echo "docker-compose.prod.yml 校验通过"

@@ -1,0 +1,9 @@
+# 构建上下文裁剪（镜像内只需源码与依赖清单）
+.git
+.gitignore
+bin/
+.cache/
+*.md
+Dockerfile
+.dockerignore
+!.env.example

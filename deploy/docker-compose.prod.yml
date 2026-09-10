@@ -1,0 +1,191 @@
+# 生产/单机交付编排（24-backend-engineering-ops.md §十二）
+#
+# 特点：
+#   1. 数据库全部容器化（PostgreSQL/Redis/MongoDB），仅对内网暴露，不映射宿主端口；
+#   2. 迁移作为一次性任务先行执行（forward-only，§十三 发布 SOP 第 2 步）；
+#   3. 后端与前端均为自建镜像，/agent/v1 与 /metrics 不经 Web 入口暴露（16 §五、24 §五）；
+#   4. 可选组件（RabbitMQ/MinIO/监控栈）置于 profile，按需 `--profile full` 启用。
+#
+# 使用：
+#   cp .env.example .env && vi .env          # 至少修改所有口令
+#   docker compose -f docker-compose.prod.yml --env-file .env up -d --build
+#   curl -fsS http://127.0.0.1:${HTTP_PORT:-8080}/readyz
+
+name: rpa-governance
+
+services:
+  # ---------------- 数据层（全部容器化，仅内网可见） ----------------
+  postgres:
+    image: postgres:15-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-app}
+      POSTGRES_DB: ${POSTGRES_DB:-rpa_governance}
+      # 迁移依赖 pg_trgm（000001_init_identity.up.sql），由容器内超级用户创建。
+      POSTGRES_INITDB_ARGS: --data-checksums
+      TZ: ${TZ:-Asia/Shanghai}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-app} -d ${POSTGRES_DB:-rpa_governance}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    networks:
+      - dgp-net
+
+  redis:
+    image: redis:7
+    restart: unless-stopped
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --requirepass
+      - ${REDIS_PASSWORD:-app}
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a $${REDIS_PASSWORD:-app} ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - dgp-net
+
+  mongo:
+    image: mongo:7
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_USER:-app}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASSWORD:-app}
+      TZ: ${TZ:-Asia/Shanghai}
+    volumes:
+      - mongo-data:/data/db
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          mongosh --quiet --username ${MONGO_USER:-app} --password ${MONGO_PASSWORD:-app}
+          --authenticationDatabase admin --eval "db.adminCommand('ping').ok" | grep -q 1
+      interval: 10s
+      timeout: 10s
+      retries: 10
+      start_period: 20s
+    networks:
+      - dgp-net
+
+  # ---------------- 迁移（一次性任务，先于后端启动） ----------------
+  migrate:
+    image: ${BACKEND_IMAGE:-dgp-backend:dev}
+    build:
+      context: ../backend
+      args:
+        VERSION: ${IMAGE_TAG:-dev}
+        GOPROXY: ${GOPROXY:-https://goproxy.cn,direct}
+    entrypoint: ["/app/bin/migrate"]
+    command: ["-config", "/app/configs/config.yaml", "up"]
+    environment:
+      <<: &backend-env
+        DGP_SERVER_MODE: release
+        DGP_LOGGER_FORMAT: json
+        DGP_DATABASE_DSN: postgres://${POSTGRES_USER:-app}:${POSTGRES_PASSWORD:-app}@postgres:5432/${POSTGRES_DB:-rpa_governance}?sslmode=disable
+        DGP_REDIS_ADDR: redis:6379
+        DGP_REDIS_PASSWORD: ${REDIS_PASSWORD:-app}
+        DGP_MONGO_URI: mongodb://${MONGO_USER:-app}:${MONGO_PASSWORD:-app}@mongo:27017/?authSource=admin
+        DGP_MONGO_DATABASE: ${MONGO_DATABASE:-rpa_logs}
+        TZ: ${TZ:-Asia/Shanghai}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+    networks:
+      - dgp-net
+
+  # ---------------- 应用层 ----------------
+  backend:
+    image: ${BACKEND_IMAGE:-dgp-backend:dev}
+    build:
+      context: ../backend
+      args:
+        VERSION: ${IMAGE_TAG:-dev}
+        GOPROXY: ${GOPROXY:-https://goproxy.cn,direct}
+    restart: unless-stopped
+    environment:
+      <<: *backend-env
+      DGP_SCHEDULER_ENABLED: "true"
+      DGP_RABBITMQ_URL: amqp://${RABBITMQ_USER:-app}:${RABBITMQ_PASSWORD:-app}@rabbitmq:5672/
+      DGP_STORAGE_ENDPOINT: ${STORAGE_ENDPOINT:-minio:9000}
+      DGP_STORAGE_BUCKET: ${STORAGE_BUCKET:-rpa-artifacts}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mongo:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    expose:
+      - "8080"
+    networks:
+      - dgp-net
+
+  frontend:
+    image: ${FRONTEND_IMAGE:-dgp-frontend:dev}
+    build:
+      context: ../frontend
+      args:
+        NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmjs.org/}
+    restart: unless-stopped
+    ports:
+      - "${HTTP_PORT:-8080}:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - dgp-net
+
+  # ---------------- 可选组件（--profile full） ----------------
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    profiles: ["full"]
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-app}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-app}
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+    networks:
+      - dgp-net
+
+  minio:
+    image: ${MINIO_IMAGE:-minio/minio:latest}
+    profiles: ["full"]
+    restart: unless-stopped
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_USER:-app}
+      MINIO_ROOT_PASSWORD: ${MINIO_PASSWORD:-app123456}
+    volumes:
+      - minio-data:/data
+    networks:
+      - dgp-net
+
+volumes:
+  postgres-data:
+  redis-data:
+  mongo-data:
+  rabbitmq-data:
+  minio-data:
+
+networks:
+  dgp-net:
+    driver: bridge

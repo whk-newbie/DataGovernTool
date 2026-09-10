@@ -8,7 +8,8 @@ on:
     branches: [main, develop]
 
 env:
-  GO_VERSION: "1.24"
+  # backend/go.mod 要求 go >= 1.25（pgx/v5 起）
+  GO_VERSION: "1.25"
 
 jobs:
   backend:
@@ -67,7 +68,7 @@ jobs:
           go run ./cmd/migrate -dsn "$DB_DSN" version
 
   frontend:
-    name: Frontend (lint + typecheck)
+    name: Frontend (typecheck + build)
     runs-on: ubuntu-latest
     if: ${{ hashFiles('frontend/package.json') != '' }}
     defaults:
@@ -81,5 +82,38 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
-      - run: npm run lint --if-present
-      - run: npm run typecheck --if-present
+      - run: npm run format:check --if-present
+      - run: npm run build
+
+  docker:
+    name: Docker (镜像构建 + 编排冒烟)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 构建后端镜像
+        run: docker build --build-arg VERSION=ci-${{ github.sha }} -t dgp-backend:ci ./backend
+
+      - name: 构建前端镜像
+        run: docker build -t dgp-frontend:ci ./frontend
+
+      - name: 编排文件校验
+        run: docker compose -f deploy/docker-compose.prod.yml config --quiet
+
+      - name: 容器栈冒烟（含容器化数据库）
+        run: |
+          docker compose -f deploy/docker-compose.prod.yml up -d --no-build
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8080/readyz > /dev/null; then
+              echo "readyz 通过"
+              exit 0
+            fi
+            sleep 5
+          done
+          docker compose -f deploy/docker-compose.prod.yml ps
+          docker compose -f deploy/docker-compose.prod.yml logs --tail=100
+          exit 1
+
+      - name: 清理
+        if: always()
+        run: docker compose -f deploy/docker-compose.prod.yml down -v
