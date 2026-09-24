@@ -201,6 +201,20 @@ Agent 心跳超时置 offline。消息**先落库再发 MQ**，MQ 不可用时�
 `pkg_import_progress`、`batch_progress`（Redis Pub/Sub，租户隔离频道 `sse:{tenant}:{channel}`）。
 服务端心跳 15s、空闲 60s 回收；`/metrics` 输出业务指标（质控运行/问题、任务下发、Agent 心跳、日志归档、SSE 连接与事件）。
 
+## 已实现接口（M6：Agent 监控与告警）
+
+| 方法 | 路径 | 权限 | 说明 |
+| --- | --- | --- | --- |
+| GET | `/api/v1/agents/monitor` | `agent:view` | Agent 监控视图（资源、心跳年龄、**实时告警**） |
+| GET | `/api/v1/agents/{agent_id}/metrics?hours=6` | `agent:view` | Agent 资源指标曲线（分钟级，含租户归属校验） |
+
+**指标与告警**：心跳（`POST /agent/v1/heartbeat`）接收 `cpu_usage_percent`/`memory_usage_mb`/
+`memory_total_mb`/`disk_usage_percent`/`browser_process_count`，写入 `agents` 资源列并按**分钟幂等**落
+`agent_metrics_history`（同分钟多次心跳合并一行）。周期任务 `evaluate_alerts` 按 `config.Alerts`
+阈值评估 `agent_offline`/`high_cpu`/`high_memory`/`browser_leak`/`low_disk`：心跳超时会把 Agent
+置 `offline` 并联动 run 收敛，告警写 `audit_logs`、计数 `rpa_alerts_total{type}` 并经 SSE
+`agent_status` 频道推送。
+
 ## 本地开发（不使用容器运行后端）
 
 ```bash
