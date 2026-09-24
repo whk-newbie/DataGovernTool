@@ -50,6 +50,8 @@ type Options struct {
 	QcPackageHandler *handler.QcPackageHandler
 	// StreamHandler 提供 SSE 网关与运行日志导出（M6）。
 	StreamHandler *handler.StreamHandler
+	// JobHandler 提供后台作业查询（03 §7.1，M6）。
+	JobHandler *handler.JobHandler
 	// Audit 为写操作记录 HTTP 级审计（11 §4.2）。
 	Audit middleware.AuditRecorder
 }
@@ -176,6 +178,11 @@ func New(opts Options) *gin.Engine {
 			packageGroup.POST("/qc/packages/imports/:import_batch_id/apply", middleware.RequirePermission("qc_package:import"), opts.QcPackageHandler.ApplyImport)
 			packageGroup.POST("/qc/packages/export", middleware.RequirePermission("qc_package:export"), opts.QcPackageHandler.ExportPackage)
 			packageGroup.GET("/qc/packages/exports", middleware.RequirePermission("qc_package:export"), opts.QcPackageHandler.ListExports)
+			// 03 §7.1：后台作业查询（进度经 SSE pkg_import_progress 推送）。
+			if opts.JobHandler != nil {
+				packageGroup.GET("/jobs", middleware.RequirePermission("task:view"), opts.JobHandler.List)
+				packageGroup.GET("/jobs/:job_id", middleware.RequirePermission("task:view"), opts.JobHandler.Get)
+			}
 		}
 		// TODO(M5 剩余): /api/v1/task-logs/export（日志导出）
 	}

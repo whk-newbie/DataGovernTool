@@ -11,12 +11,14 @@
 package handler
 
 import (
+	"fmt"
 	"io"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/whk-newbie/data-governance-platform/backend/internal/api/dto"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/domain/entity"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/apperr"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/service"
 )
@@ -24,11 +26,12 @@ import (
 // QcPackageHandler 处理规则包导入导出请求。
 type QcPackageHandler struct {
 	packages *service.QcPackageService
+	jobs     *service.JobService
 }
 
-// NewQcPackageHandler 构造处理器。
-func NewQcPackageHandler(packages *service.QcPackageService) *QcPackageHandler {
-	return &QcPackageHandler{packages: packages}
+// NewQcPackageHandler 构造处理器（jobs 用于异步导入执行）。
+func NewQcPackageHandler(packages *service.QcPackageService, jobs *service.JobService) *QcPackageHandler {
+	return &QcPackageHandler{packages: packages, jobs: jobs}
 }
 
 // PreviewImport 处理 POST /api/v1/qc/packages/import（读取原始 YAML 包体或 multipart 文件）。
@@ -133,6 +136,29 @@ func (h *QcPackageHandler) ApplyImport(c *gin.Context) {
 		dto.FailWithCode(c, apperr.CodeCommonInvalidArgument, "读取规则包内容失败: "+err.Error())
 		return
 	}
+	// 异步执行（12 §5.5：导入执行走 background_jobs，进度经 SSE pkg_import_progress 推送）。
+	// 注意：预览令牌 30 分钟内有效，包体随作业 payload 传递，作业需在有效期内被调度。
+	if strings.EqualFold(c.Query("async"), "true") && h.jobs != nil {
+		jobID, err := h.jobs.Enqueue(c.Request.Context(), scope.TenantID, service.JobTypePkgImport,
+			fmt.Sprintf("规则包导入执行 batch=%d", batchID), "qc_config_import_batch", batchID,
+			map[string]any{
+				"import_batch_id": batchID,
+				"preview_token":   c.Query("preview_token"),
+				"content":         string(content),
+			}, 0)
+		if err != nil {
+			dto.Fail(c, err)
+			return
+		}
+		if bindErr := h.packages.BindImportJob(c.Request.Context(), scope.TenantID, batchID, jobID); bindErr != nil {
+			// 绑定失败不影响作业执行；挂到 gin 上下文便于排障（作业仍可按 job_id 查询）。
+			_ = c.Error(bindErr)
+		}
+		dto.OK(c, gin.H{"job_id": jobID, "status": entity.JobQueued, "async": true,
+			"progress_channel": "pkg_import_progress"})
+		return
+	}
+
 	result, err := h.packages.ApplyImport(c.Request.Context(), service.ApplyImportInput{
 		TenantID:      scope.TenantID,
 		ImportBatchID: batchID,

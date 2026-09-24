@@ -102,7 +102,7 @@ func run(configPath string) error {
 
 	// M1：认证与审计装配。依赖不可用时对应路由不注册（fail-closed，不降级为无鉴权）。
 	metricsInstance := metrics.New()
-	authHandler, auditHandler, assetHandler, taskHandler, agentHandler, qcHandler, taskLogHandler, fillHandler, packageHandler, streamHandler, monitorService, taskLogService, tokenManager, auditService, agentAuth := buildAuthStack(cfg, log, postgres, pgErr, redisClient, mongoClient, metricsInstance, redisErr)
+	authHandler, auditHandler, assetHandler, taskHandler, agentHandler, qcHandler, taskLogHandler, fillHandler, packageHandler, streamHandler, jobHandler, monitorService, taskLogService, tokenManager, auditService, agentAuth, jobExecutor := buildAuthStack(cfg, log, postgres, pgErr, redisClient, mongoClient, metricsInstance, redisErr)
 
 	var auditRecorder middleware.AuditRecorder
 	if auditService != nil {
@@ -126,6 +126,7 @@ func run(configPath string) error {
 		FillHandler:      fillHandler,
 		QcPackageHandler: packageHandler,
 		StreamHandler:    streamHandler,
+		JobHandler:       jobHandler,
 		Audit:            auditRecorder,
 	})
 
@@ -138,6 +139,11 @@ func run(configPath string) error {
 			convergence.SetAlertSweeper(alertSweeperAdapter{monitor: monitorService})
 		}
 		stopScheduler = convergence.StartScheduler(ctx)
+	}
+	// M6：后台作业调度（03 §7.1；导入执行等异步作业）。
+	var stopJobs func()
+	if jobExecutor != nil {
+		stopJobs = jobExecutor.StartScheduler(ctx)
 	}
 	// M5：日志归档调度（热层 → 冷层）。
 	var stopLogArchive func()
@@ -184,6 +190,9 @@ func run(configPath string) error {
 	}
 	if stopLogArchive != nil {
 		stopLogArchive()
+	}
+	if stopJobs != nil {
+		stopJobs()
 	}
 	// 审计队列排空：确保退出前的审计不丢失（11 §4.6 追加写语义）。
 	if auditService != nil {
@@ -238,17 +247,17 @@ func buildAuthStack(
 	mongoClient *database.Mongo,
 	metricsInstance *metrics.Metrics,
 	redisErr error,
-) (*handler.AuthHandler, *handler.AuditHandler, *handler.AssetHandler, *handler.TaskHandler, *handler.AgentHandler, *handler.QcHandler, *handler.TaskLogHandler, *handler.FillHandler, *handler.QcPackageHandler, *handler.StreamHandler, *service.AgentMonitorService, *service.TaskLogService, *token.Manager, *service.AuditService, *service.AgentAuthService) {
+) (*handler.AuthHandler, *handler.AuditHandler, *handler.AssetHandler, *handler.TaskHandler, *handler.AgentHandler, *handler.QcHandler, *handler.TaskLogHandler, *handler.FillHandler, *handler.QcPackageHandler, *handler.StreamHandler, *handler.JobHandler, *service.AgentMonitorService, *service.TaskLogService, *token.Manager, *service.AuditService, *service.AgentAuthService, *executor.JobExecutor) {
 	if pgErr != nil || postgres == nil || postgres.Pool == nil {
 		log.Warn("PostgreSQL 不可用，M1 认证与审计路由未启用")
-		return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
+		return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
 	}
 
 	resolver := secret.Resolver{AllowLiteral: cfg.Server.Mode == "debug"}
 	rawSecret, err := resolver.Resolve(cfg.Auth.JWT.SecretRef)
 	if err != nil {
 		log.Error("JWT 密钥不可用，M1 认证路由未启用", slog.String("secret_ref", cfg.Auth.JWT.SecretRef), slog.Any("error", err))
-		return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
+		return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
 	}
 	tokenManager, err := token.NewManager(token.Config{
 		Issuer:     cfg.Auth.JWT.Issuer,
@@ -258,7 +267,7 @@ func buildAuthStack(
 	})
 	if err != nil {
 		log.Error("JWT 配置非法，M1 认证路由未启用", slog.Any("error", err))
-		return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
+		return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
 	}
 
 	identityRepo := repository.NewIdentityRepository()
@@ -311,6 +320,13 @@ func buildAuthStack(
 		metricsInstance, cfg.Alerts, log)
 	agentAuthService.SetMonitor(monitorService)
 
+	// M6：后台作业（03 §7.1）：导入执行异步化，进度经 SSE `pkg_import_progress` 推送。
+	jobService := service.NewJobService(postgres.Pool, repository.NewJobRepository(), log)
+	jobExecutor := executor.NewJobExecutor(postgres.Pool, repository.NewJobRepository(), sseService, cfg.Scheduler, log)
+	if pkgImportHandler := jobService.PkgImportJobHandler(packageService); pkgImportHandler != nil {
+		jobExecutor.Register(service.JobTypePkgImport, pkgImportHandler)
+	}
+
 	return handler.NewAuthHandler(authService, identityRepo, postgres),
 		handler.NewAuditHandler(auditService),
 		handler.NewAssetHandler(assetService),
@@ -319,13 +335,15 @@ func buildAuthStack(
 		handler.NewQcHandler(qcService),
 		handler.NewTaskLogHandler(taskLogService),
 		handler.NewFillHandler(fillService, qcService),
-		handler.NewQcPackageHandler(packageService),
+		handler.NewQcPackageHandler(packageService, jobService),
 		handler.NewStreamHandler(sseService, taskLogService),
+		handler.NewJobHandler(jobService),
 		monitorService,
 		taskLogService,
 		tokenManager,
 		auditService,
-		agentAuthService
+		agentAuthService,
+		jobExecutor
 }
 
 // buildConvergenceExecutor 装配收敛执行器（18 §三）。
