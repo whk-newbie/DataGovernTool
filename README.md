@@ -234,6 +234,19 @@ Agent 心跳超时置 offline。消息**先落库再发 MQ**，MQ 不可用时�
 置 `offline` 并联动 run 收敛，告警写 `audit_logs`、计数 `rpa_alerts_total{type}` 并经 SSE
 `agent_status` 频道推送。
 
+## 运维入口（24 §七 / §十五；详见 `deploy/RUNBOOK.md`）
+
+| 目标 | 命令 | 说明 |
+| --- | --- | --- |
+| PG 逻辑全量备份 | `make backup` | `pg_dump -Fc -Z6` → `.cache/backups/`（含 `.sha256`） |
+| 恢复演练（RTO 计量 + 对账） | `make restore-drill` | 恢复到 `rpa_governance_drill`，校验和 → 恢复 → 对账 → 自动清理 |
+| 依赖降级演练 | `make drill-degradation` | 停机 Redis/Mongo/PG，核对 24 §七 矩阵（当前基线 18/18 通过） |
+| 上线前检查 | `deploy/PRODUCTION-CHECKLIST.md` | §十二/§十四/§十五/§十六/§十九 逐项勾选 |
+
+**降级语义（实测）**：PG down → 业务接口 5xx fail-closed 且进程不退出；Redis down → 既有会话可用、
+新登录 503（不签发不可吊销的 refresh 令牌）、SSE 票据降级为签名票据；Mongo down → 热层日志可查、
+热层无数据时显式失败（不静默返回空）。容器级停机演练与进程内故障用例（`tests/integration/degradation_test.go`）互补。
+
 ## 本地开发（不使用容器运行后端）
 
 ```bash
