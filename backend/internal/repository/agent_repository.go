@@ -101,6 +101,26 @@ func (r *AgentRepository) UpdateAgentHeartbeat(ctx context.Context, tx pgx.Tx, a
 	return nil
 }
 
+// UpdateAgentResources 更新 Agent 资源列（09 §2.1；nil 表示本次未上报，保持不变）。
+func (r *AgentRepository) UpdateAgentResources(
+	ctx context.Context, tx pgx.Tx, agentID int64,
+	cpuPercent *float64, memoryMB, memoryTotalMB *int64, diskPercent *float64, browserCount int,
+) error {
+	const query = `
+		UPDATE agents
+		SET cpu_usage_percent = COALESCE($2, cpu_usage_percent),
+		    memory_usage_mb = COALESCE($3, memory_usage_mb),
+		    memory_total_mb = COALESCE($4, memory_total_mb),
+		    disk_usage_percent = COALESCE($5, disk_usage_percent),
+		    browser_process_count = CASE WHEN $6 > 0 THEN $6 ELSE browser_process_count END,
+		    updated_at = NOW()
+		WHERE id = $1`
+	if _, err := tx.Exec(ctx, query, agentID, cpuPercent, memoryMB, memoryTotalMB, diskPercent, browserCount); err != nil {
+		return fmt.Errorf("更新 Agent 资源列失败: %w", err)
+	}
+	return nil
+}
+
 // UpsertWorkerStats 写入 worker 级心跳统计（14 §4.8：按 (agent, run, worker) 唯一）。
 func (r *AgentRepository) UpsertWorkerStats(ctx context.Context, tx pgx.Tx, stats entity.WorkerStat) error {
 	const query = `
@@ -281,4 +301,110 @@ func scanAgent(row pgx.Row) (*entity.Agent, error) {
 		return nil, fmt.Errorf("扫描 Agent 失败: %w", err)
 	}
 	return &agent, nil
+}
+
+// AgentSnapshotRow 是监控评估所需的 Agent 行（09 §二 agents 扩展列）。
+type AgentSnapshotRow struct {
+	AgentID             int64
+	AgentName           string
+	TenantID            int64
+	Status              string
+	LastHeartbeatAt     *time.Time
+	CPUUsagePercent     float64
+	MemoryUsageMB       int64
+	MemoryTotalMB       int64
+	DiskUsagePercent    float64
+	BrowserProcessCount int
+	CurrentRunID        *int64
+	CurrentWorkflowCode string
+	ImageVersion        string
+}
+
+// ListAgentSnapshots 返回租户下全部 Agent 的监控快照（tenantID <= 0 表示全部，供巡检）。
+func (r *AgentRepository) ListAgentSnapshots(ctx context.Context, tx pgx.Tx, tenantID int64, limit int) ([]AgentSnapshotRow, error) {
+	const query = `
+		SELECT id, agent_name, tenant_id, status, last_heartbeat_at,
+		       COALESCE(cpu_usage_percent, 0), COALESCE(memory_usage_mb, 0), COALESCE(memory_total_mb, 0),
+		       COALESCE(disk_usage_percent, 0), COALESCE(browser_process_count, 0),
+		       current_run_id, COALESCE(current_workflow_code, ''), COALESCE(image_version, '')
+		FROM agents
+		WHERE ($1 = 0 OR tenant_id = $1)
+		ORDER BY id
+		LIMIT $2`
+	rows, err := tx.Query(ctx, query, tenantID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("查询 Agent 监控快照失败: %w", err)
+	}
+	defer rows.Close()
+
+	snapshots := make([]AgentSnapshotRow, 0, 16)
+	for rows.Next() {
+		var row AgentSnapshotRow
+		if err := rows.Scan(&row.AgentID, &row.AgentName, &row.TenantID, &row.Status, &row.LastHeartbeatAt,
+			&row.CPUUsagePercent, &row.MemoryUsageMB, &row.MemoryTotalMB, &row.DiskUsagePercent,
+			&row.BrowserProcessCount, &row.CurrentRunID, &row.CurrentWorkflowCode, &row.ImageVersion); err != nil {
+			return nil, fmt.Errorf("扫描 Agent 监控快照失败: %w", err)
+		}
+		snapshots = append(snapshots, row)
+	}
+	return snapshots, rows.Err()
+}
+
+// UpsertAgentMetrics 按分钟幂等写入资源指标（09 §2.3 分钟级唯一 + 15 §3.3）。
+func (r *AgentRepository) UpsertAgentMetrics(ctx context.Context, tx pgx.Tx, agentID int64, metricTime time.Time, cpuPercent float64, memoryMB int64, workerCount int) error {
+	const query = `
+		INSERT INTO agent_metrics_history (agent_id, cpu_usage_percent, memory_usage_mb, worker_count, metric_time)
+		VALUES ($1, $2, $3, $4, $5)
+		ON CONFLICT (agent_id, metric_time) DO UPDATE
+		SET cpu_usage_percent = EXCLUDED.cpu_usage_percent,
+		    memory_usage_mb = EXCLUDED.memory_usage_mb,
+		    worker_count = EXCLUDED.worker_count`
+	if _, err := tx.Exec(ctx, query, agentID, cpuPercent, memoryMB, workerCount, metricTime); err != nil {
+		return fmt.Errorf("写入 Agent 指标历史失败: %w", err)
+	}
+	return nil
+}
+
+// AgentMetricPoint 是指标历史读取点。
+type AgentMetricPoint struct {
+	MetricTime      time.Time
+	CPUUsagePercent float64
+	MemoryUsageMB   int64
+	WorkerCount     int
+}
+
+// ListAgentMetrics 读取指定时间窗内的指标历史（升序，供绘图）。
+func (r *AgentRepository) ListAgentMetrics(ctx context.Context, tx pgx.Tx, agentID int64, from, to time.Time) ([]AgentMetricPoint, error) {
+	const query = `
+		SELECT metric_time, COALESCE(cpu_usage_percent, 0), COALESCE(memory_usage_mb, 0), COALESCE(worker_count, 0)
+		FROM agent_metrics_history
+		WHERE agent_id = $1 AND metric_time >= $2 AND metric_time <= $3
+		ORDER BY metric_time`
+	rows, err := tx.Query(ctx, query, agentID, from, to)
+	if err != nil {
+		return nil, fmt.Errorf("查询 Agent 指标历史失败: %w", err)
+	}
+	defer rows.Close()
+
+	points := make([]AgentMetricPoint, 0, 64)
+	for rows.Next() {
+		var point AgentMetricPoint
+		if err := rows.Scan(&point.MetricTime, &point.CPUUsagePercent, &point.MemoryUsageMB, &point.WorkerCount); err != nil {
+			return nil, fmt.Errorf("扫描 Agent 指标历史失败: %w", err)
+		}
+		points = append(points, point)
+	}
+	return points, rows.Err()
+}
+
+// MarkAgentOfflineWithReason 心跳超时置 offline（09 §6.1；幂等）。
+func (r *AgentRepository) MarkAgentOfflineWithReason(ctx context.Context, tx pgx.Tx, agentID int64) error {
+	const query = `
+		UPDATE agents
+		SET status = 'offline', updated_at = NOW()
+		WHERE id = $1 AND status IN ('idle', 'running', 'draining')`
+	if _, err := tx.Exec(ctx, query, agentID); err != nil {
+		return fmt.Errorf("置 Agent offline 失败: %w", err)
+	}
+	return nil
 }

@@ -28,6 +28,7 @@ type Metrics struct {
 	logArchived    prometheus.Counter
 	sseConnections prometheus.Gauge
 	sseEvents      *prometheus.CounterVec
+	alerts         *prometheus.CounterVec
 }
 
 // New 创建并注册指标集合。
@@ -77,6 +78,10 @@ func New() *Metrics {
 			Name: "rpa_sse_events_total",
 			Help: "SSE 推送事件数（按频道）",
 		}, []string{"channel"}),
+		alerts: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "rpa_alerts_total",
+			Help: "Agent 监控告警数（按类型）",
+		}, []string{"type"}),
 		httpInFlight: prometheus.NewGauge(prometheus.GaugeOpts{
 			Namespace: "rpa",
 			Subsystem: "http",
@@ -88,7 +93,7 @@ func New() *Metrics {
 	registry.MustRegister(m.httpRequests, m.httpDuration, m.httpInFlight)
 	// 业务指标（24 §五）：关键路径可观测。
 	registry.MustRegister(m.qcRuns, m.qcIssues, m.taskDispatch, m.agentHeartbeat,
-		m.logArchived, m.sseConnections, m.sseEvents)
+		m.logArchived, m.sseConnections, m.sseEvents, m.alerts)
 	registry.MustRegister(prometheus.NewGoCollector())
 	registry.MustRegister(prometheus.NewProcessCollector(prometheus.ProcessCollectorOpts{}))
 	return m
@@ -180,4 +185,12 @@ func (m *Metrics) RecordSSEEvent(channel string) {
 		return
 	}
 	m.sseEvents.WithLabelValues(channel).Inc()
+}
+
+// RecordAlert 记录一条监控告警（按类型）。
+func (m *Metrics) RecordAlert(alertType string) {
+	if m == nil || m.alerts == nil || alertType == "" {
+		return
+	}
+	m.alerts.WithLabelValues(alertType).Inc()
 }
