@@ -3,7 +3,7 @@
 本仓库是 RPA 数据治理平台的实现代码，设计文档位于上一级目录（`../00-*.md` ~ `../30-development-plan.md`）。
 
 - **后端**：Go 1.25+ / Gin / PostgreSQL 15 / Redis / MongoDB / RabbitMQ（`backend/`）
-- **前端**：Vue 3 + Vite + Element Plus（`frontend/`，M0 骨架 → M7 细化页面）
+- **前端**：Vue 3 + Vite + Element Plus + Pinia + Vue Router（`frontend/`，M7 基座已落地：登录/权限守卫/菜单/401 静默刷新）
 - **Agent**：Python 多进程运行时（`agent/`，M8 启动）
 - **部署**：Docker Compose / K8s（`deploy/`）；**数据库（PG/Redis/Mongo）同样容器化**，不依赖宿主安装
 
@@ -233,6 +233,29 @@ Agent 心跳超时置 offline。消息**先落库再发 MQ**，MQ 不可用时�
 阈值评估 `agent_offline`/`high_cpu`/`high_memory`/`browser_leak`/`low_disk`：心跳超时会把 Agent
 置 `offline` 并联动 run 收敛，告警写 `audit_logs`、计数 `rpa_alerts_total{type}` 并经 SSE
 `agent_status` 频道推送。
+
+## 前端基座（M7，25-frontend-page-map.md §二/§三）
+
+| 能力 | 落点 | 说明 |
+| --- | --- | --- |
+| 统一包络拆包 + trace_id | `src/api/client.ts` | 每个请求带 `X-Request-ID`；非 OK 抛 `ApiError`（含后端错误码与 trace_id） |
+| **401 静默刷新（单飞）** | `src/api/client.ts` + `src/api/refresh.ts` | access token 过期 → refresh 换新令牌 → **重放原请求一次**；并发 401 只刷新一次（刷新是令牌轮换语义，重复刷新会把用户踢下线） |
+| 认证状态 | `src/stores/auth.ts` | 令牌、画像、角色、权限点、org 范围；`hasPermission/hasAnyPermission`（平台管理员放行） |
+| 路由权限守卫 | `src/router/index.ts` | 未登录 → `/login?redirect=`；画像未装载 → 拉 `/me`；权限不足 → `/403`（带缺失权限点与来源路径） |
+| 菜单生成 | `src/router/menu.ts` + `AppSidebar` | 按 `meta.menuGroup` 分组、按 `meta.permission` 过滤，与守门同口径（纯函数，可单测） |
+| 按钮级权限 | `src/directives/permission.ts` | `v-permission="'qc_rule:publish'"`：无权限**移除元素**（不泄漏"此处有操作"） |
+| 状态色板 | `src/components/StatusTag.vue` | 任务/批次/run/契约/版本/作业/Agent/问题状态统一色板，未登记状态回落中性色 |
+| 存储容错 | `src/utils/storage.ts` | localStorage 不可用（隐私模式/受限环境）时退回内存，不阻塞页面 |
+
+页面：`/login` 登录、`/dashboard` 工作台、`/system/health` 系统健康、`/profile` 个人中心、`/403`、`/404`。
+
+```bash
+cd frontend
+npm ci && npm test          # 单元测试（vitest：菜单过滤/权限指令/store/401 单飞/存储容错）
+npm run build               # 类型检查（vue-tsc）+ 生产构建
+VITE_E2E_API_BASE=http://127.0.0.1:8080/api/v1 npx vitest run src/stores/auth.integration.spec.ts
+                            # 前后端联调：真实登录、/me 恢复、失效令牌自动刷新重放
+```
 
 ## 运维入口（24 §七 / §十五；详见 `deploy/RUNBOOK.md`）
 
