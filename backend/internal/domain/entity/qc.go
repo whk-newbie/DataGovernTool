@@ -121,3 +121,53 @@ type QcIssue struct {
 	Status         string
 	CreatedAt      time.Time
 }
+
+// BackgroundJob 是后台作业（03 §7.1）。
+type BackgroundJob struct {
+	ID             int64
+	TenantID       int64
+	JobType        string
+	JobName        string
+	Status         string
+	RetryCount     int
+	MaxRetries     int
+	Payload        map[string]any
+	LeaseToken     *string
+	LeaseExpiresAt *time.Time
+	ErrorMessage   string
+	StartedAt      *time.Time
+	CompletedAt    *time.Time
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+}
+
+// 作业状态（03 §7.1：queued, running, succeeded, retry_wait, failed, cancelled, timed_out）。
+const (
+	JobQueued    = "queued"
+	JobRunning   = "running"
+	JobSucceeded = "succeeded"
+	JobRetryWait = "retry_wait"
+	JobFailed    = "failed"
+	JobCancelled = "cancelled"
+	JobTimedOut  = "timed_out"
+)
+
+// jobPoolByType 是作业类型到线程池名的映射（03 §7.1 pool_name NOT NULL）。
+var jobPoolByType = map[string]string{
+	"qc_config_import": "importPool",
+	"qc_config_export": "exportPool",
+	"import":           "importPool",
+	"qc_run":           "qcPool",
+	"recheck":          "qcPool",
+	"fill_import":      "fillPool",
+	"fill_export":      "fillPool",
+	"archive":          "fillPool",
+}
+
+// JobPoolName 返回作业类型对应的线程池名（未登记类型归入 importPool 之外的默认池）。
+func JobPoolName(jobType string) string {
+	if pool, ok := jobPoolByType[jobType]; ok {
+		return pool
+	}
+	return "defaultPool"
+}
