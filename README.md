@@ -181,13 +181,19 @@ Agent 心跳超时置 offline。消息**先落库再发 MQ**，MQ 不可用时�
 | --- | --- | --- | --- |
 | POST | `/api/v1/qc/packages/import` | `qc_package:import` | 上传并预览规则包（multipart `file` 或原始 YAML 包体） |
 | GET | `/api/v1/qc/packages/imports` / `{id}` | `qc_package:preview` | 导入批次列表 / 详情 |
-| POST | `/api/v1/qc/packages/imports/{id}/apply?preview_token=` | `qc_package:import` | 确认执行，落**草稿**规则/组/模板 |
+| POST | `/api/v1/qc/packages/imports/{id}/apply?preview_token=` | `qc_package:import` | 确认执行，落**草稿**规则/组/模板；`&async=true` 转为后台作业 |
 | POST | `/api/v1/qc/packages/export` | `qc_package:export` | 导出已发布对象为 YAML 包（含字段依赖） |
 | GET | `/api/v1/qc/packages/exports` | `qc_package:export` | 导出作业列表 |
 
 预览阶段返回：`static_check_status`、`field_check_status`（`verified`/`missing_fields`/`asset_missing` + 逐资产缺失清单）、
 `conflict_analysis`（`will_create`/`new_version`）与 30 分钟有效期的 `preview_token`（确认执行必须携带）。
 `strict_field_check=true` 时字段核验未通过即整包拒绝。导入只产生 **draft**，发布仍需走 21 号闸口。
+
+**异步执行**（03 §7.1 / 12 §5.5）：`apply?async=true` 不入库执行，而是把入参（`import_batch_id`/`preview_token`/包体）
+写入 `background_jobs.payload` 并入队，立即返回 `{job_id, status:"queued", progress_channel:"pkg_import_progress"}`；
+作业由调度器在数秒内领取执行，进度经 SSE `pkg_import_progress` 推送（`started`→`applying`→`applied`），
+批次回写 `background_job_id` 便于追溯。注意预览令牌 30 分钟有效，作业需在该窗口内被调度。
+
 
 ## 已实现接口（M6：实时推送与运维）
 
@@ -200,6 +206,19 @@ Agent 心跳超时置 offline。消息**先落库再发 MQ**，MQ 不可用时�
 频道：`task_logs`（Redis Stream 直读，支持 `since` 游标续传）、`agent_status`、`qc_run_progress`、
 `pkg_import_progress`、`batch_progress`（Redis Pub/Sub，租户隔离频道 `sse:{tenant}:{channel}`）。
 服务端心跳 15s、空闲 60s 回收；`/metrics` 输出业务指标（质控运行/问题、任务下发、Agent 心跳、日志归档、SSE 连接与事件）。
+
+## 已实现接口（M6：后台作业）
+
+| 方法 | 路径 | 权限 | 说明 |
+| --- | --- | --- | --- |
+| GET | `/api/v1/jobs?job_type=&status=&page=&page_size=` | `task:view` | 后台作业列表（按类型/状态过滤） |
+| GET | `/api/v1/jobs/{job_id}` | `task:view` | 作业详情（状态/重试次数/起止时间/错误信息） |
+
+**状态机**（03 §7.1）：`queued → running → succeeded`；失败未达 `max_retries` 进入 `retry_wait`
+（退避 `30s × retry_count` 后由调度器重新入队），超过上限置 `failed` 并记录 `error_message`；
+租约过期（实例崩溃）的 `running` 作业被回收为 `queued`（18 §3.3）。每次执行写 `background_job_attempts`。
+领取按 `FOR UPDATE SKIP LOCKED` + `pg_try_advisory_xact_lock` 双重保证多实例不重复执行。
+`pool_name` 按作业类型映射（`qc_config_import → importPool` 等）。
 
 ## 已实现接口（M6：Agent 监控与告警）
 
