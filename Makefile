@@ -102,6 +102,21 @@ IMAGE_TAG    ?= dev
 DOCKER_CONFIG ?= $(CURDIR)/.cache/docker
 export DOCKER_CONFIG
 
+# ---------- 运维 SOP（24 §十五 备份恢复、§七 降级演练） ----------
+.PHONY: backup
+backup: ## PostgreSQL 逻辑全量备份（24 §十五）
+	scripts/backup-pg.sh
+
+.PHONY: restore-drill
+restore-drill: ## 恢复演练：最近一次备份恢复到演练库并计量 RTO（24 §十五/§十九）
+	@dump="$$(ls -t .cache/backups/*.dump 2>/dev/null | head -n 1)"; \
+	test -n "$$dump" || { echo "✖ 未找到备份，请先 make backup"; exit 1; }; \
+	scripts/restore-pg.sh "$$dump"
+
+.PHONY: drill-degradation
+drill-degradation: ## 依赖故障降级演练（24 §七；需后端在跑，默认 BASE_URL=http://127.0.0.1:8080）
+	scripts/degradation-drill.sh
+
 .PHONY: docker-build
 docker-build: ## 构建后端/前端镜像（tag 取 IMAGE_TAG）
 	docker build --build-arg VERSION=$(IMAGE_TAG) -t dgp-backend:$(IMAGE_TAG) ./backend
