@@ -12,6 +12,7 @@ package token
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -22,6 +23,8 @@ import (
 const (
 	TypeAccess  = "access"
 	TypeRefresh = "refresh"
+	// TypeSseTicket 是 SSE 握手票据（24 §6.1：短时效一次性，URL query 携带）。
+	TypeSseTicket = "sse_ticket"
 )
 
 // 常见校验错误。
@@ -101,6 +104,80 @@ func (m *Manager) IssueRefresh(sessionID string, userID, tenantID, membershipID 
 	}
 	signed, err = m.sign(claims)
 	return tokenID, signed, expiresAt, err
+}
+
+// TicketInput 是签发 SSE 票据所需输入（24 §6.1）。
+type TicketInput struct {
+	TicketID string
+	TenantID int64
+	UserID   int64
+	Username string
+	Channel  string
+	TTL      time.Duration
+}
+
+// TicketClaims 是 SSE 票据声明。
+type TicketClaims struct {
+	TicketID string `json:"tid"`
+	TenantID int64  `json:"ten"`
+	UserID   int64  `json:"uid"`
+	Username string `json:"usr"`
+	Channel  string `json:"chl"`
+
+	jwt.RegisteredClaims
+}
+
+// IssueTicket 签发短时效一次性票据（不携带权限集合，授权在签发时判定）。
+func (m *Manager) IssueTicket(input TicketInput) (string, error) {
+	if input.Channel == "" {
+		return "", fmt.Errorf("票据必须绑定频道")
+	}
+	ttl := input.TTL
+	if ttl <= 0 {
+		ttl = time.Minute
+	}
+	now := m.now()
+	claims := TicketClaims{
+		TicketID: input.TicketID,
+		TenantID: input.TenantID,
+		UserID:   input.UserID,
+		Username: input.Username,
+		Channel:  input.Channel,
+		RegisteredClaims: jwt.RegisteredClaims{
+			Issuer:    m.issuer,
+			Subject:   fmt.Sprintf("%d", input.UserID),
+			ID:        input.TicketID,
+			IssuedAt:  jwt.NewNumericDate(now),
+			NotBefore: jwt.NewNumericDate(now),
+			ExpiresAt: jwt.NewNumericDate(now.Add(ttl)),
+		},
+	}
+	signed, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(m.secret)
+	if err != nil {
+		return "", fmt.Errorf("签发 SSE 票据失败: %w", err)
+	}
+	return signed, nil
+}
+
+// ParseTicket 解析并校验 SSE 票据。
+func (m *Manager) ParseTicket(raw string) (*TicketClaims, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, ErrEmptyToken
+	}
+	claims := &TicketClaims{}
+	parsed, err := jwt.ParseWithClaims(raw, claims, func(t *jwt.Token) (any, error) {
+		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
+			return nil, fmt.Errorf("非预期的签名算法: %v", t.Header["alg"])
+		}
+		return m.secret, nil
+	}, jwt.WithIssuer(m.issuer), jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}))
+	if err != nil || !parsed.Valid {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidToken, err)
+	}
+	if claims.Channel == "" || claims.TicketID == "" {
+		return nil, ErrMissingClaim
+	}
+	return claims, nil
 }
 
 // Parse 解析并校验令牌签名与时效，返回声明。
