@@ -17,6 +17,7 @@ import (
 	"github.com/whk-newbie/data-governance-platform/backend/internal/config"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/domain/contract"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/domain/fill"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/metrics"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/repository"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/service"
 )
@@ -48,7 +49,7 @@ func newFillEnv(t *testing.T) *fillEnv {
 	audit := service.NewAuditService(pool, repository.NewAuditRepository(), testLogger())
 	t.Cleanup(audit.Close)
 
-	qcService := service.NewQcRunService(pool, qcRepo, assetRepo, audit,
+	qcService := service.NewQcRunService(pool, qcRepo, assetRepo, audit, metrics.New(),
 		config.QcConfig{DefaultTimeoutSeconds: 30, DefaultMaxIssues: 1000}, testLogger())
 	fillService := service.NewFillService(pool, repository.NewFillRepository(), assetRepo, qcRepo, audit, testLogger())
 

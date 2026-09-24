@@ -29,7 +29,26 @@ const (
 	lockFinalizeBatch  int64 = 4106003
 	lockDispatchOutbox int64 = 4106004
 	lockReconcileAgent int64 = 4106005
+	lockMonitorAlerts  int64 = 4106007
 )
+
+// AlertSweeper 是告警巡检能力（由 service.AgentMonitorService 实现）。
+type AlertSweeper interface {
+	SweepAlerts(ctx context.Context, input MonitorSweepInput) (*MonitorSweepResult, error)
+}
+
+// MonitorSweepInput 是告警巡检输入（与 service 层解耦）。
+type MonitorSweepInput struct {
+	TenantID int64
+	Limit    int
+}
+
+// MonitorSweepResult 是告警巡检结果。
+type MonitorSweepResult struct {
+	Evaluated int
+	Alerts    int
+	Offline   int
+}
 
 // maxOutboxRetries 是发件箱最大重试次数（超过转 dead_letter 并告警，18 §6.2）。
 const maxOutboxRetries = 10
@@ -40,6 +59,7 @@ type ConvergenceExecutor struct {
 	tasks     *repository.TaskRepository
 	agents    *repository.AgentRepository
 	publisher mq.Publisher
+	sweeper   AlertSweeper
 	cfg       config.SchedulerConfig
 	alerts    config.AlertsConfig
 	log       *slog.Logger
@@ -58,6 +78,32 @@ func NewConvergenceExecutor(
 	return &ConvergenceExecutor{pool: pool, tasks: tasks, agents: agents, publisher: publisher, cfg: cfg, alerts: alerts, log: log}
 }
 
+// SetAlertSweeper 注入告警巡检能力（09 §6.1；装配顺序解耦）。
+func (e *ConvergenceExecutor) SetAlertSweeper(sweeper AlertSweeper) { e.sweeper = sweeper }
+
+// EvaluateAlerts 执行一轮 Agent 告警巡检（阈值来自 config.Alerts）。
+func (e *ConvergenceExecutor) EvaluateAlerts(ctx context.Context) error {
+	if e.sweeper == nil {
+		return nil
+	}
+	return e.withLock(ctx, lockMonitorAlerts, func(tx pgx.Tx) error {
+		// 注：advisory lock 在独立事务内；巡检自身使用平台范围事务，故此处仅做互斥。
+		_ = tx
+		result, err := e.sweeper.SweepAlerts(ctx, MonitorSweepInput{Limit: 500})
+		if err != nil {
+			return err
+		}
+		if result != nil && result.Alerts > 0 {
+			e.log.Warn("Agent 监控告警巡检完成",
+				slog.Int("evaluated", result.Evaluated),
+				slog.Int("alerts", result.Alerts),
+				slog.Int("marked_offline", result.Offline),
+			)
+		}
+		return nil
+	})
+}
+
 // RunOnce 执行一轮全部收敛动作（供测试与定时调度调用）。
 func (e *ConvergenceExecutor) RunOnce(ctx context.Context) error {
 	var errs []error
@@ -74,6 +120,9 @@ func (e *ConvergenceExecutor) RunOnce(ctx context.Context) error {
 		errs = append(errs, err)
 	}
 	if err := e.ReconcileAgents(ctx); err != nil {
+		errs = append(errs, err)
+	}
+	if err := e.EvaluateAlerts(ctx); err != nil {
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
@@ -327,6 +376,7 @@ func (e *ConvergenceExecutor) StartScheduler(ctx context.Context) (stop func()) 
 		{"finalize_capture_batches", interval(e.cfg.FinalizeCaptureBatches, 30*time.Second), e.FinalizeCaptureBatches},
 		{"dispatch_outbox", interval(e.cfg.DispatchOutbox, 10*time.Second), e.DispatchOutbox},
 		{"reconcile_agents", interval(e.cfg.ReconcileAgents, 30*time.Second), e.ReconcileAgents},
+		{"evaluate_alerts", interval(e.cfg.ReconcileAgents, 60*time.Second), e.EvaluateAlerts},
 	}
 
 	done := make(chan struct{})

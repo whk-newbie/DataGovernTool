@@ -190,6 +190,11 @@ func New(opts Options) *gin.Engine {
 		// 注册码在 Agent 存在之前签发（绑定 tenant_id + agent_name），故不挂 agent_id 路径参数。
 		taskGroup.POST("/agents/enrollment", middleware.RequirePermission("agent:register"), opts.TaskHandler.CreateEnrollment)
 		taskGroup.POST("/agents/:agent_id/revoke", middleware.RequirePermission("agent:revoke"), opts.TaskHandler.RevokeAgent)
+		if opts.AgentHandler != nil {
+			// 09 §5：Agent 监控视图与资源曲线。
+			taskGroup.GET("/agents/monitor", middleware.RequirePermission("agent:view"), opts.AgentHandler.Overview)
+			taskGroup.GET("/agents/:agent_id/metrics", middleware.RequirePermission("agent:view"), opts.AgentHandler.MetricsHistory)
+		}
 	}
 
 	// ---- 机器面（14 §4.3~§4.6、16 §三）：独立凭证通道，不接收用户 JWT ----

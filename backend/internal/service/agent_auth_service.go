@@ -37,6 +37,7 @@ const (
 type AgentAuthService struct {
 	pool    *pgxpool.Pool
 	repo    *repository.AgentRepository
+	monitor *AgentMonitorService
 	metrics *metrics.Metrics
 	cfg     config.AuthConfig
 	log     *slog.Logger
@@ -46,6 +47,9 @@ type AgentAuthService struct {
 func NewAgentAuthService(pool *pgxpool.Pool, repo *repository.AgentRepository, metricsInstance *metrics.Metrics, cfg config.AuthConfig, log *slog.Logger) *AgentAuthService {
 	return &AgentAuthService{pool: pool, repo: repo, metrics: metricsInstance, cfg: cfg, log: log}
 }
+
+// SetMonitor 注入监控服务（心跳时按分钟落指标；装配顺序解耦）。
+func (s *AgentAuthService) SetMonitor(monitor *AgentMonitorService) { s.monitor = monitor }
 
 // CreateEnrollmentInput 是创建注册码输入（平台/租户管理员调用）。
 type CreateEnrollmentInput struct {
@@ -300,6 +304,12 @@ type HeartbeatInput struct {
 	WorkflowCode string
 	Workers      []entity.WorkerStat
 	RawPayload   []byte
+	// 系统资源（09 §3.2 增强心跳）：用于指标历史与阈值告警。
+	CPUUsagePercent     *float64
+	MemoryUsageMB       *int64
+	MemoryTotalMB       *int64
+	DiskUsagePercent    *float64
+	BrowserProcessCount int
 }
 
 // Heartbeat 更新 Agent 心跳与 worker 统计（14 §4.6/§4.8）。
@@ -313,10 +323,29 @@ func (s *AgentAuthService) Heartbeat(ctx context.Context, agent *entity.Agent, i
 	if s.metrics != nil {
 		s.metrics.RecordAgentHeartbeat(status)
 	}
+	// 指标历史：按分钟幂等写入（09 §2.3），失败只告警不影响心跳。
+	if s.monitor != nil && input.CPUUsagePercent != nil {
+		memoryMB := int64(0)
+		if input.MemoryUsageMB != nil {
+			memoryMB = *input.MemoryUsageMB
+		}
+		if err := s.monitor.RecordMetrics(ctx, RecordMetricsInput{
+			AgentID: agent.ID, TenantID: agent.TenantID, CPUPercent: *input.CPUUsagePercent,
+			MemoryMB: memoryMB, WorkerCount: len(input.Workers), At: time.Now(),
+		}); err != nil {
+			s.log.Warn("写入 Agent 指标历史失败", slog.Any("error", err), slog.Int64("agent_id", agent.ID))
+		}
+	}
 
 	return database.WithTx(ctx, s.pool, database.TenantScope(agent.TenantID), func(tx pgx.Tx) error {
 		if err := s.repo.UpdateAgentHeartbeat(ctx, tx, agent.ID, agent.TenantID, status,
 			input.CurrentRunID, input.WorkflowCode, input.ProcessCount, input.RawPayload); err != nil {
+			return err
+		}
+		// 资源列（09 §2.1）：有值才覆盖，避免旧 Agent 未上报时清零。
+		if err := s.repo.UpdateAgentResources(ctx, tx, agent.ID,
+			input.CPUUsagePercent, input.MemoryUsageMB, input.MemoryTotalMB,
+			input.DiskUsagePercent, input.BrowserProcessCount); err != nil {
 			return err
 		}
 		for _, worker := range input.Workers {

@@ -17,6 +17,7 @@ import (
 
 	"github.com/whk-newbie/data-governance-platform/backend/internal/config"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/domain/contract"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/metrics"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/repository"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/service"
 )
@@ -46,7 +47,7 @@ func newQcEnv(t *testing.T) *qcEnv {
 	audit := service.NewAuditService(pool, repository.NewAuditRepository(), testLogger())
 	t.Cleanup(audit.Close)
 
-	svc := service.NewQcRunService(pool, repo, repository.NewAssetRepository(), audit,
+	svc := service.NewQcRunService(pool, repo, repository.NewAssetRepository(), audit, metrics.New(),
 		config.QcConfig{DefaultTimeoutSeconds: 30, DefaultMaxIssues: 1000, SandboxSampleLimit: 100}, testLogger())
 	return &qcEnv{pool: pool, svc: svc, repo: repo}
 }

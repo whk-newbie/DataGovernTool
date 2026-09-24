@@ -19,6 +19,7 @@ import (
 	"github.com/whk-newbie/data-governance-platform/backend/internal/domain/task"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/executor"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/apperr"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/metrics"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/mq"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/repository"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/service"
@@ -54,11 +55,11 @@ func newM3Env(t *testing.T) *m3Env {
 	identityRepo := repository.NewIdentityRepository()
 	log := testLogger()
 
-	agentAuth := service.NewAgentAuthService(pool, agentRepo, config.AuthConfig{
+	agentAuth := service.NewAgentAuthService(pool, agentRepo, metrics.New(), config.AuthConfig{
 		Agent: config.AgentAuthConfig{TokenTTL: time.Hour, EnrollmentTTL: 15 * time.Minute},
 	}, log)
 	taskService := service.NewTaskService(pool, taskRepo, agentRepo, assetRepo, identityRepo,
-		mq.Noop{}, config.LeaseConfig{TaskTTL: 2 * time.Second, MaxAttemptsDefault: 3}, log)
+		mq.Noop{}, metrics.New(), config.LeaseConfig{TaskTTL: 2 * time.Second, MaxAttemptsDefault: 3}, log)
 	conv := executor.NewConvergenceExecutor(pool, taskRepo, agentRepo, mq.Noop{},
 		config.SchedulerConfig{}, config.AlertsConfig{HeartbeatTimeout: time.Hour}, log)
 

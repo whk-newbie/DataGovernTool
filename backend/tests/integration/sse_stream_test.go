@@ -52,7 +52,7 @@ func newSseEnv(t *testing.T) *sseEnv {
 		t.Fatalf("构造令牌管理器失败: %v", err)
 	}
 
-	logService := service.NewTaskLogService(redisClient, nil, config.LogConfig{StreamMaxLen: 1000}, testLogger())
+	logService := service.NewTaskLogService(redisClient, nil, metrics.New(), config.LogConfig{StreamMaxLen: 1000}, testLogger())
 	sse := service.NewSseService(redisClient, manager, logService, metrics.New(),
 		config.SSEConfig{HeartbeatInterval: 500 * time.Millisecond, IdleTimeout: 3 * time.Second, TicketTTL: 2 * time.Minute},
 		testLogger())

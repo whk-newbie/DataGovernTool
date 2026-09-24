@@ -95,6 +95,8 @@ type HeartbeatRequest struct {
 	WorkflowCode        string              `json:"workflow_code" binding:"max=100"`
 	CPUUsagePercent     *float64            `json:"cpu_usage_percent"`
 	MemoryUsageMB       *int64              `json:"memory_usage_mb"`
+	MemoryTotalMB       *int64              `json:"memory_total_mb"`
+	DiskUsagePercent    *float64            `json:"disk_usage_percent"`
 	BrowserProcessCount int                 `json:"browser_process_count"`
 	Workers             []WorkerStatRequest `json:"workers"`
 }

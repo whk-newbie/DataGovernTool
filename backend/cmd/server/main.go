@@ -102,7 +102,7 @@ func run(configPath string) error {
 
 	// M1：认证与审计装配。依赖不可用时对应路由不注册（fail-closed，不降级为无鉴权）。
 	metricsInstance := metrics.New()
-	authHandler, auditHandler, assetHandler, taskHandler, agentHandler, qcHandler, taskLogHandler, fillHandler, packageHandler, streamHandler, taskLogService, tokenManager, auditService, agentAuth := buildAuthStack(cfg, log, postgres, pgErr, redisClient, mongoClient, metricsInstance, redisErr)
+	authHandler, auditHandler, assetHandler, taskHandler, agentHandler, qcHandler, taskLogHandler, fillHandler, packageHandler, streamHandler, monitorService, taskLogService, tokenManager, auditService, agentAuth := buildAuthStack(cfg, log, postgres, pgErr, redisClient, mongoClient, metricsInstance, redisErr)
 
 	var auditRecorder middleware.AuditRecorder
 	if auditService != nil {
@@ -133,6 +133,10 @@ func run(configPath string) error {
 	convergence := buildConvergenceExecutor(cfg, log, postgres, pgErr)
 	var stopScheduler func()
 	if convergence != nil {
+		// 告警巡检复用监控服务（09 §6.1）。
+		if monitorService != nil {
+			convergence.SetAlertSweeper(alertSweeperAdapter{monitor: monitorService})
+		}
 		stopScheduler = convergence.StartScheduler(ctx)
 	}
 	// M5：日志归档调度（热层 → 冷层）。
@@ -234,17 +238,17 @@ func buildAuthStack(
 	mongoClient *database.Mongo,
 	metricsInstance *metrics.Metrics,
 	redisErr error,
-) (*handler.AuthHandler, *handler.AuditHandler, *handler.AssetHandler, *handler.TaskHandler, *handler.AgentHandler, *handler.QcHandler, *handler.TaskLogHandler, *handler.FillHandler, *handler.QcPackageHandler, *handler.StreamHandler, *service.TaskLogService, *token.Manager, *service.AuditService, *service.AgentAuthService) {
+) (*handler.AuthHandler, *handler.AuditHandler, *handler.AssetHandler, *handler.TaskHandler, *handler.AgentHandler, *handler.QcHandler, *handler.TaskLogHandler, *handler.FillHandler, *handler.QcPackageHandler, *handler.StreamHandler, *service.AgentMonitorService, *service.TaskLogService, *token.Manager, *service.AuditService, *service.AgentAuthService) {
 	if pgErr != nil || postgres == nil || postgres.Pool == nil {
 		log.Warn("PostgreSQL 不可用，M1 认证与审计路由未启用")
-		return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
+		return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
 	}
 
 	resolver := secret.Resolver{AllowLiteral: cfg.Server.Mode == "debug"}
 	rawSecret, err := resolver.Resolve(cfg.Auth.JWT.SecretRef)
 	if err != nil {
 		log.Error("JWT 密钥不可用，M1 认证路由未启用", slog.String("secret_ref", cfg.Auth.JWT.SecretRef), slog.Any("error", err))
-		return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
+		return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
 	}
 	tokenManager, err := token.NewManager(token.Config{
 		Issuer:     cfg.Auth.JWT.Issuer,
@@ -254,7 +258,7 @@ func buildAuthStack(
 	})
 	if err != nil {
 		log.Error("JWT 配置非法，M1 认证路由未启用", slog.Any("error", err))
-		return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
+		return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
 	}
 
 	identityRepo := repository.NewIdentityRepository()
@@ -302,16 +306,22 @@ func buildAuthStack(
 	// M6：SSE 网关（ticket 鉴权 + 频道订阅）。
 	sseService := service.NewSseService(redisConn, tokenManager, taskLogService, metricsInstance, cfg.SSE, log)
 
+	// M6：Agent 监控（指标历史 + 阈值告警）。
+	monitorService := service.NewAgentMonitorService(postgres.Pool, agentRepo, auditService, sseService,
+		metricsInstance, cfg.Alerts, log)
+	agentAuthService.SetMonitor(monitorService)
+
 	return handler.NewAuthHandler(authService, identityRepo, postgres),
 		handler.NewAuditHandler(auditService),
 		handler.NewAssetHandler(assetService),
 		handler.NewTaskHandler(taskService, agentAuthService),
-		handler.NewAgentHandler(agentAuthService, taskService),
+		handler.NewAgentHandler(agentAuthService, taskService, monitorService),
 		handler.NewQcHandler(qcService),
 		handler.NewTaskLogHandler(taskLogService),
 		handler.NewFillHandler(fillService, qcService),
 		handler.NewQcPackageHandler(packageService),
 		handler.NewStreamHandler(sseService, taskLogService),
+		monitorService,
 		taskLogService,
 		tokenManager,
 		auditService,
@@ -332,4 +342,19 @@ func buildConvergenceExecutor(
 	publisher := mq.New(cfg.RabbitMQ.URL, cfg.RabbitMQ.Exchange, cfg.RabbitMQ.QueuePrefix, log)
 	return executor.NewConvergenceExecutor(postgres.Pool, repository.NewTaskRepository(),
 		repository.NewAgentRepository(), publisher, cfg.Scheduler, cfg.Alerts, log)
+}
+
+// alertSweeperAdapter 把 service 层监控服务适配为 executor 的巡检接口
+// （executor 不直接依赖 service 包，避免分层倒置）。
+type alertSweeperAdapter struct {
+	monitor *service.AgentMonitorService
+}
+
+// SweepAlerts 实现 executor.AlertSweeper。
+func (a alertSweeperAdapter) SweepAlerts(ctx context.Context, input executor.MonitorSweepInput) (*executor.MonitorSweepResult, error) {
+	result, err := a.monitor.SweepAlerts(ctx, service.SweepInput{TenantID: input.TenantID, Limit: input.Limit})
+	if err != nil {
+		return nil, err
+	}
+	return &executor.MonitorSweepResult{Evaluated: result.Evaluated, Alerts: result.Alerts, Offline: result.Offline}, nil
 }

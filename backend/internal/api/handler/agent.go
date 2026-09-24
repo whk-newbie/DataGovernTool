@@ -26,13 +26,49 @@ import (
 
 // AgentHandler 处理机器面请求。
 type AgentHandler struct {
-	auth  *service.AgentAuthService
-	tasks *service.TaskService
+	auth    *service.AgentAuthService
+	tasks   *service.TaskService
+	monitor *service.AgentMonitorService
 }
 
 // NewAgentHandler 构造处理器。
-func NewAgentHandler(auth *service.AgentAuthService, tasks *service.TaskService) *AgentHandler {
-	return &AgentHandler{auth: auth, tasks: tasks}
+func NewAgentHandler(auth *service.AgentAuthService, tasks *service.TaskService, monitor *service.AgentMonitorService) *AgentHandler {
+	return &AgentHandler{auth: auth, tasks: tasks, monitor: monitor}
+}
+
+// Overview 处理 GET /api/v1/agents/monitor（09 §5.1：Agent 列表与当前告警）。
+func (h *AgentHandler) Overview(c *gin.Context) {
+	scope, ok := scopeFromContext(c)
+	if !ok {
+		dto.FailWithCode(c, apperr.CodeAuthUnauthorized, "未登录")
+		return
+	}
+	overview, err := h.monitor.Overview(c.Request.Context(), scope.TenantID)
+	if err != nil {
+		dto.Fail(c, err)
+		return
+	}
+	dto.OK(c, gin.H{"items": overview, "total": len(overview)})
+}
+
+// MetricsHistory 处理 GET /api/v1/agents/{agent_id}/metrics（09 §5.2：资源曲线）。
+func (h *AgentHandler) MetricsHistory(c *gin.Context) {
+	agentID, ok := parsePathID(c, "agent_id")
+	if !ok {
+		return
+	}
+	scope, ok := scopeFromContext(c)
+	if !ok {
+		dto.FailWithCode(c, apperr.CodeAuthUnauthorized, "未登录")
+		return
+	}
+	points, err := h.monitor.MetricsHistory(c.Request.Context(), scope.TenantID, agentID,
+		parseIntDefault(c.Query("hours"), 6))
+	if err != nil {
+		dto.Fail(c, err)
+		return
+	}
+	dto.OK(c, gin.H{"agent_id": agentID, "points": points, "total": len(points)})
 }
 
 // Register 处理 POST /agent/v1/register（16 §3.1 引导接口）。
@@ -164,12 +200,17 @@ func (h *AgentHandler) Heartbeat(c *gin.Context) {
 		}
 	}
 	if err := h.auth.Heartbeat(c.Request.Context(), middleware.AgentFrom(c), service.HeartbeatInput{
-		Status:       req.Status,
-		CurrentRunID: req.CurrentRunID,
-		ProcessCount: req.ProcessCount,
-		WorkflowCode: req.WorkflowCode,
-		Workers:      dto.ToWorkerStats(req.Workers),
-		RawPayload:   raw,
+		Status:              req.Status,
+		CurrentRunID:        req.CurrentRunID,
+		ProcessCount:        req.ProcessCount,
+		WorkflowCode:        req.WorkflowCode,
+		Workers:             dto.ToWorkerStats(req.Workers),
+		RawPayload:          raw,
+		CPUUsagePercent:     req.CPUUsagePercent,
+		MemoryUsageMB:       req.MemoryUsageMB,
+		MemoryTotalMB:       req.MemoryTotalMB,
+		DiskUsagePercent:    req.DiskUsagePercent,
+		BrowserProcessCount: req.BrowserProcessCount,
 	}); err != nil {
 		dto.Fail(c, err)
 		return

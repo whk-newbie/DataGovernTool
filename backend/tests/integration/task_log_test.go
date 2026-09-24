@@ -21,6 +21,7 @@ import (
 	"github.com/whk-newbie/data-governance-platform/backend/internal/config"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/domain/entity"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/domain/logentry"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/metrics"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/service"
 )
 
@@ -55,7 +56,7 @@ func newLogEnv(t *testing.T) *logEnv {
 	database := client.Database(envOr("DGP_TEST_MONGO_DB", "rpa_logs_test"))
 	t.Cleanup(func() { _ = database.Collection("task_logs").Drop(ctx) })
 
-	svc := service.NewTaskLogService(redisClient, database,
+	svc := service.NewTaskLogService(redisClient, database, metrics.New(),
 		config.LogConfig{StreamMaxLen: 1000, ArchiveBatchSize: 500}, testLogger())
 	return &logEnv{redis: redisClient, mongo: database, svc: svc}
 }
