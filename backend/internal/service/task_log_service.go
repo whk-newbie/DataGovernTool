@@ -18,6 +18,7 @@ import (
 	"github.com/whk-newbie/data-governance-platform/backend/internal/config"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/domain/logentry"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/apperr"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/metrics"
 )
 
 // archiveGroup 是归档消费组名（11 §11.2）。
@@ -35,18 +36,24 @@ const archiveGroup = "archive"
 type TaskLogService struct {
 	redis        *redis.Client
 	mongo        *mongo.Database
+	metrics      *metrics.Metrics
 	log          *slog.Logger
 	cfg          config.LogConfig
 	streamMaxLen int64
 }
 
 // NewTaskLogService 构造日志服务。
-func NewTaskLogService(redisClient *redis.Client, mongoDB *mongo.Database, cfg config.LogConfig, log *slog.Logger) *TaskLogService {
+func NewTaskLogService(redisClient *redis.Client, mongoDB *mongo.Database, metricsInstance *metrics.Metrics, cfg config.LogConfig, log *slog.Logger) *TaskLogService {
 	maxLen := cfg.StreamMaxLen
 	if maxLen <= 0 {
 		maxLen = logentry.DefaultStreamMaxLen
 	}
-	return &TaskLogService{redis: redisClient, mongo: mongoDB, log: log, cfg: cfg, streamMaxLen: int64(maxLen)}
+	return &TaskLogService{redis: redisClient, mongo: mongoDB, metrics: metricsInstance, log: log, cfg: cfg, streamMaxLen: int64(maxLen)}
+}
+
+// SetMetrics 注入指标实例（便于按装配顺序解耦）。
+func (s *TaskLogService) SetMetrics(metricsInstance *metrics.Metrics) {
+	s.metrics = metricsInstance
 }
 
 // Write 批量写入日志：Redis Stream pipeline（XADD + XTRIM）+ 冷层仅在归档时落库。
@@ -501,6 +508,9 @@ func (s *TaskLogService) ArchiveOnce(ctx context.Context, limit int64) (int, int
 				cleaned++
 			}
 		}
+	}
+	if s.metrics != nil && archived > 0 {
+		s.metrics.AddArchivedLogs(archived)
 	}
 	return archived, cleaned, nil
 }

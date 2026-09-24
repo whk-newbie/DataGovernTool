@@ -20,6 +20,7 @@ import (
 	"github.com/whk-newbie/data-governance-platform/backend/internal/domain/qc/lifecycle"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/apperr"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/database"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/metrics"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/repository"
 )
 
@@ -30,6 +31,7 @@ type QcRunService struct {
 	assets   *repository.AssetRepository
 	audit    *AuditService
 	compiler *compiler.Compiler
+	metrics  *metrics.Metrics
 	cfg      config.QcConfig
 	log      *slog.Logger
 }
@@ -40,11 +42,12 @@ func NewQcRunService(
 	qc *repository.QcRepository,
 	assets *repository.AssetRepository,
 	audit *AuditService,
+	metricsInstance *metrics.Metrics,
 	cfg config.QcConfig,
 	log *slog.Logger,
 ) *QcRunService {
 	return &QcRunService{pool: pool, qc: qc, assets: assets, audit: audit,
-		compiler: compiler.NewCompiler(), cfg: cfg, log: log}
+		compiler: compiler.NewCompiler(), metrics: metricsInstance, cfg: cfg, log: log}
 }
 
 // RunQcInput 是质控运行输入。
@@ -179,7 +182,7 @@ func (s *QcRunService) RunQc(ctx context.Context, input RunQcInput) (*RunQcResul
 	}
 
 	// 2) 构造执行范围：alias → capture_{asset_code}，并校验资产在批次内已钉住契约。
-	aliasMap, err := s.buildAliasMap(bindings, manifests)
+	aliasMap, err := s.buildAliasMap(bindings, manifests, input.CaptureBatchID)
 	if err != nil {
 		return nil, err
 	}
@@ -270,6 +273,10 @@ func (s *QcRunService) RunQc(ctx context.Context, input RunQcInput) (*RunQcResul
 		ruleResult := s.runSingleRule(ctx, rule, scope, input, runID, mode, maxIssues, totalChecked, aliasAsset)
 		result.RuleResults = append(result.RuleResults, ruleResult)
 		result.TotalIssues += ruleResult.IssueCount
+		if s.metrics != nil && ruleResult.IssueCount > 0 {
+			// 问题数按规则严重度归集（当前规则级严重度在 runSingleRule 内可用，此处按规则集统计）。
+			s.metrics.RecordQcIssues(rule.Severity, ruleResult.IssueCount)
+		}
 		if ruleResult.Status == "failed" {
 			result.Status = "failed"
 		}
@@ -284,6 +291,9 @@ func (s *QcRunService) RunQc(ctx context.Context, input RunQcInput) (*RunQcResul
 			return nil, apperr.Wrap(apperr.CodeCommonInternal, "更新质控运行状态失败", err)
 		}
 		s.writeRunAudit(ctx, input, template, result)
+	}
+	if s.metrics != nil && mode == "async" {
+		s.metrics.RecordQcRun(result.Status)
 	}
 
 	s.log.Info("质控运行完成",
@@ -484,7 +494,7 @@ func (s *QcRunService) executeReadOnly(ctx context.Context, compiled *compiler.C
 }
 
 // buildAliasMap 构造 alias → capture_{asset_code} 映射，并要求资产已在批次内钉住契约。
-func (s *QcRunService) buildAliasMap(bindings []entity.TemplateAssetBinding, manifests []repository.SnapshotAssetManifest) (map[string]string, error) {
+func (s *QcRunService) buildAliasMap(bindings []entity.TemplateAssetBinding, manifests []repository.SnapshotAssetManifest, captureBatchID int64) (map[string]string, error) {
 	available := make(map[string]struct{}, len(manifests))
 	for _, manifest := range manifests {
 		available[manifest.AssetCode] = struct{}{}
@@ -497,7 +507,7 @@ func (s *QcRunService) buildAliasMap(bindings []entity.TemplateAssetBinding, man
 		}
 		if _, ok := available[binding.AssetCode]; !ok {
 			return nil, apperr.Newf(apperr.CodeCommonConflict,
-				"资产 %s 未在采集批次 %d 中绑定契约（12 字段核验：asset_missing）", binding.AssetCode, 0)
+				"资产 %s 未在采集批次 %d 中绑定契约（12 字段核验：asset_missing）", binding.AssetCode, captureBatchID)
 		}
 		aliasMap[binding.AssetAlias] = contract.CaptureTableName(binding.AssetCode)
 	}

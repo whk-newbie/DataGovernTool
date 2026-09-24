@@ -18,6 +18,7 @@ import (
 	"github.com/whk-newbie/data-governance-platform/backend/internal/domain/task"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/apperr"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/database"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/metrics"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/mq"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/repository"
 )
@@ -30,6 +31,7 @@ type TaskService struct {
 	assets    *repository.AssetRepository
 	identity  *repository.IdentityRepository
 	publisher mq.Publisher
+	metrics   *metrics.Metrics
 	lease     config.LeaseConfig
 	log       *slog.Logger
 }
@@ -42,11 +44,12 @@ func NewTaskService(
 	assets *repository.AssetRepository,
 	identity *repository.IdentityRepository,
 	publisher mq.Publisher,
+	metricsInstance *metrics.Metrics,
 	lease config.LeaseConfig,
 	log *slog.Logger,
 ) *TaskService {
 	return &TaskService{pool: pool, tasks: tasks, agents: agents, assets: assets,
-		identity: identity, publisher: publisher, lease: lease, log: log}
+		identity: identity, publisher: publisher, metrics: metricsInstance, lease: lease, log: log}
 }
 
 // TaskSpec 是单条任务的入队规格（数据源解析产物）。
@@ -285,6 +288,10 @@ func (s *TaskService) Dispatch(ctx context.Context, input DispatchInput) (*Dispa
 	})
 	if err != nil {
 		return nil, err
+	}
+
+	if s.metrics != nil {
+		s.metrics.RecordDispatch(result.Reused)
 	}
 
 	// 事务提交后再尝试即时投递（失败由 relay 兜底，不影响接口成功语义）。

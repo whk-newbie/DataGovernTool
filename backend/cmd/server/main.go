@@ -101,7 +101,8 @@ func run(configPath string) error {
 	}
 
 	// M1：认证与审计装配。依赖不可用时对应路由不注册（fail-closed，不降级为无鉴权）。
-	authHandler, auditHandler, assetHandler, taskHandler, agentHandler, qcHandler, taskLogHandler, fillHandler, packageHandler, taskLogService, tokenManager, auditService, agentAuth := buildAuthStack(cfg, log, postgres, pgErr, redisClient, mongoClient, redisErr)
+	metricsInstance := metrics.New()
+	authHandler, auditHandler, assetHandler, taskHandler, agentHandler, qcHandler, taskLogHandler, fillHandler, packageHandler, streamHandler, taskLogService, tokenManager, auditService, agentAuth := buildAuthStack(cfg, log, postgres, pgErr, redisClient, mongoClient, metricsInstance, redisErr)
 
 	var auditRecorder middleware.AuditRecorder
 	if auditService != nil {
@@ -112,7 +113,7 @@ func run(configPath string) error {
 		Config:           cfg,
 		Logger:           log,
 		Health:           handler.NewHealth(pingerOrNil(postgres, pgErr), pingerOrNil(redisClient, redisErr), pingerOrNil(mongoClient, mongoErr)),
-		Metrics:          metrics.New(),
+		Metrics:          metricsInstance,
 		Auth:             tokenManager,
 		AuthHandler:      authHandler,
 		AuditHandler:     auditHandler,
@@ -124,6 +125,7 @@ func run(configPath string) error {
 		TaskLogHandler:   taskLogHandler,
 		FillHandler:      fillHandler,
 		QcPackageHandler: packageHandler,
+		StreamHandler:    streamHandler,
 		Audit:            auditRecorder,
 	})
 
@@ -230,18 +232,19 @@ func buildAuthStack(
 	pgErr error,
 	redisClient *database.Redis,
 	mongoClient *database.Mongo,
+	metricsInstance *metrics.Metrics,
 	redisErr error,
-) (*handler.AuthHandler, *handler.AuditHandler, *handler.AssetHandler, *handler.TaskHandler, *handler.AgentHandler, *handler.QcHandler, *handler.TaskLogHandler, *handler.FillHandler, *handler.QcPackageHandler, *service.TaskLogService, *token.Manager, *service.AuditService, *service.AgentAuthService) {
+) (*handler.AuthHandler, *handler.AuditHandler, *handler.AssetHandler, *handler.TaskHandler, *handler.AgentHandler, *handler.QcHandler, *handler.TaskLogHandler, *handler.FillHandler, *handler.QcPackageHandler, *handler.StreamHandler, *service.TaskLogService, *token.Manager, *service.AuditService, *service.AgentAuthService) {
 	if pgErr != nil || postgres == nil || postgres.Pool == nil {
 		log.Warn("PostgreSQL 不可用，M1 认证与审计路由未启用")
-		return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
+		return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
 	}
 
 	resolver := secret.Resolver{AllowLiteral: cfg.Server.Mode == "debug"}
 	rawSecret, err := resolver.Resolve(cfg.Auth.JWT.SecretRef)
 	if err != nil {
 		log.Error("JWT 密钥不可用，M1 认证路由未启用", slog.String("secret_ref", cfg.Auth.JWT.SecretRef), slog.Any("error", err))
-		return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
+		return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
 	}
 	tokenManager, err := token.NewManager(token.Config{
 		Issuer:     cfg.Auth.JWT.Issuer,
@@ -251,7 +254,7 @@ func buildAuthStack(
 	})
 	if err != nil {
 		log.Error("JWT 配置非法，M1 认证路由未启用", slog.Any("error", err))
-		return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
+		return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
 	}
 
 	identityRepo := repository.NewIdentityRepository()
@@ -275,13 +278,13 @@ func buildAuthStack(
 	publisher := mq.New(cfg.RabbitMQ.URL, cfg.RabbitMQ.Exchange, cfg.RabbitMQ.QueuePrefix, log)
 	agentRepo := repository.NewAgentRepository()
 	taskRepo := repository.NewTaskRepository()
-	agentAuthService := service.NewAgentAuthService(postgres.Pool, agentRepo, cfg.Auth, log)
+	agentAuthService := service.NewAgentAuthService(postgres.Pool, agentRepo, metricsInstance, cfg.Auth, log)
 	taskService := service.NewTaskService(postgres.Pool, taskRepo, agentRepo, assetRepo, identityRepo,
-		publisher, cfg.Lease, log)
+		publisher, metricsInstance, cfg.Lease, log)
 
 	// M4：质控执行（编译 → 只读执行 → 汇总/问题落库）。
 	qcRepo := repository.NewQcRepository()
-	qcService := service.NewQcRunService(postgres.Pool, qcRepo, assetRepo, auditService, cfg.Qc, log)
+	qcService := service.NewQcRunService(postgres.Pool, qcRepo, assetRepo, auditService, metricsInstance, cfg.Qc, log)
 
 	// M5：回填（补救）闭环。
 	fillService := service.NewFillService(postgres.Pool, repository.NewFillRepository(), assetRepo, qcRepo, auditService, log)
@@ -294,7 +297,10 @@ func buildAuthStack(
 	if mongoClient != nil && mongoClient.Client != nil {
 		mongoDatabase = mongoClient.Client.Database(mongoClient.Database)
 	}
-	taskLogService := service.NewTaskLogService(redisConn, mongoDatabase, cfg.Log, log)
+	taskLogService := service.NewTaskLogService(redisConn, mongoDatabase, metricsInstance, cfg.Log, log)
+
+	// M6：SSE 网关（ticket 鉴权 + 频道订阅）。
+	sseService := service.NewSseService(redisConn, tokenManager, taskLogService, metricsInstance, cfg.SSE, log)
 
 	return handler.NewAuthHandler(authService, identityRepo, postgres),
 		handler.NewAuditHandler(auditService),
@@ -305,6 +311,7 @@ func buildAuthStack(
 		handler.NewTaskLogHandler(taskLogService),
 		handler.NewFillHandler(fillService, qcService),
 		handler.NewQcPackageHandler(packageService),
+		handler.NewStreamHandler(sseService, taskLogService),
 		taskLogService,
 		tokenManager,
 		auditService,

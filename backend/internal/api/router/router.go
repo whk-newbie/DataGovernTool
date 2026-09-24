@@ -48,6 +48,8 @@ type Options struct {
 	FillHandler *handler.FillHandler
 	// QcPackageHandler 提供规则包导入导出接口（M5）。
 	QcPackageHandler *handler.QcPackageHandler
+	// StreamHandler 提供 SSE 网关与运行日志导出（M6）。
+	StreamHandler *handler.StreamHandler
 	// Audit 为写操作记录 HTTP 级审计（11 §4.2）。
 	Audit middleware.AuditRecorder
 }
@@ -144,6 +146,9 @@ func New(opts Options) *gin.Engine {
 		logGroup := apiV1.Group("", middleware.AuthMiddleware(opts.Auth))
 		logGroup.GET("/task-logs", middleware.RequirePermission("task_log:view"), opts.TaskLogHandler.List)
 		logGroup.GET("/task-logs/stream", middleware.RequirePermission("task_log:view"), opts.TaskLogHandler.Stream)
+		if opts.StreamHandler != nil {
+			logGroup.GET("/task-logs/export", middleware.RequirePermission("task_log:export"), opts.StreamHandler.ExportTaskLogs)
+		}
 		// M5：回填（补救）闭环（03 §6）
 		if opts.FillHandler != nil {
 			fillGroup := apiV1.Group("", middleware.AuthMiddleware(opts.Auth))
@@ -154,6 +159,14 @@ func New(opts Options) *gin.Engine {
 			fillGroup.POST("/fill/batches/:batch_id/execute", middleware.RequirePermission("qc_issue:resolve"), opts.FillHandler.ExecuteFill)
 			fillGroup.POST("/fill/batches/:batch_id/recheck", middleware.RequirePermission("qc_run:execute"), opts.FillHandler.Recheck)
 		}
+		// M6：SSE 统一网关（24 §6.1）——ticket 鉴权 + 频道订阅
+		if opts.StreamHandler != nil {
+			streamGroup := apiV1.Group("/stream", middleware.AuthMiddleware(opts.Auth))
+			streamGroup.GET("/ticket", opts.StreamHandler.IssueTicket)
+			// 订阅端点用 ticket 鉴权，故不挂 AuthMiddleware（EventSource 无法带 Header）。
+			apiV1.GET("/stream/:channel", opts.StreamHandler.Stream)
+		}
+
 		// M5：规则包导入导出（12 §四/§5）
 		if opts.QcPackageHandler != nil {
 			packageGroup := apiV1.Group("", middleware.AuthMiddleware(opts.Auth))

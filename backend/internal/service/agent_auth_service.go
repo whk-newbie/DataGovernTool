@@ -17,6 +17,7 @@ import (
 	"github.com/whk-newbie/data-governance-platform/backend/internal/domain/entity"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/apperr"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/database"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/metrics"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/password"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/repository"
 )
@@ -34,15 +35,16 @@ const (
 
 // AgentAuthService 负责机器身份签发、解析与吊销（16 §三）。
 type AgentAuthService struct {
-	pool *pgxpool.Pool
-	repo *repository.AgentRepository
-	cfg  config.AuthConfig
-	log  *slog.Logger
+	pool    *pgxpool.Pool
+	repo    *repository.AgentRepository
+	metrics *metrics.Metrics
+	cfg     config.AuthConfig
+	log     *slog.Logger
 }
 
 // NewAgentAuthService 构造服务。
-func NewAgentAuthService(pool *pgxpool.Pool, repo *repository.AgentRepository, cfg config.AuthConfig, log *slog.Logger) *AgentAuthService {
-	return &AgentAuthService{pool: pool, repo: repo, cfg: cfg, log: log}
+func NewAgentAuthService(pool *pgxpool.Pool, repo *repository.AgentRepository, metricsInstance *metrics.Metrics, cfg config.AuthConfig, log *slog.Logger) *AgentAuthService {
+	return &AgentAuthService{pool: pool, repo: repo, metrics: metricsInstance, cfg: cfg, log: log}
 }
 
 // CreateEnrollmentInput 是创建注册码输入（平台/租户管理员调用）。
@@ -308,6 +310,9 @@ func (s *AgentAuthService) Heartbeat(ctx context.Context, agent *entity.Agent, i
 		return apperr.New(apperr.CodeAgentUnauthorized, "缺少 Agent 身份")
 	}
 	status := normalizeAgentStatus(input.Status, agent.Status)
+	if s.metrics != nil {
+		s.metrics.RecordAgentHeartbeat(status)
+	}
 
 	return database.WithTx(ctx, s.pool, database.TenantScope(agent.TenantID), func(tx pgx.Tx) error {
 		if err := s.repo.UpdateAgentHeartbeat(ctx, tx, agent.ID, agent.TenantID, status,
