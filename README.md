@@ -189,6 +189,18 @@ Agent 心跳超时置 offline。消息**先落库再发 MQ**，MQ 不可用时�
 `conflict_analysis`（`will_create`/`new_version`）与 30 分钟有效期的 `preview_token`（确认执行必须携带）。
 `strict_field_check=true` 时字段核验未通过即整包拒绝。导入只产生 **draft**，发布仍需走 21 号闸口。
 
+## 已实现接口（M6：实时推送与运维）
+
+| 方法 | 路径 | 鉴权 | 说明 |
+| --- | --- | --- | --- |
+| GET | `/api/v1/stream/ticket?channel=` | 登录态 + 频道权限 | 签发一次性 SSE 握手票据（默认 60s，绑定频道） |
+| GET | `/api/v1/stream/{channel}?ticket=&task_type=&task_id=&since=` | ticket | SSE 订阅（EventSource 无法带 Header） |
+| GET | `/api/v1/task-logs/export` | `task_log:export` | 导出运行日志（制表符文本附件） |
+
+频道：`task_logs`（Redis Stream 直读，支持 `since` 游标续传）、`agent_status`、`qc_run_progress`、
+`pkg_import_progress`、`batch_progress`（Redis Pub/Sub，租户隔离频道 `sse:{tenant}:{channel}`）。
+服务端心跳 15s、空闲 60s 回收；`/metrics` 输出业务指标（质控运行/问题、任务下发、Agent 心跳、日志归档、SSE 连接与事件）。
+
 ## 本地开发（不使用容器运行后端）
 
 ```bash
