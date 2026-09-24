@@ -41,7 +41,9 @@ type ImportBatch struct {
 	StrictFieldCheck  bool
 	PreviewToken      string
 	PreviewExpiresAt  *time.Time
-	CreatedAt         time.Time
+	// BackgroundJobID 是异步执行作业 id（12 §5.5 异步导入；同步执行时为 nil）。
+	BackgroundJobID *int64
+	CreatedAt       time.Time
 }
 
 // InsertArtifact 记录上传文件产物（03 §7.3；12 §5.1 artifact_id 必填的来源）。
@@ -128,7 +130,8 @@ func (r *QcPackageRepository) FindImportBatch(ctx context.Context, tx pgx.Tx, ba
 		       COALESCE(total_rules, 0), COALESCE(total_templates, 0), referenced_asset_codes,
 		       field_dependencies, COALESCE(static_check_status, ''), COALESCE(field_check_status, ''),
 		       field_check_report, conflict_analysis, apply_status, apply_stats,
-		       COALESCE(strict_field_check, FALSE), COALESCE(preview_token, ''), preview_expires_at, created_at
+		       COALESCE(strict_field_check, FALSE), COALESCE(preview_token, ''), preview_expires_at,
+		       background_job_id, created_at
 		FROM qc_config_import_batches WHERE id = $1`
 	var batch ImportBatch
 	err := tx.QueryRow(ctx, query, batchID).Scan(&batch.ID, &batch.TenantID, &batch.CreatedBy,
@@ -137,7 +140,7 @@ func (r *QcPackageRepository) FindImportBatch(ctx context.Context, tx pgx.Tx, ba
 		&batch.ReferencedAssets, &batch.FieldDependencies, &batch.StaticCheckStatus,
 		&batch.FieldCheckStatus, &batch.FieldCheckReport, &batch.ConflictAnalysis,
 		&batch.ApplyStatus, &batch.ApplyStats, &batch.StrictFieldCheck,
-		&batch.PreviewToken, &batch.PreviewExpiresAt, &batch.CreatedAt)
+		&batch.PreviewToken, &batch.PreviewExpiresAt, &batch.BackgroundJobID, &batch.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -155,6 +158,18 @@ func (r *QcPackageRepository) UpdateImportApply(ctx context.Context, tx pgx.Tx, 
 		WHERE id = $1`
 	if _, err := tx.Exec(ctx, query, batchID, status, stats); err != nil {
 		return fmt.Errorf("回写导入执行结果失败: %w", err)
+	}
+	return nil
+}
+
+// BindImportBackgroundJob 把导入批次关联到异步执行作业（03 §7.1 承载表关联字段）。
+func (r *QcPackageRepository) BindImportBackgroundJob(ctx context.Context, tx pgx.Tx, batchID, jobID int64) error {
+	const query = `
+		UPDATE qc_config_import_batches
+		SET background_job_id = $2, updated_at = NOW()
+		WHERE id = $1`
+	if _, err := tx.Exec(ctx, query, batchID, jobID); err != nil {
+		return fmt.Errorf("关联导入作业失败: %w", err)
 	}
 	return nil
 }

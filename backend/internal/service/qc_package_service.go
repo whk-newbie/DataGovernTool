@@ -412,6 +412,19 @@ func (s *QcPackageService) ApplyImport(ctx context.Context, input ApplyImportInp
 	return result, nil
 }
 
+// BindImportJob 记录导入批次的异步执行作业 id（12 §5.5 异步执行可追溯）。
+func (s *QcPackageService) BindImportJob(ctx context.Context, tenantID, batchID, jobID int64) error {
+	if batchID <= 0 || jobID <= 0 {
+		return apperr.New(apperr.CodeCommonInvalidArgument, "batch_id/job_id 必填")
+	}
+	if err := database.WithTx(ctx, s.pool, database.TenantScope(tenantID), func(tx pgx.Tx) error {
+		return s.repo.BindImportBackgroundJob(ctx, tx, batchID, jobID)
+	}); err != nil {
+		return apperr.Wrap(apperr.CodeCommonInternal, "关联导入作业失败", err)
+	}
+	return nil
+}
+
 // GetImportBatch 读取导入批次详情。
 func (s *QcPackageService) GetImportBatch(ctx context.Context, tenantID, batchID int64) (*repository.ImportBatch, error) {
 	var batch *repository.ImportBatch
