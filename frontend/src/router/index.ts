@@ -1,35 +1,94 @@
 /**
- * 路由表（frontend-design 各页面设计的落点）。
+ * 路由表与权限守卫（25-frontend-page-map.md §三、19-permission-model.md §五）。
  *
- * meta.requiresAuth 暂不拦截（M1 接入登录后启用守卫），
- * meta.permission 与后端权限点（19 §二清单）一致，用于菜单与按钮级控制。
+ * 约定：
+ *   - `meta.permission` 为访问该页所需权限点（19 §二 清单），缺省表示仅需登录；
+ *   - `meta.menuGroup` 用于侧边菜单分组；`meta.hidden` 表示不进菜单；
+ *   - 守卫顺序：未登录 → /login?redirect=；已登录但画像未装载 → 拉 /me；无权限 → /403。
  */
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 
 import AppLayout from '@/components/Layout/AppLayout.vue'
+import { useAuthStore } from '@/stores/auth'
 
-/** 侧边菜单使用的路由（子路由 path 为绝对路径）。 */
-export const menuRoutes: RouteRecordRaw[] = [
+/** 菜单分组顺序（与 25 号 §三 的表分组一致）。 */
+export const MENU_GROUPS = [
+  '总览',
+  '任务与批次',
+  '数据资产与契约',
+  '质控配置',
+  '质控运行与结果',
+  'Agent 与系统',
+] as const
+
+/** 菜单分组类型。 */
+export type MenuGroup = (typeof MENU_GROUPS)[number]
+
+/** 路由 meta 约定。 */
+declare module 'vue-router' {
+  interface RouteMeta {
+    title?: string
+    /** 访问所需权限点；为空仅要求登录。 */
+    permission?: string
+    /** 侧边菜单分组。 */
+    menuGroup?: MenuGroup
+    /** 不进菜单（详情页、抽屉页等）。 */
+    hidden?: boolean
+    /** Element Plus 图标组件名。 */
+    icon?: string
+  }
+}
+
+/**
+ * 主框架下的业务路由（侧边菜单数据源）。
+ *
+ * 导出供菜单构建器（router/menu.ts）与单测使用；新增页面在此登记即可进菜单，
+ * 权限点写在 `meta.permission`（19 §二）。
+ */
+export const layoutChildren: RouteRecordRaw[] = [
   {
     path: '/dashboard',
     name: 'Dashboard',
     component: () => import('@/views/Dashboard/index.vue'),
-    meta: { title: '总览', icon: 'Odometer', requiresAuth: true },
+    meta: { title: '工作台', icon: 'Odometer', menuGroup: '总览' },
   },
   {
     path: '/system/health',
     name: 'SystemHealth',
     component: () => import('@/views/System/HealthCheck.vue'),
-    meta: { title: '系统健康', icon: 'Monitor', requiresAuth: true, permission: 'system:monitor:read' },
+    meta: {
+      title: '系统健康',
+      icon: 'Monitor',
+      menuGroup: 'Agent 与系统',
+      permission: 'system:role.manage',
+    },
+  },
+  {
+    path: '/profile',
+    name: 'Profile',
+    component: () => import('@/views/Profile/index.vue'),
+    meta: { title: '个人中心', hidden: true },
   },
 ]
 
 const routes: RouteRecordRaw[] = [
   {
+    path: '/login',
+    name: 'Login',
+    component: () => import('@/views/Login/index.vue'),
+    meta: { title: '登录' },
+  },
+  {
     path: '/',
     component: AppLayout,
     redirect: '/dashboard',
-    children: menuRoutes,
+    children: layoutChildren,
+  },
+  {
+    path: '/403',
+    name: 'Forbidden',
+    component: () => import('@/views/Forbidden.vue'),
+    meta: { title: '无访问权限' },
   },
   {
     path: '/:pathMatch(.*)*',
@@ -42,6 +101,35 @@ const routes: RouteRecordRaw[] = [
 const router = createRouter({
   history: createWebHistory(),
   routes,
+})
+
+router.beforeEach(async (to) => {
+  const authStore = useAuthStore()
+
+  // 1) 登录页：已登录直接回工作台（避免重复登录）。
+  if (to.name === 'Login') {
+    return authStore.isAuthenticated ? { path: '/dashboard' } : true
+  }
+
+  // 2) 未登录：跳登录页并记录回跳地址。
+  if (!authStore.isAuthenticated) {
+    return { path: '/login', query: { redirect: to.fullPath } }
+  }
+
+  // 3) 刷新页面后画像为空：先恢复画像与权限点（失败即会话失效）。
+  if (!authStore.profileLoaded) {
+    const restored = await authStore.restoreSession()
+    if (!restored) {
+      return { path: '/login', query: { redirect: to.fullPath } }
+    }
+  }
+
+  // 4) 权限不足：跳 403（带来源路径与缺失权限点，便于排障）。
+  const permission = to.meta.permission
+  if (permission && !authStore.hasPermission(permission)) {
+    return { path: '/403', query: { from: to.fullPath, permission } }
+  }
+  return true
 })
 
 router.afterEach((to) => {

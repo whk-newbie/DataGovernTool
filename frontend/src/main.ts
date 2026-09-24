@@ -10,13 +10,19 @@ import 'element-plus/dist/index.css'
 import { createPinia } from 'pinia'
 import { createApp } from 'vue'
 
+import { registerRefresher } from './api/refresh'
 import App from './App.vue'
 import router from './router'
+import { permission } from './directives/permission'
+import { useAuthStore } from './stores/auth'
 
 const app = createApp(App)
 
 app.use(createPinia())
+// 令牌刷新实现注册到 API 客户端（单飞）：必须早于任何请求发出。
+registerRefresher(() => useAuthStore().refreshSession())
 app.use(router)
 app.use(ElementPlus, { locale: zhCn })
+app.directive('permission', permission)
 
 app.mount('#app')

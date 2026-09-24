@@ -1,15 +1,20 @@
 <script setup lang="ts">
 /**
- * 顶部栏：面包屑 + 就绪状态指示灯 + 用户区占位（M1 接入登录后完善）。
+ * 顶部栏：面包屑 + 依赖就绪指示灯 + 用户菜单（个人中心 / 登出）。
+ *
+ * 就绪指示灯复用后端 /readyz（24 §七）：依赖异常时红标提示，但不打断页面使用。
  */
+import { ArrowDown } from '@element-plus/icons-vue'
+import { ElMessage } from 'element-plus'
 import { onMounted, ref } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 
 import { fetchReadiness } from '@/api/system'
-import { useUserStore } from '@/stores/user'
+import { useAuthStore } from '@/stores/auth'
 
 const route = useRoute()
-const userStore = useUserStore()
+const router = useRouter()
+const authStore = useAuthStore()
 
 /** 后端就绪状态：ok 表示全部依赖可用。 */
 const readyState = ref<'unknown' | 'ok' | 'degraded'>('unknown')
@@ -24,6 +29,13 @@ async function refreshReadiness(): Promise<void> {
   }
 }
 
+/** 登出：清会话后回登录页（后端吊销失败不阻塞）。 */
+async function handleLogout(): Promise<void> {
+  await authStore.logout()
+  ElMessage.success('已退出登录')
+  await router.push({ path: '/login' })
+}
+
 onMounted(refreshReadiness)
 </script>
 
@@ -35,10 +47,30 @@ onMounted(refreshReadiness)
     </el-breadcrumb>
 
     <div class="app-header__right">
-      <el-tag v-if="readyState === 'ok'" type="success" effect="plain" size="small">依赖就绪</el-tag>
-      <el-tag v-else-if="readyState === 'degraded'" type="danger" effect="plain" size="small">依赖异常</el-tag>
+      <el-tag v-if="readyState === 'ok'" type="success" effect="plain" size="small"
+        >依赖就绪</el-tag
+      >
+      <el-tag v-else-if="readyState === 'degraded'" type="danger" effect="plain" size="small">
+        依赖异常
+      </el-tag>
       <el-tag v-else type="info" effect="plain" size="small">检测中</el-tag>
-      <span class="app-header__user">{{ userStore.profile?.display_name ?? '未登录' }}</span>
+
+      <el-tag v-if="authStore.tenant" type="info" effect="plain" size="small">
+        {{ authStore.tenant.display_name || authStore.tenant.name }}
+      </el-tag>
+
+      <el-dropdown>
+        <span class="app-header__user">
+          {{ authStore.displayName || '未登录' }}
+          <el-icon><ArrowDown /></el-icon>
+        </span>
+        <template #dropdown>
+          <el-dropdown-menu>
+            <el-dropdown-item @click="router.push('/profile')">个人中心</el-dropdown-item>
+            <el-dropdown-item divided @click="handleLogout">退出登录</el-dropdown-item>
+          </el-dropdown-menu>
+        </template>
+      </el-dropdown>
     </div>
   </div>
 </template>
@@ -59,7 +91,12 @@ onMounted(refreshReadiness)
 }
 
 .app-header__user {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   color: var(--el-text-color-regular);
   font-size: 14px;
+  cursor: pointer;
+  outline: none;
 }
 </style>

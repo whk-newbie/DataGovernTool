@@ -8,6 +8,7 @@
  */
 import axios, { AxiosError, type AxiosInstance, type AxiosRequestConfig } from 'axios'
 
+import { refreshAccessToken } from '@/api/refresh'
 import { ApiError, type ApiEnvelope } from '@/types/api'
 import { clearTokens, readAccessToken } from '@/utils/token'
 
@@ -37,12 +38,23 @@ export const rootHttp: AxiosInstance = axios.create({
 for (const instance of [http, rootHttp]) {
   instance.interceptors.request.use((config) => {
     config.headers.set(TRACE_ID_HEADER, newRequestId())
+    // 显式 Authorization 优先：401 重放时由调用方写入刷新后的令牌，
+    // 不能被存储中的旧令牌覆盖（否则重放仍带过期令牌 → 再次 401）。
     const token = readAccessToken()
-    if (token) {
+    const hasExplicitAuth = Boolean(config.headers.get?.('Authorization'))
+    if (token && !hasExplicitAuth && !isAuthFreeUrl(config.url)) {
       config.headers.set('Authorization', `Bearer ${token}`)
     }
     return config
   })
+}
+
+/** 登录与刷新接口不需要（也不应）携带旧令牌：过期令牌会污染这两条路径。 */
+function isAuthFreeUrl(url?: string): boolean {
+  if (!url) {
+    return false
+  }
+  return url.includes('/auth/login') || url.includes('/auth/refresh')
 }
 
 /** 把任意异常归一为 ApiError，保留后端错误码与 trace_id。 */
@@ -65,12 +77,24 @@ export function toApiError(error: unknown): ApiError {
     if (error.response?.status === 401) {
       clearTokens()
     }
-    return new ApiError('NETWORK_ERROR', error.message, undefined, undefined, error.response?.status)
+    return new ApiError(
+      'NETWORK_ERROR',
+      error.message,
+      undefined,
+      undefined,
+      error.response?.status,
+    )
   }
   return new ApiError('UNKNOWN_ERROR', String(error))
 }
 
-/** 发起请求并拆包，返回业务数据。 */
+/**
+ * 发起请求并拆包，返回业务数据。
+ *
+ * 401 处理（14 §4.9 / 04 §四）：access token 15 分钟失效属常态，收到 401 时
+ * 用 refresh token 静默换新令牌并**重放原请求一次**；刷新失败则清理会话，
+ * 由路由守卫把用户送回登录页。登录/刷新接口本身的 401 不重放（避免死循环）。
+ */
 async function request<T>(config: AxiosRequestConfig): Promise<T> {
   try {
     const response = await http.request<ApiEnvelope<T>>(config)
@@ -89,13 +113,28 @@ async function request<T>(config: AxiosRequestConfig): Promise<T> {
     }
     return envelope as unknown as T
   } catch (error) {
-    throw toApiError(error)
+    const apiError = toApiError(error)
+    if (
+      apiError.status === 401 &&
+      !isAuthFreeUrl(config.url) &&
+      !config.headers?.['X-Retry-After-Refresh']
+    ) {
+      const newToken = await refreshAccessToken()
+      if (newToken) {
+        const headers = { ...(config.headers ?? {}) } as Record<string, string>
+        headers.Authorization = `Bearer ${newToken}`
+        headers['X-Retry-After-Refresh'] = '1'
+        return request<T>({ ...config, headers })
+      }
+    }
+    throw apiError
   }
 }
 
 /** 业务接口封装，覆盖常见 HTTP 方法。 */
 export const api = {
-  get: <T>(url: string, params?: Record<string, unknown>) => request<T>({ method: 'GET', url, params }),
+  get: <T>(url: string, params?: Record<string, unknown>) =>
+    request<T>({ method: 'GET', url, params }),
   post: <T>(url: string, data?: unknown) => request<T>({ method: 'POST', url, data }),
   put: <T>(url: string, data?: unknown) => request<T>({ method: 'PUT', url, data }),
   patch: <T>(url: string, data?: unknown) => request<T>({ method: 'PATCH', url, data }),

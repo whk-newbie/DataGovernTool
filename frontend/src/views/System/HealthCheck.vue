@@ -39,7 +39,9 @@ onMounted(refresh)
       <template #header>
         <div class="health__card-header">
           <span>探针明细</span>
-          <el-button type="primary" size="small" :loading="loading" @click="refresh">刷新</el-button>
+          <el-button type="primary" size="small" :loading="loading" @click="refresh"
+            >刷新</el-button
+          >
         </div>
       </template>
 
@@ -50,8 +52,14 @@ onMounted(refresh)
       </el-descriptions>
 
       <el-descriptions class="health__section" title="就绪探针 /readyz" :column="2" border>
-        <el-descriptions-item label="整体状态">{{ readiness?.status ?? '未知' }}</el-descriptions-item>
-        <el-descriptions-item v-for="(value, key) in readiness?.details ?? {}" :key="key" :label="String(key)">
+        <el-descriptions-item label="整体状态">{{
+          readiness?.status ?? '未知'
+        }}</el-descriptions-item>
+        <el-descriptions-item
+          v-for="(value, key) in readiness?.details ?? {}"
+          :key="key"
+          :label="String(key)"
+        >
           {{ value }}
         </el-descriptions-item>
       </el-descriptions>

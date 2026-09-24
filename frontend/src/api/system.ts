@@ -42,10 +42,7 @@ export async function fetchReadiness(): Promise<HealthReport> {
 }
 
 /** 把后端包络转换为健康报告。 */
-function toReport(
-  envelope: ApiEnvelope<Record<string, unknown>>,
-  ready: boolean,
-): HealthReport {
+function toReport(envelope: ApiEnvelope<Record<string, unknown>>, ready: boolean): HealthReport {
   const data = envelope.data ?? {}
   const dependencies = (data.dependencies ?? {}) as Record<string, string>
   return {
