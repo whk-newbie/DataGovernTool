@@ -412,6 +412,56 @@ func (s *QcPackageService) ApplyImport(ctx context.Context, input ApplyImportInp
 	return result, nil
 }
 
+// ValidateApplyInput 是「确认执行」前置校验输入（12 §5.5）。
+type ValidateApplyInput struct {
+	TenantID      int64
+	ImportBatchID int64
+	PreviewToken  string
+	// HasContent 表示本次请求是否携带包体（异步入队与同步执行都必须带）。
+	HasContent bool
+}
+
+// ValidateApply 校验确认执行的前置条件（租户归属/静态校验结论/重复执行/预览令牌/有效期/包体）。
+//
+// 为什么单独抽出：异步执行路径（apply?async=true）在**入队前**就必须给出同步结论——
+// 否则携带错误/缺失令牌的请求会拿到 200 + job_id 的"假成功"，失败只能等作业跑起来才暴露
+// （实测缺陷：wrong token 会入队并在执行时以 PERMISSION_DENIED 失败重试）。
+// 同步执行路径仍在自己的事务内重复校验（纵深防御）。
+func (s *QcPackageService) ValidateApply(ctx context.Context, input ValidateApplyInput) error {
+	if input.ImportBatchID <= 0 {
+		return apperr.New(apperr.CodeCommonInvalidArgument, "import_batch_id 必填")
+	}
+	if strings.TrimSpace(input.PreviewToken) == "" {
+		return apperr.New(apperr.CodeCommonInvalidArgument, "preview_token 必填（确认执行需携带预览令牌）")
+	}
+	if !input.HasContent {
+		return apperr.New(apperr.CodeCommonInvalidArgument, "缺少规则包内容（确认执行需重新提交包体）")
+	}
+	return database.WithTx(ctx, s.pool, database.TenantScope(input.TenantID), func(tx pgx.Tx) error {
+		batch, err := s.repo.FindImportBatch(ctx, tx, input.ImportBatchID)
+		if err != nil {
+			return err
+		}
+		if batch.TenantID != input.TenantID {
+			return apperr.New(apperr.CodePermissionDenied, "导入批次不属于当前租户")
+		}
+		if batch.ParseStatus != "parsed" || batch.StaticCheckStatus != "passed" {
+			return apperr.Newf(apperr.CodeCommonConflict, "导入批次未通过静态校验（parse=%s static=%s）",
+				batch.ParseStatus, batch.StaticCheckStatus)
+		}
+		if batch.ApplyStatus == "applied" {
+			return apperr.New(apperr.CodeCommonConflict, "该导入批次已执行过，请勿重复导入")
+		}
+		if batch.PreviewToken != input.PreviewToken {
+			return apperr.New(apperr.CodePermissionDenied, "预览令牌不匹配")
+		}
+		if batch.PreviewExpiresAt == nil || time.Now().After(*batch.PreviewExpiresAt) {
+			return apperr.New(apperr.CodePkgPreviewExpired, "预览令牌已过期，请重新上传预览")
+		}
+		return nil
+	})
+}
+
 // BindImportJob 记录导入批次的异步执行作业 id（12 §5.5 异步执行可追溯）。
 func (s *QcPackageService) BindImportJob(ctx context.Context, tenantID, batchID, jobID int64) error {
 	if batchID <= 0 || jobID <= 0 {

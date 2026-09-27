@@ -139,6 +139,17 @@ func (h *QcPackageHandler) ApplyImport(c *gin.Context) {
 	// 异步执行（12 §5.5：导入执行走 background_jobs，进度经 SSE pkg_import_progress 推送）。
 	// 注意：预览令牌 30 分钟内有效，包体随作业 payload 传递，作业需在有效期内被调度。
 	if strings.EqualFold(c.Query("async"), "true") && h.jobs != nil {
+		// 入队前同步校验（幂等/令牌/有效期/包体）：否则错误请求会拿到 200+job_id 的假成功，
+		// 失败只能等作业执行时暴露（实测缺陷，见 30 号 M7 实现期修正）。
+		if err := h.packages.ValidateApply(c.Request.Context(), service.ValidateApplyInput{
+			TenantID:      scope.TenantID,
+			ImportBatchID: batchID,
+			PreviewToken:  c.Query("preview_token"),
+			HasContent:    len(content) > 0,
+		}); err != nil {
+			dto.Fail(c, err)
+			return
+		}
 		jobID, err := h.jobs.Enqueue(c.Request.Context(), scope.TenantID, service.JobTypePkgImport,
 			fmt.Sprintf("规则包导入执行 batch=%d", batchID), "qc_config_import_batch", batchID,
 			map[string]any{

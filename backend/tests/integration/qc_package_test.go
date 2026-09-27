@@ -8,6 +8,7 @@ package integration
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -81,6 +82,90 @@ rules:
       SELECT id AS record_id, 'person_name' AS field_code
       FROM {{asset:archive}} WHERE person_name IS NULL
 `, packageName, assetCode, assetCode, assetCode, assetCode, assetCode, assetCode)
+}
+
+// TestPkgImportAsyncApplyValidatesToken 覆盖 12 §5.5 确认执行校验 + 03 §7.1 异步入队语义：
+//
+// 异步执行（apply?async=true）必须在**入队前**同步给出校验结论——否则携带错误/缺失预览令牌的
+// 请求会拿到 200 + job_id 的假成功，失败只能等作业执行时才暴露（实测缺陷）。
+func TestPkgImportAsyncApplyValidatesToken(t *testing.T) {
+	env := newPkgEnv(t)
+	ctx := context.Background()
+
+	assetCode := uniqueCode("async_asset")
+	if _, err := env.assetE.service.SubmitContract(ctx, service.SubmitContractInput{
+		AssetCode: assetCode,
+		AssetName: "异步入队校验用例资产",
+		Fields: []contract.Field{
+			{FieldCode: "person_name", FieldType: contract.TypeString, IsNullable: true, IsQCEnabled: true, IsExportable: true},
+		},
+		Actor: testActor(),
+	}); err != nil {
+		t.Fatalf("发布契约失败: %v", err)
+	}
+
+	content := []byte(buildPackageYAML(assetCode, uniqueCode("async_validate")))
+	preview, err := env.svc.PreviewImport(ctx, service.ImportPreviewInput{
+		TenantID: 1, Format: "yaml", Content: content, Actor: testActor(),
+	})
+	if err != nil {
+		t.Fatalf("导入预览失败: %v", err)
+	}
+
+	// 1) 错误令牌：拒绝并返回 PERMISSION_DENIED（且不产生作业副作用）。
+	err = env.svc.ValidateApply(ctx, service.ValidateApplyInput{
+		TenantID: 1, ImportBatchID: preview.ImportBatchID, PreviewToken: "wrong-token", HasContent: true,
+	})
+	if err == nil {
+		t.Fatal("错误令牌应被拒绝")
+	}
+	var apiErr *apperr.Error
+	if !errors.As(err, &apiErr) || apiErr.Code != apperr.CodePermissionDenied {
+		t.Fatalf("错误令牌应返回 PERMISSION_DENIED，实际 %v", err)
+	}
+
+	// 2) 缺令牌：拒绝。
+	if err := env.svc.ValidateApply(ctx, service.ValidateApplyInput{
+		TenantID: 1, ImportBatchID: preview.ImportBatchID, HasContent: true,
+	}); err == nil {
+		t.Fatal("缺少预览令牌应被拒绝")
+	}
+
+	// 3) 缺包体：拒绝。
+	if err := env.svc.ValidateApply(ctx, service.ValidateApplyInput{
+		TenantID: 1, ImportBatchID: preview.ImportBatchID, PreviewToken: preview.PreviewToken,
+	}); err == nil {
+		t.Fatal("缺少包体应被拒绝")
+	}
+
+	// 4) 正确令牌 + 包体：通过校验（可入队执行）。
+	if err := env.svc.ValidateApply(ctx, service.ValidateApplyInput{
+		TenantID: 1, ImportBatchID: preview.ImportBatchID, PreviewToken: preview.PreviewToken, HasContent: true,
+	}); err != nil {
+		t.Fatalf("合法请求应通过校验: %v", err)
+	}
+
+	// 5) 执行并确认批次落 applied（校验通过后异步作业才能成功）。
+	if _, err := env.svc.ApplyImport(ctx, service.ApplyImportInput{
+		TenantID: 1, ImportBatchID: preview.ImportBatchID, PreviewToken: preview.PreviewToken,
+		Content: content, Actor: testActor(),
+	}); err != nil {
+		t.Fatalf("确认执行失败: %v", err)
+	}
+	batch, err := env.svc.GetImportBatch(ctx, 1, preview.ImportBatchID)
+	if err != nil {
+		t.Fatalf("读取批次失败: %v", err)
+	}
+	if batch.ApplyStatus != "applied" {
+		t.Fatalf("批次应为 applied，实际 %s", batch.ApplyStatus)
+	}
+
+	// 6) 已执行批次再次校验：拒绝（幂等保护）。
+	if err := env.svc.ValidateApply(ctx, service.ValidateApplyInput{
+		TenantID: 1, ImportBatchID: preview.ImportBatchID, PreviewToken: preview.PreviewToken, HasContent: true,
+	}); err == nil {
+		t.Fatal("已执行批次应被拒绝")
+	}
 }
 
 // TestPackageImportPreviewAndApply 覆盖 12 §十七：预览（字段核验/冲突分析）→ 确认执行落 draft。
