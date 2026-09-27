@@ -414,7 +414,10 @@ export const layoutChildren: RouteRecordRaw[] = [
   },
 ]
 
-const routes: RouteRecordRaw[] = [
+/**
+ * 路由表（导出供单测构造内存路由实例：避免"页面存在但没接上路由"这类问题逃过测试）。
+ */
+export const routes: RouteRecordRaw[] = [
   {
     path: '/login',
     name: 'Login',
@@ -432,6 +435,13 @@ const routes: RouteRecordRaw[] = [
     name: 'Forbidden',
     component: () => import('@/views/Forbidden.vue'),
     meta: { title: '无访问权限' },
+  },
+  {
+    // 25 §三：404 为公开路由（便于从告警/文档直接跳转），与通配兜底共用同一页面。
+    path: '/404',
+    name: 'HttpNotFound',
+    component: () => import('@/views/NotFound.vue'),
+    meta: { title: '页面不存在' },
   },
   {
     path: '/:pathMatch(.*)*',
