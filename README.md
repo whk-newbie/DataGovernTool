@@ -207,6 +207,19 @@ Agent 心跳超时置 offline。消息**先落库再发 MQ**，MQ 不可用时�
 `pkg_import_progress`、`batch_progress`（Redis Pub/Sub，租户隔离频道 `sse:{tenant}:{channel}`）。
 服务端心跳 15s、空闲 60s 回收；`/metrics` 输出业务指标（质控运行/问题、任务下发、Agent 心跳、日志归档、SSE 连接与事件）。
 
+## 已实现接口（M7：采集批次）
+
+| 方法 | 路径 | 权限 | 说明 |
+| --- | --- | --- | --- |
+| GET | `/api/v1/batches?status=&keyword=&page=` | `batch:view` | 采集批次列表（含资产数、任务状态统计、未完成数、质控运行数；**机构数据范围裁剪**） |
+| GET | `/api/v1/batches/{batch_id}` | `batch:view` | 批次详情 + 各资产执行情况（预期/成功/失败任务数、采集记录数） |
+| POST | `/api/v1/batches/{batch_id}/seal` | `batch:seal` | 封存（draft→capturing→capture_completed→**sealed**）：**排空闸口**——存在 `pending`/`leased` 任务时拒绝并附明细（18 §3.2） |
+| POST | `/api/v1/batches/{batch_id}/unseal` | `batch:unseal` | 解封（sealed→capture_completed，原因必填）：用于补采/修正，写审计并经 SSE `batch_progress` 推送 |
+
+**机构数据范围三态语义**（19 §4.2）：`nil`（平台管理员）不过滤；**空切片**显式无范围 → 结果为空（fail-closed）；
+非空 → 机构在范围内**或**批次为租户级（`org_unit_id IS NULL`）。最后一条是实测修正：租户级批次不属于任何机构，
+若只按"机构 = 列表值"过滤会被整体隐藏。
+
 ## 已实现接口（M7：QC 配置读取）
 
 | 方法 | 路径 | 权限 | 说明 |
