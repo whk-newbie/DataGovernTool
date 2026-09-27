@@ -216,6 +216,18 @@ Agent 心跳超时置 offline。消息**先落库再发 MQ**，MQ 不可用时�
 | GET | `/api/v1/qc/rule-codes/{rule_code}/versions` | `qc_rule:view` | 同一编码的版本历史（新→旧，供变更历史时间线） |
 | GET | `/api/v1/qc/templates?status=&category=&keyword=&page=` | `qc_template:view` | 模板版本列表（含绑定规则数 `rule_count` 与 `asset_codes`） |
 
+**写路径（21 §二 状态机、§三 发布闸口）**：
+
+| 方法 | 路径 | 权限 | 说明 |
+| --- | --- | --- | --- |
+| PUT | `/api/v1/qc/rules/{rule_version_id}/draft` | `qc_rule:edit` | 保存草稿内容（仅 `draft` 可编辑；已发布需克隆为新草稿，暂未实现） |
+| POST | `/api/v1/qc/rules/{rule_version_id}/publish` | `qc_rule:publish` | 单规则发布闸口：①状态为草稿 ②字段合法 ③`needs_verify=false` ④custom_sql 经 05 编译器校验（含**别名闭包**：SQL 只能引用引用方模板已声明的 `{{asset:alias}}`）；未通过返回逐项明细且**不改状态** |
+| POST | `/api/v1/qc/rules/{rule_version_id}/deprecate` | `qc_rule:deprecate` | 停用已发布版本（原因必填）：`published → deprecated`，存量 run 结果照旧 |
+
+三个动作都写 `object_change_logs`（`qc_rule.save_draft` / `qc_rule.publish` / `qc_rule.deprecate`，
+含 before/after 快照与字段级 diff）。未实现：克隆新草稿、重新启用（reactivate）、删除草稿、沙盒试跑、
+组/模板的原子闭包发布（模板发布的闭包校验已由 M4 覆盖）。
+
 **变更历史**（11 §4.5）：查询 `GET /api/v1/audit/objects?obj_type=qc_rule|qc_template&obj_code=`（`audit:view`），
 返回 before/after 快照 + 字段级 `diff` + `import_batch_id`（可反查来源批次）。导入落草稿（`qc_rule.import_draft` /
 `qc_template.import_draft`）与模板发布（`qc_template.publish`）现在都会写 `object_change_logs`
