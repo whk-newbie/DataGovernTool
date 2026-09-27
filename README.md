@@ -427,6 +427,8 @@ VITE_E2E_API_BASE=http://127.0.0.1:8080/api/v1 npx vitest run src/stores/auth.in
 | 上线前检查 | `deploy/PRODUCTION-CHECKLIST.md` | §十二/§十四/§十五/§十六/§十九 逐项勾选 |
 | 监控配置校验 | `make monitoring-config` | 配置语法 + 告警/看板指标与代码、线上 `/metrics` 交叉校验 |
 | 启动监控栈 | `make docker-up-monitoring` | Prometheus/Alertmanager/Grafana（`monitoring` profile，仅绑定 127.0.0.1） |
+| 容量基线快照 | `make capacity-snapshot` | PG 库/表/行数/分区、Redis 内存、Mongo 冷层、容器资源（24 §十七） |
+| 性能基线压测 | `make capacity-test` | 标准库压测：p50/p95/p99 与 5xx；`CAPACITY_CONCURRENCY/DURATION` 可调 |
 
 **降级语义（实测）**：PG down → 业务接口 5xx fail-closed 且进程不退出；Redis down → 既有会话可用、
 新登录 503（不签发不可吊销的 refresh 令牌）、SSE 票据降级为签名票据；Mongo down → 热层日志可查、

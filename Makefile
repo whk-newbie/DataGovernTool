@@ -102,6 +102,16 @@ IMAGE_TAG    ?= dev
 DOCKER_CONFIG ?= $(CURDIR)/.cache/docker
 export DOCKER_CONFIG
 
+# ---------- 容量与性能基线（24 §五 SLO、§十七 容量规划） ----------
+.PHONY: capacity-snapshot
+capacity-snapshot: ## 容量基线快照（PG/Redis/Mongo 容量与容器资源，24 §十七）
+	scripts/capacity-snapshot.sh
+
+.PHONY: capacity-test
+capacity-test: ## 性能基线压测（默认 8 并发 20s，打 CAPACITY_BASE 的读接口）
+	python3 scripts/capacity-test.py --base $${CAPACITY_BASE:-http://127.0.0.1:8080} \
+		--concurrency $${CAPACITY_CONCURRENCY:-8} --duration $${CAPACITY_DURATION:-20}
+
 # ---------- 监控栈（24 §五/§十六） ----------
 .PHONY: monitoring-config
 monitoring-config: ## 校验监控配置并用代码/线上指标交叉校验（无需镜像）
