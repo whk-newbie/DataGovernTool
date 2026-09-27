@@ -18,7 +18,12 @@ import {
 } from '@/api/systemManage'
 import { useAuthStore } from '@/stores/auth'
 import type { ApiError } from '@/types/api'
-import { diffPermissions, groupPermissions } from '@/views/System/manage'
+import {
+  diffPermissions,
+  filterPermissionGroups,
+  groupPermissions,
+  permissionLabel,
+} from '@/views/System/manage'
 
 const authStore = useAuthStore()
 
@@ -35,7 +40,16 @@ const dialog = reactive({
 })
 
 /** 权限点分组（渲染 checkbox 组）。 */
-const groups = computed(() => groupPermissions(permissions.value))
+const allGroups = computed(() => groupPermissions(permissions.value))
+/** 权限点搜索关键字（65 项平铺难找；匹配中文名/code/说明，不改变已勾选状态）。 */
+const permissionKeyword = ref('')
+const groups = computed(() => filterPermissionGroups(allGroups.value, permissionKeyword.value))
+/** 已勾选权限的中文名（保存前确认用，避免只看到编码）。 */
+const selectedLabels = computed(() =>
+  permissions.value
+    .filter((item) => dialog.selected.includes(item.code))
+    .map((item) => permissionLabel(item)),
+)
 
 /** 保存前差异预览。 */
 const diff = computed(() => diffPermissions(dialog.role?.permissions ?? [], dialog.selected))
@@ -161,10 +175,18 @@ onMounted(load)
         :title="`已选 ${dialog.selected.length} 项；本次新增 ${diff.added.length} 项、移除 ${diff.removed.length} 项（保存为替换式，写审计）`"
       />
 
+      <el-input
+        v-model="permissionKeyword"
+        class="roles__search"
+        clearable
+        placeholder="搜索权限（中文名 / code / 说明），例如：规则发布、qc_rule:publish"
+      />
+
       <div class="roles__groups">
         <div v-for="group in groups" :key="group.group" class="roles__group">
           <div class="roles__group-head">
-            <span class="roles__group-name">{{ group.group }}</span>
+            <span class="roles__group-name">{{ group.label }}</span>
+            <span class="roles__group-code">{{ group.group }}</span>
             <el-button
               link
               type="primary"
@@ -192,10 +214,31 @@ onMounted(load)
           </div>
           <el-checkbox-group v-model="dialog.selected">
             <el-checkbox v-for="item in group.items" :key="item.code" :value="item.code">
-              {{ item.code }}
+              <span class="roles__perm-name" :title="item.description || item.code">
+                {{ permissionLabel(item) }}
+              </span>
+              <span class="roles__perm-code">{{ item.code }}</span>
             </el-checkbox>
           </el-checkbox-group>
         </div>
+        <el-empty
+          v-if="groups.length === 0"
+          description="没有匹配的权限点，换个关键字试试（可搜中文名或 code）"
+          :image-size="60"
+        />
+      </div>
+
+      <div v-if="selectedLabels.length" class="roles__selected">
+        <span class="roles__selected-title">已选权限（{{ selectedLabels.length }}）：</span>
+        <el-tag
+          v-for="label in selectedLabels"
+          :key="label"
+          size="small"
+          type="info"
+          effect="plain"
+        >
+          {{ label }}
+        </el-tag>
       </div>
 
       <template #footer>
@@ -238,5 +281,42 @@ onMounted(load)
 .roles__group-name {
   font-weight: 600;
   font-size: 13px;
+}
+
+/* 分组机器码：弱化显示，仅供排障/对照后端 code 使用 */
+.roles__group-code {
+  color: var(--el-text-color-placeholder);
+  font-size: 12px;
+  font-family: var(--el-font-family-mono, monospace);
+}
+
+.roles__search {
+  margin-bottom: 10px;
+}
+
+/* 权限项：中文名（可读）+ code（可追溯，弱化） */
+.roles__perm-name {
+  margin-right: 6px;
+}
+
+.roles__perm-code {
+  color: var(--el-text-color-placeholder);
+  font-size: 12px;
+  font-family: var(--el-font-family-mono, monospace);
+}
+
+.roles__selected {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--el-border-color-lighter);
+}
+
+.roles__selected-title {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
 }
 </style>
