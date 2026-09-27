@@ -352,6 +352,28 @@ export const layoutChildren: RouteRecordRaw[] = [
     },
   },
   {
+    path: '/qc/exports/approvals',
+    name: 'QcExportApprovals',
+    component: () => import('@/views/Approval/Inbox.vue'),
+    meta: {
+      title: '导出审批中心',
+      icon: 'Stamp',
+      menuGroup: '质控运行与结果',
+      permission: 'qc_run:view',
+    },
+  },
+  {
+    path: '/system/export-approvals',
+    name: 'SystemExportApprovals',
+    component: () => import('@/views/Approval/Inbox.vue'),
+    meta: {
+      title: '数据导出审批',
+      icon: 'Stamp',
+      menuGroup: 'Agent 与系统',
+      permission: 'audit:view',
+    },
+  },
+  {
     path: '/qc/runs',
     name: 'QcRuns',
     component: () => import('@/views/Qc/Runs.vue'),

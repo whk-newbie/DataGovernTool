@@ -62,6 +62,7 @@ func TestNewRegistersRoutesWithoutPanic(t *testing.T) {
 		AssetHandler: handler.NewAssetHandler(nil),
 		// 下发模板 CRUD（08 §六）
 		DispatchTemplateHandler: handler.NewDispatchTemplateHandler(nil),
+		ExportApprovalHandler:   handler.NewExportApprovalHandler(nil),
 	})
 	if engine == nil {
 		t.Fatal("路由构建不应返回 nil")
@@ -102,6 +103,8 @@ func TestNewRegistersRoutesWithoutPanic(t *testing.T) {
 	paths = append(paths, agentPaths...)
 	// 下发模板 CRUD（08 §六）
 	paths = append(paths, "/api/v1/dispatch-templates", "/api/v1/dispatch-templates/1")
+	// 导出审批（20 §4.2）
+	paths = append(paths, "/api/v1/export-approvals", "/api/v1/export-approvals/1")
 	// 写路径路由（21 §二/§三）：同样只断言"已注册"（匿名请求得到 401 而非 gin 404）。
 	paths = append(paths,
 		"/api/v1/qc/rules/1/draft",

@@ -117,12 +117,17 @@ func TestLoginLoadsPermissionsAndScope(t *testing.T) {
 	if len(result.Session.Roles) != 1 || result.Session.Roles[0].Code != "tenant_admin" {
 		t.Fatalf("角色装载错误: %+v", result.Session.Roles)
 	}
-	// tenant_admin 排除 system:tenant.manage 与 setting:manage 后为 63 个权限点。
-	if len(result.Session.Permissions) != 63 {
+	// tenant_admin 排除 system:tenant.manage 与 setting:manage 后为 64 个权限点
+	//（000014 迁移新增 export:approve 并授予租户管理员，20 §4.2）。
+	if len(result.Session.Permissions) != 64 {
 		t.Fatalf("权限点数量异常: %d", len(result.Session.Permissions))
 	}
 	if !contains(result.Session.Permissions, "audit:view") {
 		t.Fatal("缺少 audit:view 权限点")
+	}
+	// 导出审批权限（20 §4.2 approver）：迁移必须授予租户管理员，否则审批页对本租户不可用。
+	if !contains(result.Session.Permissions, "export:approve") {
+		t.Fatal("缺少 export:approve 权限点（000014 迁移应授予 tenant_admin）")
 	}
 	if result.Session.OrgUnitScopes != nil {
 		t.Fatalf("全租户用户的数据范围应为 nil，实际 %v", result.Session.OrgUnitScopes)
@@ -139,8 +144,12 @@ func TestLoginLoadsPermissionsAndScope(t *testing.T) {
 	if claims.TenantID != result.Session.Tenant.ID || claims.Username != tenantAdminUser {
 		t.Fatalf("令牌声明不匹配: %+v", claims)
 	}
-	if len(claims.Permissions) != 63 {
+	// 令牌内权限点与会话一致（000014 后为 64 个，含 export:approve）。
+	if len(claims.Permissions) != 64 {
 		t.Fatalf("令牌内权限点数量异常: %d", len(claims.Permissions))
+	}
+	if !contains(claims.Permissions, "export:approve") {
+		t.Fatal("令牌内缺少 export:approve 权限点")
 	}
 }
 

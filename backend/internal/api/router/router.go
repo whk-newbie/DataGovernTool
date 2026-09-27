@@ -38,6 +38,8 @@ type Options struct {
 	TaskHandler *handler.TaskHandler
 	// DispatchTemplateHandler 提供下发模板 CRUD（08 §六）。
 	DispatchTemplateHandler *handler.DispatchTemplateHandler
+	// ExportApprovalHandler 提供导出审批（20 §4.2）。
+	ExportApprovalHandler *handler.ExportApprovalHandler
 	// AgentHandler 提供机器面接口（M3）。
 	AgentHandler *handler.AgentHandler
 	// AgentAuth 为机器面提供凭证解析（M3）。
@@ -241,6 +243,19 @@ func New(opts Options) *gin.Engine {
 		taskGroup := apiV1.Group("", middleware.AuthMiddleware(opts.Auth))
 		taskGroup.POST("/tasks/dispatch", middleware.RequirePermission("task:dispatch"), opts.TaskHandler.Dispatch)
 		taskGroup.GET("/workflows", middleware.RequirePermission("workflow:view"), opts.TaskHandler.ListWorkflows)
+
+		// 导出审批（20 §4.2）：提交/撤回只需登录（审批不授予导出权限），决策需 export:approve。
+		if opts.ExportApprovalHandler != nil {
+			approvalGroup := apiV1.Group("/export-approvals", middleware.AuthMiddleware(opts.Auth))
+			approvalGroup.GET("", opts.ExportApprovalHandler.List)
+			approvalGroup.POST("", opts.ExportApprovalHandler.Submit)
+			approvalGroup.GET("/:approval_id", opts.ExportApprovalHandler.Get)
+			approvalGroup.POST("/:approval_id/cancel", opts.ExportApprovalHandler.Cancel)
+			approvalGroup.POST("/:approval_id/approve",
+				middleware.RequirePermission("export:approve"), opts.ExportApprovalHandler.Approve)
+			approvalGroup.POST("/:approval_id/reject",
+				middleware.RequirePermission("export:approve"), opts.ExportApprovalHandler.Reject)
+		}
 
 		// 下发模板 CRUD（08 §六）：模板是下发配置的复用件，故统一要求 task:dispatch。
 		if opts.DispatchTemplateHandler != nil {

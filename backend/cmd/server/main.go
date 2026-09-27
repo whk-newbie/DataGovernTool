@@ -116,6 +116,13 @@ func run(configPath string) error {
 			postgres.Pool, repository.NewDispatchTemplateRepository(), auditService, log))
 	}
 
+	// 导出审批（20 §4.2）：同上，依赖 Postgres。
+	var exportApprovalHandler *handler.ExportApprovalHandler
+	if postgres != nil && postgres.Pool != nil {
+		exportApprovalHandler = handler.NewExportApprovalHandler(service.NewExportApprovalService(
+			postgres.Pool, repository.NewExportApprovalRepository(), auditService, log))
+	}
+
 	engine := router.New(router.Options{
 		Config:                  cfg,
 		Logger:                  log,
@@ -127,6 +134,7 @@ func run(configPath string) error {
 		AssetHandler:            assetHandler,
 		TaskHandler:             taskHandler,
 		DispatchTemplateHandler: dispatchTemplateHandler,
+		ExportApprovalHandler:   exportApprovalHandler,
 		AgentHandler:            agentHandler,
 		AgentAuth:               agentAuth,
 		QcHandler:               qcHandler,
