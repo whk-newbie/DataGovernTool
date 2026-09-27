@@ -97,6 +97,23 @@ export const layoutChildren: RouteRecordRaw[] = [
     },
   },
   {
+    path: '/batch/list',
+    name: 'BatchList',
+    component: () => import('@/views/Batch/List.vue'),
+    meta: {
+      title: '采集批次',
+      icon: 'Files',
+      menuGroup: '任务与批次',
+      permission: 'batch:view',
+    },
+  },
+  {
+    path: '/batch/:id',
+    name: 'BatchDetail',
+    component: () => import('@/views/Batch/Detail.vue'),
+    meta: { title: '批次详情', menuGroup: '任务与批次', hidden: true, permission: 'batch:view' },
+  },
+  {
     path: '/qc/rules',
     name: 'QcRules',
     component: () => import('@/views/Qc/Rules.vue'),

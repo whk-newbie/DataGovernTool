@@ -295,10 +295,18 @@ Agent 心跳超时置 offline。消息**先落库再发 MQ**，MQ 不可用时�
 | 状态色板 | `src/components/StatusTag.vue` | 任务/批次/run/契约/版本/作业/Agent/问题状态统一色板，未登记状态回落中性色 |
 | 存储容错 | `src/utils/storage.ts` | localStorage 不可用（隐私模式/受限环境）时退回内存，不阻塞页面 |
 
-页面：`/login` 登录、`/dashboard` 工作台、`/task/monitor` 任务监控、`/agent/list` Agent 监控、
+页面：`/login` 登录、`/dashboard` 工作台、`/batch/list` 采集批次、`/batch/:id` 批次详情、
+`/task/monitor` 任务监控、`/agent/list` Agent 监控、
 `/qc/rules` 质控规则、`/qc/rules/:code` 规则详情（版本历史 + 变更历史）、`/qc/packages/import` 规则包导入向导、`/qc/runs` 质控运行、
 `/qc/runs/:id/result` 质控结果、`/qc/issues` 质控问题、`/system/health` 系统健康、
 `/system/task-logs` 运行日志检索、`/profile` 个人中心、`/403`、`/404`。
+
+**采集批次页**（`src/api/batch.ts`、`src/views/Batch/List.vue`、`src/views/Batch/Detail.vue`、
+`src/views/Batch/status.ts`，18 §3.2 / 25 §3.2）：列表（状态/关键词检索、任务完成率进度条、资产数、
+质控运行数）、详情（批次概要 + **资产执行情况**：预期/成功/失败任务与采集记录数）；
+**封存/解封**按 `batch:seal` / `batch:unseal` 显示，封存前用 `sealReadiness` 前端预判
+（状态需 `capture_completed` 且无 `pending`/`leased`，不满足则禁用并提示原因，最终仍由后端闸口裁决）；
+解封原因必填；订阅 SSE `batch_progress` 实时刷新并提示进度阶段。
 
 **质控规则页**（`src/api/qcConfig.ts`、`src/views/Qc/Rules.vue`、`src/views/Qc/RuleDetail.vue`、
 `src/components/DiffViewer.vue`，21 §二 / 25 §3.4 / 11 §4.3-§4.5）：
