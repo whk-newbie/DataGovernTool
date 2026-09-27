@@ -752,6 +752,8 @@ func (s *TaskService) CancelRun(ctx context.Context, runID int64, reason string,
 	if err != nil {
 		return nil, err
 	}
+	// 24 §五 的 run_cancel_total 映射为 rpa_run_total{status="cancelled"}（同一语义不重复建指标）。
+	s.metrics.RecordRunResult(entity.RunCancelled)
 	return updated, nil
 }
 

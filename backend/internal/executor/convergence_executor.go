@@ -18,6 +18,7 @@ import (
 	"github.com/whk-newbie/data-governance-platform/backend/internal/domain/entity"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/domain/task"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/database"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/metrics"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/mq"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/repository"
 )
@@ -62,7 +63,9 @@ type ConvergenceExecutor struct {
 	sweeper   AlertSweeper
 	cfg       config.SchedulerConfig
 	alerts    config.AlertsConfig
-	log       *slog.Logger
+	// metrics 记录租约回收延迟与队列积压（24 §五）。
+	metrics *metrics.Metrics
+	log     *slog.Logger
 }
 
 // NewConvergenceExecutor 构造收敛执行器。
@@ -73,9 +76,11 @@ func NewConvergenceExecutor(
 	publisher mq.Publisher,
 	cfg config.SchedulerConfig,
 	alerts config.AlertsConfig,
+	metricsInstance *metrics.Metrics,
 	log *slog.Logger,
 ) *ConvergenceExecutor {
-	return &ConvergenceExecutor{pool: pool, tasks: tasks, agents: agents, publisher: publisher, cfg: cfg, alerts: alerts, log: log}
+	return &ConvergenceExecutor{pool: pool, tasks: tasks, agents: agents, publisher: publisher,
+		cfg: cfg, alerts: alerts, metrics: metricsInstance, log: log}
 }
 
 // SetAlertSweeper 注入告警巡检能力（09 §6.1；装配顺序解耦）。
@@ -131,9 +136,28 @@ func (e *ConvergenceExecutor) RunOnce(ctx context.Context) error {
 // RecoverExpiredLeases 回收过期租约（18 §3.1、§八 用例 1/3）。
 func (e *ConvergenceExecutor) RecoverExpiredLeases(ctx context.Context) error {
 	return e.withLock(ctx, lockRecoverLeases, func(tx pgx.Tx) error {
+		// 回收延迟（24 §五 SLO < 1min）：以"回收时最久过期租约"近似从过期到被回收的时长。
+		lag, lagErr := e.tasks.OldestExpiredLeaseLag(ctx, tx, 0)
+		if lagErr != nil {
+			// 指标采样失败不影响回收主流程，仅告警。
+			e.log.Warn("统计租约回收延迟失败", slog.Any("error", lagErr))
+		}
 		requeued, exhausted, err := e.tasks.RecoverExpiredLeases(ctx, tx, 200)
 		if err != nil {
 			return err
+		}
+		if requeued > 0 || exhausted > 0 {
+			// 重派与耗尽分别打点（同一 lagoon 值，用 outcome 区分）。
+			if lag > 0 {
+				if requeued > 0 {
+					e.metrics.RecordLeaseRecovery("requeued", time.Duration(lag*float64(time.Second)), requeued)
+				}
+				if exhausted > 0 {
+					e.metrics.RecordLeaseRecovery("exhausted", time.Duration(lag*float64(time.Second)), exhausted)
+				}
+			} else {
+				e.metrics.RecordLeaseRecovery("requeued", 0, exhausted)
+			}
 		}
 		if requeued > 0 || exhausted > 0 {
 			e.log.Info("租约回收完成",
@@ -149,6 +173,42 @@ func (e *ConvergenceExecutor) RecoverExpiredLeases(ctx context.Context) error {
 		}
 		return nil
 	})
+}
+
+// SampleQueueMetrics 采样队列积压与等待时长（24 §五 task_pending_by_batch / task_pending_age）。
+//
+// 设计取舍：按批次打标签存在基数风险，故只采样**有积压**的批次并限制条数（默认 50），
+// 同时始终输出 `capture_batch_id="all"` 的全局视图，保证"总量与最老等待"永远可告警。
+func (e *ConvergenceExecutor) SampleQueueMetrics(ctx context.Context) error {
+	const labelLimit = 50
+	var sample metrics.QueueSample
+	err := database.WithTx(ctx, e.pool, database.PlatformScope(), func(tx pgx.Tx) error {
+		rows, total, maxAge, err := e.tasks.SamplePendingQueue(ctx, tx, 0, labelLimit)
+		if err != nil {
+			return err
+		}
+		sample = metrics.QueueSample{
+			TotalPending:         total,
+			MaxPendingAgeSeconds: maxAge,
+			Batches:              make([]metrics.PendingBatch, 0, len(rows)),
+			Truncated:            len(rows) == labelLimit,
+		}
+		for _, row := range rows {
+			sample.Batches = append(sample.Batches, metrics.PendingBatch{
+				CaptureBatchID: row.CaptureBatchID, Pending: row.Pending, MaxAgeSeconds: row.MaxAgeSeconds,
+			})
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("采样队列指标失败: %w", err)
+	}
+	e.metrics.RecordQueueSample(sample)
+	if sample.Truncated {
+		e.log.Warn("积压批次超过指标标签上限，仅输出前 N 个批次的标签",
+			slog.Int("label_limit", labelLimit), slog.Int("total_pending", sample.TotalPending))
+	}
+	return nil
 }
 
 // ConvergeOrphanRuns 收敛孤儿 run（18 §3.1）：Agent 已 offline/吊销但 run 未终态。
@@ -372,6 +432,7 @@ func (e *ConvergenceExecutor) StartScheduler(ctx context.Context) (stop func()) 
 		run      func(context.Context) error
 	}{
 		{"recover_expired_leases", interval(e.cfg.RecoverExpiredLeases, 30*time.Second), e.RecoverExpiredLeases},
+		{"sample_queue_metrics", interval(e.cfg.RecoverExpiredLeases, 30*time.Second), e.SampleQueueMetrics},
 		{"converge_orphan_runs", interval(e.cfg.ConvergeOrphanRuns, 1*time.Minute), e.ConvergeOrphanRuns},
 		{"finalize_capture_batches", interval(e.cfg.FinalizeCaptureBatches, 30*time.Second), e.FinalizeCaptureBatches},
 		{"dispatch_outbox", interval(e.cfg.DispatchOutbox, 10*time.Second), e.DispatchOutbox},

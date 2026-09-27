@@ -10,6 +10,7 @@ import (
 
 	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/apperr"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/database"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/metrics"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/repository"
 )
 
@@ -27,9 +28,24 @@ type AuditService struct {
 	pool   *pgxpool.Pool
 	repo   *repository.AuditRepository
 	log    *slog.Logger
-	queue  chan repository.AuditEntry
+	queue  chan queuedAudit
 	done   chan struct{}
 	closed bool
+	// metrics 记录审计写入延迟（24 §五 audit_write_lag；可为 nil）。
+	metrics *metrics.Metrics
+}
+
+// queuedAudit 是队列元素：审计条目 + 入队时刻（用于计算"入队 → 落库"延迟）。
+type queuedAudit struct {
+	entry      repository.AuditEntry
+	enqueuedAt time.Time
+}
+
+// SetMetrics 注入指标采集（装配顺序解耦，避免构造参数膨胀）。
+func (s *AuditService) SetMetrics(metricsInstance *metrics.Metrics) {
+	if s != nil {
+		s.metrics = metricsInstance
+	}
 }
 
 // NewAuditService 构造审计服务并启动后台写入协程。
@@ -38,7 +54,7 @@ func NewAuditService(pool *pgxpool.Pool, repo *repository.AuditRepository, log *
 		pool:  pool,
 		repo:  repo,
 		log:   log,
-		queue: make(chan repository.AuditEntry, auditQueueSize),
+		queue: make(chan queuedAudit, auditQueueSize),
 		done:  make(chan struct{}),
 	}
 	go svc.consume()
@@ -62,7 +78,7 @@ func (s *AuditService) RecordAsync(_ context.Context, entry repository.AuditEntr
 		return
 	}
 	select {
-	case s.queue <- entry:
+	case s.queue <- queuedAudit{entry: entry, enqueuedAt: time.Now()}:
 	default:
 		s.log.Warn("审计队列已满，丢弃记录",
 			slog.String("action", entry.Action),
@@ -84,14 +100,17 @@ func (s *AuditService) Close() {
 // consume 后台消费审计队列。
 func (s *AuditService) consume() {
 	defer close(s.done)
-	for entry := range s.queue {
+	for item := range s.queue {
 		ctx, cancel := context.WithTimeout(context.Background(), auditWriteTimeout)
-		if err := s.Record(ctx, entry); err != nil {
+		if err := s.Record(ctx, item.entry); err != nil {
 			s.log.Error("审计写入失败",
 				slog.Any("error", err),
-				slog.String("action", entry.Action),
-				slog.String("username", entry.Username),
+				slog.String("action", item.entry.Action),
+				slog.String("username", item.entry.Username),
 			)
+		} else if s.metrics != nil {
+			// 审计写入延迟（24 §五）：队列积压/DB 慢会直接体现在这里。
+			s.metrics.RecordAuditWrite(item.entry.Action, time.Since(item.enqueuedAt))
 		}
 		cancel()
 	}

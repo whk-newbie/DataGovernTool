@@ -36,6 +36,13 @@ type Metrics struct {
 	runTotal          *prometheus.CounterVec
 	jobDuration       *prometheus.HistogramVec
 	jobRetries        *prometheus.CounterVec
+
+	// 24 §五 剩余项：租约回收延迟、队列积压（按批次/龄）、尝试耗尽、审计写入延迟。
+	leaseRecoveryLag *prometheus.HistogramVec
+	taskPending      *prometheus.GaugeVec
+	taskPendingAge   *prometheus.GaugeVec
+	leaseExhausted   prometheus.Counter
+	auditWriteLag    *prometheus.HistogramVec
 }
 
 // New 创建并注册指标集合。
@@ -111,6 +118,28 @@ func New() *Metrics {
 			Name: "rpa_background_job_retries_total",
 			Help: "后台作业重试与终态失败次数（按类型/状态）",
 		}, []string{"job_type", "status"}),
+		leaseRecoveryLag: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "rpa_task_lease_recovery_lag_seconds",
+			Help:    "租约过期到被回收的延迟（秒；SLO < 1min，24 §五）",
+			Buckets: []float64{1, 5, 15, 30, 60, 120, 300, 600, 1800},
+		}, []string{"outcome"}),
+		taskPending: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "rpa_task_pending_by_batch",
+			Help: "待领取任务数（按采集批次；仅采样有积压的批次，控制标签基数）",
+		}, []string{"capture_batch_id"}),
+		taskPendingAge: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "rpa_task_pending_age_seconds",
+			Help: "最老待领取任务的等待时长（秒；capture_batch_id=all 为全局最大值，SLO < 5min）",
+		}, []string{"capture_batch_id"}),
+		leaseExhausted: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "rpa_task_lease_exhausted_total",
+			Help: "因尝试次数耗尽被置为失败的任务数（24 §五 队列告警）",
+		}),
+		auditWriteLag: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "rpa_audit_write_lag_seconds",
+			Help:    "审计入队到落库的延迟（秒；24 §五 合规可观测）",
+			Buckets: []float64{0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1, 5, 30},
+		}, []string{"action"}),
 		httpInFlight: prometheus.NewGauge(prometheus.GaugeOpts{
 			Namespace: "rpa",
 			Subsystem: "http",
@@ -124,6 +153,7 @@ func New() *Metrics {
 	registry.MustRegister(m.qcRuns, m.qcIssues, m.taskDispatch, m.agentHeartbeat,
 		m.logArchived, m.sseConnections, m.sseEvents, m.alerts)
 	registry.MustRegister(m.taskClaimDuration, m.taskClaimTotal, m.runTotal, m.jobDuration, m.jobRetries)
+	registry.MustRegister(m.leaseRecoveryLag, m.taskPending, m.taskPendingAge, m.leaseExhausted, m.auditWriteLag)
 	// 预初始化"标签域封闭且已知"的向量指标：Prometheus 的 *Vec 在没有子指标时**不输出任何序列**，
 	// 会让 Grafana 面板显示 "No data"、让基于计数的告警在首次事件前无数据（实测：8 个业务指标
 	// 中 11 个标签组合都查不到）。这里把已知标签显式置 0，保证出口稳定、告警有基线。
@@ -297,4 +327,61 @@ func (m *Metrics) preinitializeLabelDomains() {
 	} {
 		m.sseEvents.WithLabelValues(channel)
 	}
+}
+
+// QueueSample 是一次队列积压采样结果（供执行器写入指标，亦便于单测断言）。
+type QueueSample struct {
+	// MaxPendingAgeSeconds 是全局最老待领取任务的等待时长。
+	MaxPendingAgeSeconds float64
+	// TotalPending 是待领取任务总数。
+	TotalPending int
+	// Batches 是"有积压"的批次（已按待领取数倒序，最多 limit 个，控制标签基数）。
+	Batches []PendingBatch
+	// Truncated 表示还有更多积压批次未纳入标签（仅总量可见）。
+	Truncated bool
+}
+
+// PendingBatch 是单批次积压。
+type PendingBatch struct {
+	CaptureBatchID int64
+	Pending        int
+	MaxAgeSeconds  float64
+}
+
+// RecordLeaseRecovery 记录租约回收延迟（outcome: requeued/exhausted）与耗尽计数。
+func (m *Metrics) RecordLeaseRecovery(outcome string, lag time.Duration, exhausted int) {
+	if m == nil {
+		return
+	}
+	if m.leaseRecoveryLag != nil && outcome != "" && lag > 0 {
+		m.leaseRecoveryLag.WithLabelValues(outcome).Observe(lag.Seconds())
+	}
+	if m.leaseExhausted != nil && exhausted > 0 {
+		m.leaseExhausted.Add(float64(exhausted))
+	}
+}
+
+// RecordQueueSample 写入队列积压与等待时长（先重置，避免已排空批次留下陈旧标签）。
+func (m *Metrics) RecordQueueSample(sample QueueSample) {
+	if m == nil || m.taskPending == nil || m.taskPendingAge == nil {
+		return
+	}
+	m.taskPending.Reset()
+	m.taskPendingAge.Reset()
+	for _, batch := range sample.Batches {
+		label := strconv.FormatInt(batch.CaptureBatchID, 10)
+		m.taskPending.WithLabelValues(label).Set(float64(batch.Pending))
+		m.taskPendingAge.WithLabelValues(label).Set(batch.MaxAgeSeconds)
+	}
+	// 全局视图（标签 all）：即使没有积压也置 0，保证告警有基线。
+	m.taskPending.WithLabelValues("all").Set(float64(sample.TotalPending))
+	m.taskPendingAge.WithLabelValues("all").Set(sample.MaxPendingAgeSeconds)
+}
+
+// RecordAuditWrite 记录审计写入延迟（入队 → 落库）。
+func (m *Metrics) RecordAuditWrite(action string, lag time.Duration) {
+	if m == nil || m.auditWriteLag == nil || action == "" || lag < 0 {
+		return
+	}
+	m.auditWriteLag.WithLabelValues(action).Observe(lag.Seconds())
 }

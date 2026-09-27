@@ -87,11 +87,10 @@ make monitoring-config      # 配置语法 + 指标交叉校验（无需镜像�
 领取 p95 >10ms、run 失败率 >20%、心跳静默、归档停滞、作业重试、QC 失败、告警激增、SSE 连接饱和）
 → 汇总。实例不可达时抑制派生告警，避免告警风暴。
 
-**已实现指标**：`rpa_task_claim_duration_seconds`/`rpa_task_claim_total`、`rpa_run_total`、
-`rpa_background_job_duration_seconds`/`rpa_background_job_retries_total`，以及既有的 QC/下发/心跳/
-归档/SSE/告警指标。**未实现**（已在 `deploy/monitoring/README.md` 登记，规则暂不引用，避免"永不适用的告警"）：
-`task_lease_recovery_lag`、`task_pending_by_batch`、`task_pending_age`、`task_lease_exhausted_total`、
-`run_cancel_total`、`audit_write_lag`。
+**指标覆盖**：24 §五 声明的 12 项已**全部实现**（含租约回收延迟、队列积压与等待龄、尝试耗尽、
+run 取消、审计写入延迟），并配套 4 条新告警（积压龄 > 5min、尝试耗尽 critical、回收 p90 > 60s、
+审计 p95 > 1s）与 2 个新看板面板。按批次打标签只覆盖有积压的批次（上限 50，另有 `all` 全局视图），
+避免标签基数失控。
 
 ## 五、已知缺口（待补，诚实登记）
 
@@ -101,7 +100,7 @@ make monitoring-config      # 配置语法 + 指标交叉校验（无需镜像�
 | RabbitMQ 降级演练 | dev 栈默认不含 MQ（`make dev-up-full` 需外网镜像）；已由 outbox 落库路径覆盖代码语义 | 内网镜像就绪后纳入 `drill-degradation` 第 4 格（停机 → outbox 积压 → relay 补发） |
 | S3/MinIO 单元格 | M5 明示产物未接对象存储（`artifacts.storage_uri` 为 `pending://` 占位） | 接入后补上传拒绝/产物重试断言的演练格 |
 | K8s 清单 | 交付形态为单机 compose（含 `monitoring` profile） | 按 24 §12.1 落 manifests（监控配置已就绪，可直接复用） |
-| 24 §五 部分指标未实现 | 6 项（见 `deploy/monitoring/README.md` 覆盖表）；规则未引用，避免"永不适用的告警" | 按表中的落地建议逐项补指标后启用对应规则 |
+| 监控栈镜像未实测启动 | 配置已就绪并通过交叉校验，但受限环境拉不到 prometheus/grafana 镜像 | 内网镜像就绪后 `make docker-up-monitoring` 冒烟一次（抓取/告警/看板） |
 | 生产容量基线实测 | 未压测 | 按 24 §十七 基线跑 `§五` 性能基线与容量评审 |
 
 ## 六、日常 SOP 索引

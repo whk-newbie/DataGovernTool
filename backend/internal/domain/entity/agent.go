@@ -37,6 +37,8 @@ const (
 	RunCompleted = "completed"
 	RunFailed    = "failed"
 	RunRejected  = "rejected"
+	// RunCancelled 为运维取消后的终态（18 §6.1；由取消命令收敛得到）。
+	RunCancelled = "cancelled"
 )
 
 // 批次状态（01 §3.6/§3.7、18 §3.2）。
@@ -146,7 +148,12 @@ type TaskRun struct {
 }
 
 // IsTerminal 判断 run 是否终态。
-func (r TaskRun) IsTerminal() bool { return r.Status == RunCompleted || r.Status == RunFailed }
+// IsTerminal 判断 run 是否已终态（终态后不得再领取任务，18 §6.1）。
+//
+// 说明：cancelled 也视为终态——取消命令一经收敛，该 run 不应再被 Agent 领取。
+func (r TaskRun) IsTerminal() bool {
+	return r.Status == RunCompleted || r.Status == RunFailed || r.Status == RunCancelled
+}
 
 // TaskQueueItem 是任务队列条目（01 §3.9）。
 type TaskQueueItem struct {

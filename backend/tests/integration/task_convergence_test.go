@@ -61,7 +61,7 @@ func newM3Env(t *testing.T) *m3Env {
 	taskService := service.NewTaskService(pool, taskRepo, agentRepo, assetRepo, identityRepo,
 		mq.Noop{}, metrics.New(), config.LeaseConfig{TaskTTL: 2 * time.Second, MaxAttemptsDefault: 3}, log)
 	conv := executor.NewConvergenceExecutor(pool, taskRepo, agentRepo, mq.Noop{},
-		config.SchedulerConfig{}, config.AlertsConfig{HeartbeatTimeout: time.Hour}, log)
+		config.SchedulerConfig{}, config.AlertsConfig{HeartbeatTimeout: time.Hour}, nil, log)
 
 	return &m3Env{pool: pool, tasks: taskService, agentAuth: agentAuth,
 		agents: agentRepo, taskRepo: taskRepo, conv: conv}

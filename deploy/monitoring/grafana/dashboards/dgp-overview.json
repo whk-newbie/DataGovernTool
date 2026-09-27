@@ -1,21 +1,41 @@
 {
   "title": "DGP 平台总览",
   "uid": "dgp-overview",
-  "tags": ["dgp"],
+  "tags": [
+    "dgp"
+  ],
   "timezone": "browser",
   "refresh": "30s",
-  "time": { "from": "now-6h", "to": "now" },
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
   "panels": [
     {
       "type": "timeseries",
       "title": "HTTP 请求速率（按状态）",
-      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
-      "targets": [{ "expr": "sum by (status) (rate(rpa_http_requests_total[5m]))", "legendFormat": "{{status}}" }]
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 0
+      },
+      "targets": [
+        {
+          "expr": "sum by (status) (rate(rpa_http_requests_total[5m]))",
+          "legendFormat": "{{status}}"
+        }
+      ]
     },
     {
       "type": "timeseries",
       "title": "任务领取 p95（SLO 10ms）",
-      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 0
+      },
       "targets": [
         {
           "expr": "histogram_quantile(0.95, sum(rate(rpa_task_claim_duration_seconds_bucket[5m])) by (le))",
@@ -26,31 +46,68 @@
     {
       "type": "timeseries",
       "title": "任务下发与领取结果",
-      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 8
+      },
       "targets": [
-        { "expr": "sum(rate(rpa_task_dispatch_total[5m]))", "legendFormat": "dispatch" },
-        { "expr": "sum by (outcome) (rate(rpa_task_claim_total[5m]))", "legendFormat": "claim {{outcome}}" }
+        {
+          "expr": "sum(rate(rpa_task_dispatch_total[5m]))",
+          "legendFormat": "dispatch"
+        },
+        {
+          "expr": "sum by (outcome) (rate(rpa_task_claim_total[5m]))",
+          "legendFormat": "claim {{outcome}}"
+        }
       ]
     },
     {
       "type": "timeseries",
       "title": "run 终态（成功率）",
-      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
-      "targets": [{ "expr": "sum by (status) (rate(rpa_run_total[15m]))", "legendFormat": "{{status}}" }]
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 8
+      },
+      "targets": [
+        {
+          "expr": "sum by (status) (rate(rpa_run_total[15m]))",
+          "legendFormat": "{{status}}"
+        }
+      ]
     },
     {
       "type": "timeseries",
       "title": "质控运行与问题",
-      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 16 },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 16
+      },
       "targets": [
-        { "expr": "sum by (status) (rate(rpa_qc_runs_total[15m]))", "legendFormat": "run {{status}}" },
-        { "expr": "sum by (severity) (rate(rpa_qc_issues_total[15m]))", "legendFormat": "issue {{severity}}" }
+        {
+          "expr": "sum by (status) (rate(rpa_qc_runs_total[15m]))",
+          "legendFormat": "run {{status}}"
+        },
+        {
+          "expr": "sum by (severity) (rate(rpa_qc_issues_total[15m]))",
+          "legendFormat": "issue {{severity}}"
+        }
       ]
     },
     {
       "type": "timeseries",
       "title": "后台作业耗时 p95（按类型）",
-      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 16 },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 16
+      },
       "targets": [
         {
           "expr": "histogram_quantile(0.95, sum(rate(rpa_background_job_duration_seconds_bucket[15m])) by (le, job_type))",
@@ -61,20 +118,93 @@
     {
       "type": "timeseries",
       "title": "Agent 心跳与告警",
-      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 24 },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 24
+      },
       "targets": [
-        { "expr": "sum(rate(rpa_agent_heartbeat_total[5m]))", "legendFormat": "heartbeat/s" },
-        { "expr": "sum by (type) (rate(rpa_alerts_total[15m]))", "legendFormat": "alert {{type}}" }
+        {
+          "expr": "sum(rate(rpa_agent_heartbeat_total[5m]))",
+          "legendFormat": "heartbeat/s"
+        },
+        {
+          "expr": "sum by (type) (rate(rpa_alerts_total[15m]))",
+          "legendFormat": "alert {{type}}"
+        }
       ]
     },
     {
       "type": "timeseries",
       "title": "SSE 连接与事件；日志归档",
-      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 24 },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 24
+      },
       "targets": [
-        { "expr": "rpa_sse_connections_active", "legendFormat": "SSE 连接" },
-        { "expr": "sum by (channel) (rate(rpa_sse_events_total[5m]))", "legendFormat": "event {{channel}}" },
-        { "expr": "sum(rate(rpa_task_log_archived_total[5m]))", "legendFormat": "归档条/秒" }
+        {
+          "expr": "rpa_sse_connections_active",
+          "legendFormat": "SSE 连接"
+        },
+        {
+          "expr": "sum by (channel) (rate(rpa_sse_events_total[5m]))",
+          "legendFormat": "event {{channel}}"
+        },
+        {
+          "expr": "sum(rate(rpa_task_log_archived_total[5m]))",
+          "legendFormat": "归档条/秒"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "队列积压与等待龄（SLO 5min）",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 32
+      },
+      "targets": [
+        {
+          "expr": "rpa_task_pending_by_batch{capture_batch_id=\"all\"}",
+          "legendFormat": "待领取总数"
+        },
+        {
+          "expr": "rpa_task_pending_age_seconds{capture_batch_id=\"all\"}",
+          "legendFormat": "最老等待（秒）"
+        },
+        {
+          "expr": "topk(5, rpa_task_pending_by_batch{capture_batch_id!=\"all\"})",
+          "legendFormat": "批次 {{capture_batch_id}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "租约回收延迟与审计写入延迟",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 32
+      },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.9, sum(rate(rpa_task_lease_recovery_lag_seconds_bucket[10m])) by (le, outcome))",
+          "legendFormat": "回收 p90 {{outcome}}"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum(rate(rpa_audit_write_lag_seconds_bucket[10m])) by (le))",
+          "legendFormat": "审计 p95"
+        },
+        {
+          "expr": "increase(rpa_task_lease_exhausted_total[15m])",
+          "legendFormat": "尝试耗尽/15min"
+        }
       ]
     }
   ],

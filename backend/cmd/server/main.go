@@ -133,7 +133,7 @@ func run(configPath string) error {
 	})
 
 	// M3：收敛执行器与周期调度（18 §三；多实例以 advisory lock 保证互斥）。
-	convergence := buildConvergenceExecutor(cfg, log, postgres, pgErr)
+	convergence := buildConvergenceExecutor(cfg, log, postgres, pgErr, metricsInstance)
 	var stopScheduler func()
 	if convergence != nil {
 		// 告警巡检复用监控服务（09 §6.1）。
@@ -275,6 +275,8 @@ func buildAuthStack(
 	identityRepo := repository.NewIdentityRepository()
 	auditRepo := repository.NewAuditRepository()
 	auditService := service.NewAuditService(postgres.Pool, auditRepo, log)
+	// 审计写入延迟指标（24 §五 audit_write_lag）。
+	auditService.SetMetrics(metricsInstance)
 
 	var redisConn *redis.Client
 	if redisErr == nil && redisClient != nil {
@@ -367,6 +369,7 @@ func buildConvergenceExecutor(
 	log *slog.Logger,
 	postgres *database.Postgres,
 	pgErr error,
+	metricsInstance *metrics.Metrics,
 ) *executor.ConvergenceExecutor {
 	if pgErr != nil || postgres == nil || postgres.Pool == nil {
 		log.Warn("PostgreSQL 不可用，收敛执行器未启动")
@@ -374,7 +377,7 @@ func buildConvergenceExecutor(
 	}
 	publisher := mq.New(cfg.RabbitMQ.URL, cfg.RabbitMQ.Exchange, cfg.RabbitMQ.QueuePrefix, log)
 	return executor.NewConvergenceExecutor(postgres.Pool, repository.NewTaskRepository(),
-		repository.NewAgentRepository(), publisher, cfg.Scheduler, cfg.Alerts, log)
+		repository.NewAgentRepository(), publisher, cfg.Scheduler, cfg.Alerts, metricsInstance, log)
 }
 
 // alertSweeperAdapter 把 service 层监控服务适配为 executor 的巡检接口

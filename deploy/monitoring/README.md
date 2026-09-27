@@ -46,15 +46,23 @@ make docker-up-monitoring  # 随容器栈启动 prometheus/alertmanager/grafana�
 | `background_job_duration` `background_job_retries` | `rpa_background_job_duration_seconds` / `rpa_background_job_retries_total` |
 | （已有）| `rpa_qc_runs_total`、`rpa_qc_issues_total`、`rpa_task_dispatch_total`、`rpa_agent_heartbeat_total`、`rpa_task_log_archived_total`、`rpa_sse_connections_active`、`rpa_sse_events_total`、`rpa_alerts_total` |
 
-**未实现（待后续里程碑；规则暂不引用，避免"永不适用的告警"）**：
+**24 §五 指标已全部实现（12/12）**——先前登记的 6 项缺口已补齐，规则同步启用：
 
-| 声明 | 说明与落地建议 |
-| --- | --- |
-| `task_lease_recovery_lag` | 需周期任务在回收租约时上报"回收延迟"；可复用 `ConvergenceExecutor` 的 `recover_leases` 结果 |
-| `task_pending_by_batch` / `task_pending_age` | 需周期采样队列积压（按批次）；建议纳入同一周期任务（注意标签基数） |
-| `task_lease_exhausted_total` | 任务 `attempt` 耗尽时的计数；在 claim/收敛路径可加 |
-| `run_cancel_total` | 取消 run 的计数；`POST /runs/{id}/cancel` 路径可加 |
-| `audit_write_lag` | 审计异步队列延迟；需在审计服务暴露队列深度/写入延迟 |
+| 24 §五 声明 | 代码指标 | 打点位置 |
+| --- | --- | --- |
+| `task_lease_recovery_lag` | `rpa_task_lease_recovery_lag_seconds{outcome}` | 收敛执行器 `RecoverExpiredLeases`（以"回收时最久过期租约"近似延迟） |
+| `task_pending_by_batch` | `rpa_task_pending_by_batch{capture_batch_id}` | 周期任务 `sample_queue_metrics`（只采样有积压的批次，默认上限 50 个，另有 `all` 全局视图） |
+| `task_pending_age` | `rpa_task_pending_age_seconds{capture_batch_id}` | 同上（`all` 为全局最老等待） |
+| `task_lease_exhausted_total` | `rpa_task_lease_exhausted_total` | 租约回收中"尝试耗尽置失败"的计数 |
+| `run_cancel_total` | `rpa_run_total{status="cancelled"}` | `CancelRun`（同一语义不重复建指标） |
+| `audit_write_lag` | `rpa_audit_write_lag_seconds{action}` | 审计异步队列：入队 → 落库耗时 |
+
+对应新增告警：`DgpTaskQueueBacklog`（积压龄 > 5min）、`DgpTaskLeaseExhausted`（critical）、
+`DgpLeaseRecoveryLagHigh`（回收 p90 > 60s）、`DgpAuditWriteLagHigh`（审计 p95 > 1s）；
+看板新增「队列积压与等待龄」「租约回收与审计延迟」两个面板。
+
+> **标签基数控制**：按批次打标签只覆盖"有积压"的批次且默认上限 50 个，同时始终输出
+> `capture_batch_id="all"`；超限时日志告警，避免大批量租户把 Prometheus 打爆。
 
 ## 与告警通道的关系
 

@@ -761,3 +761,69 @@ func (r *TaskRepository) ListWorkflowVersions(ctx context.Context, tx pgx.Tx, st
 	}
 	return versions, total, rows.Err()
 }
+
+// QueueSampleRow 是队列积压采样行（按批次聚合）。
+type QueueSampleRow struct {
+	CaptureBatchID int64
+	Pending        int
+	MaxAgeSeconds  float64
+}
+
+// SamplePendingQueue 采样待领取任务积压（按批次，积压多的在前，limit 控制标签基数）。
+//
+// 用途：24 §五 的 `task_pending_by_batch` / `task_pending_age` 指标——积压与等待龄是
+// 10 号文档"队列堵塞"的主要可观测信号（SLO：积压龄 < 5min）。
+func (r *TaskRepository) SamplePendingQueue(ctx context.Context, tx pgx.Tx, tenantID int64, limit int) ([]QueueSampleRow, int, float64, error) {
+	const query = `
+		SELECT capture_batch_id, COUNT(*) AS pending,
+		       COALESCE(MAX(EXTRACT(EPOCH FROM (NOW() - created_at))), 0) AS max_age
+		FROM task_queue
+		WHERE status = 'pending' AND ($1 = 0 OR tenant_id = $1)
+		GROUP BY capture_batch_id
+		ORDER BY pending DESC, capture_batch_id
+		LIMIT $2`
+	rows, err := tx.Query(ctx, query, tenantID, limit)
+	if err != nil {
+		return nil, 0, 0, fmt.Errorf("采样待领取队列失败: %w", err)
+	}
+	defer rows.Close()
+
+	samples := make([]QueueSampleRow, 0, limit)
+	for rows.Next() {
+		var row QueueSampleRow
+		if err := rows.Scan(&row.CaptureBatchID, &row.Pending, &row.MaxAgeSeconds); err != nil {
+			return nil, 0, 0, fmt.Errorf("扫描队列采样失败: %w", err)
+		}
+		samples = append(samples, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, 0, err
+	}
+
+	// 全局总量与全局最老等待（不受 limit 影响）。
+	var total int
+	var maxAge float64
+	if err := tx.QueryRow(ctx, `
+		SELECT COUNT(*), COALESCE(MAX(EXTRACT(EPOCH FROM (NOW() - created_at))), 0)
+		FROM task_queue WHERE status = 'pending' AND ($1 = 0 OR tenant_id = $1)`, tenantID).
+		Scan(&total, &maxAge); err != nil {
+		return nil, 0, 0, fmt.Errorf("统计待领取队列失败: %w", err)
+	}
+	return samples, total, maxAge, nil
+}
+
+// OldestExpiredLeaseLag 返回当前过期租约中"最久已过期"的秒数（无过期租约返回 0）。
+//
+// 用于租约回收延迟指标：回收动作发生时，以该值近似"从过期到被回收"的延迟。
+func (r *TaskRepository) OldestExpiredLeaseLag(ctx context.Context, tx pgx.Tx, tenantID int64) (float64, error) {
+	var lag float64
+	if err := tx.QueryRow(ctx, `
+		SELECT COALESCE(MAX(EXTRACT(EPOCH FROM (NOW() - lease_expires_at))), 0)
+		FROM task_queue
+		WHERE status IN ('leased', 'running')
+		  AND lease_expires_at IS NOT NULL AND lease_expires_at < NOW()
+		  AND ($1 = 0 OR tenant_id = $1)`, tenantID).Scan(&lag); err != nil {
+		return 0, fmt.Errorf("统计过期租约延迟失败: %w", err)
+	}
+	return lag, nil
+}

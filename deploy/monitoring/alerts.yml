@@ -69,6 +69,42 @@ groups:
           summary: "run 失败占比 > 20%（15 分钟）"
           description: "结合 run 失败原因与 Agent 心跳排查（18 号收敛语义）。"
 
+      - alert: DgpTaskQueueBacklog
+        expr: rpa_task_pending_age_seconds{capture_batch_id="all"} > 300
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "队列积压龄 > 5 分钟（24 §五 SLO）"
+          description: "最老待领取任务已等待超过 5 分钟：检查 Agent 在线数与 process_count，或 run 是否卡在非终态（18 号收敛）。"
+
+      - alert: DgpTaskLeaseExhausted
+        expr: increase(rpa_task_lease_exhausted_total[15m]) > 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "出现任务尝试次数耗尽（被置为失败）"
+          description: "任务反复领取失败：检查对应 run/批次与 Agent 执行日志，必要时按 18 §3.1 收敛或重派。"
+
+      - alert: DgpLeaseRecoveryLagHigh
+        expr: histogram_quantile(0.9, sum(rate(rpa_task_lease_recovery_lag_seconds_bucket[10m])) by (le, outcome)) > 60
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "租约回收延迟 p90 > 60s（24 §五 SLO < 1min）"
+          description: "回收周期任务可能未按时执行：检查周期调度与 advisory lock 争用（18 §3.3）。"
+
+      - alert: DgpAuditWriteLagHigh
+        expr: histogram_quantile(0.95, sum(rate(rpa_audit_write_lag_seconds_bucket[10m])) by (le)) > 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "审计写入延迟 p95 > 1s"
+          description: "审计异步队列积压或数据库变慢；审计不得静默丢弃（11 §4.6）。"
+
       - alert: DgpAgentHeartbeatSilent
         expr: increase(rpa_agent_heartbeat_total[10m]) == 0 and up{job="dgp-backend"} == 1
         for: 10m

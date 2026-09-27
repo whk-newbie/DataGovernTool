@@ -104,12 +104,12 @@ declare -a spec_map=(
   "run_failed_total:rpa_run_total"
   "background_job_duration:rpa_background_job_duration_seconds"
   "background_job_retries:rpa_background_job_retries_total"
-  "task_lease_recovery_lag:"
-  "task_pending_by_batch:"
-  "task_pending_age:"
-  "task_lease_exhausted_total:"
-  "run_cancel_total:"
-  "audit_write_lag:"
+  "task_lease_recovery_lag:rpa_task_lease_recovery_lag_seconds"
+  "task_pending_by_batch:rpa_task_pending_by_batch"
+  "task_pending_age:rpa_task_pending_age_seconds"
+  "task_lease_exhausted_total:rpa_task_lease_exhausted_total"
+  "run_cancel_total:rpa_run_total"
+  "audit_write_lag:rpa_audit_write_lag_seconds"
 )
 covered=0
 uncovered=""
