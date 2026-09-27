@@ -102,7 +102,7 @@ func run(configPath string) error {
 
 	// M1：认证与审计装配。依赖不可用时对应路由不注册（fail-closed，不降级为无鉴权）。
 	metricsInstance := metrics.New()
-	authHandler, auditHandler, assetHandler, taskHandler, agentHandler, qcHandler, taskLogHandler, fillHandler, packageHandler, streamHandler, jobHandler, monitorService, taskLogService, tokenManager, auditService, agentAuth, jobExecutor := buildAuthStack(cfg, log, postgres, pgErr, redisClient, mongoClient, metricsInstance, redisErr)
+	authHandler, auditHandler, assetHandler, taskHandler, agentHandler, qcHandler, taskLogHandler, fillHandler, packageHandler, streamHandler, jobHandler, batchHandler, monitorService, taskLogService, tokenManager, auditService, agentAuth, jobExecutor := buildAuthStack(cfg, log, postgres, pgErr, redisClient, mongoClient, metricsInstance, redisErr)
 
 	var auditRecorder middleware.AuditRecorder
 	if auditService != nil {
@@ -127,6 +127,7 @@ func run(configPath string) error {
 		QcPackageHandler: packageHandler,
 		StreamHandler:    streamHandler,
 		JobHandler:       jobHandler,
+		BatchHandler:     batchHandler,
 		Audit:            auditRecorder,
 	})
 
@@ -247,17 +248,17 @@ func buildAuthStack(
 	mongoClient *database.Mongo,
 	metricsInstance *metrics.Metrics,
 	redisErr error,
-) (*handler.AuthHandler, *handler.AuditHandler, *handler.AssetHandler, *handler.TaskHandler, *handler.AgentHandler, *handler.QcHandler, *handler.TaskLogHandler, *handler.FillHandler, *handler.QcPackageHandler, *handler.StreamHandler, *handler.JobHandler, *service.AgentMonitorService, *service.TaskLogService, *token.Manager, *service.AuditService, *service.AgentAuthService, *executor.JobExecutor) {
+) (*handler.AuthHandler, *handler.AuditHandler, *handler.AssetHandler, *handler.TaskHandler, *handler.AgentHandler, *handler.QcHandler, *handler.TaskLogHandler, *handler.FillHandler, *handler.QcPackageHandler, *handler.StreamHandler, *handler.JobHandler, *handler.BatchHandler, *service.AgentMonitorService, *service.TaskLogService, *token.Manager, *service.AuditService, *service.AgentAuthService, *executor.JobExecutor) {
 	if pgErr != nil || postgres == nil || postgres.Pool == nil {
 		log.Warn("PostgreSQL 不可用，M1 认证与审计路由未启用")
-		return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
+		return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
 	}
 
 	resolver := secret.Resolver{AllowLiteral: cfg.Server.Mode == "debug"}
 	rawSecret, err := resolver.Resolve(cfg.Auth.JWT.SecretRef)
 	if err != nil {
 		log.Error("JWT 密钥不可用，M1 认证路由未启用", slog.String("secret_ref", cfg.Auth.JWT.SecretRef), slog.Any("error", err))
-		return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
+		return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
 	}
 	tokenManager, err := token.NewManager(token.Config{
 		Issuer:     cfg.Auth.JWT.Issuer,
@@ -267,7 +268,7 @@ func buildAuthStack(
 	})
 	if err != nil {
 		log.Error("JWT 配置非法，M1 认证路由未启用", slog.Any("error", err))
-		return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
+		return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
 	}
 
 	identityRepo := repository.NewIdentityRepository()
@@ -322,6 +323,9 @@ func buildAuthStack(
 		metricsInstance, cfg.Alerts, log)
 	agentAuthService.SetMonitor(monitorService)
 
+	// 18 §3.2：采集批次查询与封存/解封（封存后写审计并推送 batch_progress）。
+	batchService := service.NewBatchService(postgres.Pool, repository.NewBatchRepository(), auditService, sseService, log)
+
 	// M6：后台作业（03 §7.1）：导入执行异步化，进度经 SSE `pkg_import_progress` 推送。
 	jobService := service.NewJobService(postgres.Pool, repository.NewJobRepository(), log)
 	jobExecutor := executor.NewJobExecutor(postgres.Pool, repository.NewJobRepository(), sseService, cfg.Scheduler, log)
@@ -342,6 +346,7 @@ func buildAuthStack(
 		handler.NewQcPackageHandler(packageService, jobService),
 		handler.NewStreamHandler(sseService, taskLogService),
 		handler.NewJobHandler(jobService),
+		handler.NewBatchHandler(batchService),
 		monitorService,
 		taskLogService,
 		tokenManager,

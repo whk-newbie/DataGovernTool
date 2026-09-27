@@ -52,6 +52,8 @@ type Options struct {
 	StreamHandler *handler.StreamHandler
 	// JobHandler 提供后台作业查询（03 §7.1，M6）。
 	JobHandler *handler.JobHandler
+	// BatchHandler 提供采集批次查询与封存/解封（18 §3.2）。
+	BatchHandler *handler.BatchHandler
 	// Audit 为写操作记录 HTTP 级审计（11 §4.2）。
 	Audit middleware.AuditRecorder
 }
@@ -197,6 +199,15 @@ func New(opts Options) *gin.Engine {
 			}
 		}
 		// TODO(M5 剩余): /api/v1/task-logs/export（日志导出）
+	}
+
+	// 18 §3.2 / 25 §3.2：采集批次查询与封存/解封。
+	if opts.BatchHandler != nil && opts.Auth != nil {
+		batchGroup := apiV1.Group("", middleware.AuthMiddleware(opts.Auth))
+		batchGroup.GET("/batches", middleware.RequirePermission("batch:view"), opts.BatchHandler.List)
+		batchGroup.GET("/batches/:batch_id", middleware.RequirePermission("batch:view"), opts.BatchHandler.Get)
+		batchGroup.POST("/batches/:batch_id/seal", middleware.RequirePermission("batch:seal"), opts.BatchHandler.Seal)
+		batchGroup.POST("/batches/:batch_id/unseal", middleware.RequirePermission("batch:unseal"), opts.BatchHandler.Unseal)
 	}
 
 	// M3：用户面任务编排与 Agent 管理
