@@ -247,7 +247,15 @@ Agent 心跳超时置 offline。消息**先落库再发 MQ**，MQ 不可用时�
 | 状态色板 | `src/components/StatusTag.vue` | 任务/批次/run/契约/版本/作业/Agent/问题状态统一色板，未登记状态回落中性色 |
 | 存储容错 | `src/utils/storage.ts` | localStorage 不可用（隐私模式/受限环境）时退回内存，不阻塞页面 |
 
-页面：`/login` 登录、`/dashboard` 工作台、`/system/health` 系统健康、`/profile` 个人中心、`/403`、`/404`。
+页面：`/login` 登录、`/dashboard` 工作台、`/system/health` 系统健康、`/system/task-logs` 运行日志检索、`/profile` 个人中心、`/403`、`/404`。
+
+**SSE 客户端**（`src/api/sse.ts`、`src/composables/useSseChannel.ts`，24 §6.1 / 23）：
+不使用原生 `EventSource`，而是 fetch + ReadableStream 自行解析 SSE 帧，因为网关要求
+**一次性 ticket**（60s）与 **`since` 游标续传**，且 Node 侧也要能跑（联调用例）。已实现：
+ticket 签发（登录态 + 频道权限）→ 订阅 → 解析 `ready` 首帧与业务事件 → 游标随事件推进 →
+流结束/出错按指数退避（1s→30s）**重新签发 ticket 并以最新游标重连** → 鉴权类失败立即停止重试并回调
+（避免 401 重试风暴）；`close()` 用 `reader.cancel()` 结束连接（不依赖 realm 相关的 AbortSignal）。
+运行日志页在此基础上提供"实时订阅"开关与"已断线，正在续传（游标 …）"提示，并按 `hot`/`hot+cold` 标注数据来源。
 
 ```bash
 cd frontend
