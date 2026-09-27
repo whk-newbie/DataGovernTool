@@ -75,6 +75,17 @@ export const layoutChildren: RouteRecordRaw[] = [
     },
   },
   {
+    path: '/task/monitor',
+    name: 'TaskMonitor',
+    component: () => import('@/views/Task/Monitor.vue'),
+    meta: {
+      title: '任务监控',
+      icon: 'Cpu',
+      menuGroup: '任务与批次',
+      permission: 'task:view',
+    },
+  },
+  {
     path: '/qc/runs',
     name: 'QcRuns',
     component: () => import('@/views/Qc/Runs.vue'),

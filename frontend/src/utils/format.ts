@@ -40,3 +40,31 @@ export function formatDuration(milliseconds?: number | null): string {
   }
   return `${seconds}秒`
 }
+
+/** 格式化秒级"年龄"（心跳年龄等）：刚刚 / N 秒 / N 分钟 / N 小时 / N 天。 */
+export function formatAgeSeconds(seconds?: number | null): string {
+  if (seconds === undefined || seconds === null || Number.isNaN(seconds)) {
+    return '-'
+  }
+  if (seconds < 0) {
+    return '-'
+  }
+  if (seconds < 60) {
+    return `${Math.floor(seconds)}秒前`
+  }
+  if (seconds < 3600) {
+    return `${Math.floor(seconds / 60)}分钟前`
+  }
+  if (seconds < 86400) {
+    return `${Math.floor(seconds / 3600)}小时前`
+  }
+  return `${Math.floor(seconds / 86400)}天前`
+}
+
+/** 计算百分比（保留 1 位），分母为 0 时返回 0。 */
+export function percentOf(part: number, total: number): number {
+  if (!total) {
+    return 0
+  }
+  return Number(((part / total) * 100).toFixed(1))
+}
