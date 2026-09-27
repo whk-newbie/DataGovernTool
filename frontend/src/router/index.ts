@@ -97,6 +97,23 @@ export const layoutChildren: RouteRecordRaw[] = [
     },
   },
   {
+    path: '/qc/rules',
+    name: 'QcRules',
+    component: () => import('@/views/Qc/Rules.vue'),
+    meta: {
+      title: '质控规则',
+      icon: 'Collection',
+      menuGroup: '质控配置',
+      permission: 'qc_rule:view',
+    },
+  },
+  {
+    path: '/qc/rules/:code',
+    name: 'QcRuleDetail',
+    component: () => import('@/views/Qc/RuleDetail.vue'),
+    meta: { title: '规则详情', menuGroup: '质控配置', hidden: true, permission: 'qc_rule:view' },
+  },
+  {
     path: '/qc/packages/import',
     name: 'QcPackageImport',
     component: () => import('@/views/Qc/PackageImport.vue'),

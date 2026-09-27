@@ -266,9 +266,17 @@ Agent 心跳超时置 offline。消息**先落库再发 MQ**，MQ 不可用时�
 | 存储容错 | `src/utils/storage.ts` | localStorage 不可用（隐私模式/受限环境）时退回内存，不阻塞页面 |
 
 页面：`/login` 登录、`/dashboard` 工作台、`/task/monitor` 任务监控、`/agent/list` Agent 监控、
-`/qc/packages/import` 规则包导入向导、`/qc/runs` 质控运行、
+`/qc/rules` 质控规则、`/qc/rules/:code` 规则详情（版本历史 + 变更历史）、`/qc/packages/import` 规则包导入向导、`/qc/runs` 质控运行、
 `/qc/runs/:id/result` 质控结果、`/qc/issues` 质控问题、`/system/health` 系统健康、
 `/system/task-logs` 运行日志检索、`/profile` 个人中心、`/403`、`/404`。
+
+**质控规则页**（`src/api/qcConfig.ts`、`src/views/Qc/Rules.vue`、`src/views/Qc/RuleDetail.vue`、
+`src/components/DiffViewer.vue`，21 §二 / 25 §3.4 / 11 §4.3-§4.5）：
+规则列表（状态统计标签、状态/严重度/类型/关键字检索、分页）；规则详情（当前版本元数据 + SQL 模板宏文本 +
+**版本历史**切换查看 + **变更历史**时间线）。变更历史读 `GET /audit/objects?obj_type=qc_rule&obj_code=`
+（`audit:view`），用 `DiffViewer` 渲染字段级 before/after（新增/修改/删除着色，默认隐藏未变字段），
+并展示来源动作、导入批次号与变更原因。无 `audit:view` 权限时该 Tab 显示为禁用占位。
+当前为**只读视图**：草稿编辑/试跑/发布/废弃属 21 号写路径，尚未接入（页面顶部有提示条）。
 
 **规则包导入向导**（`src/api/qcPackage.ts`、`src/views/Qc/PackageImport.vue`、`src/views/Qc/wizard.ts`，12 §5.5 / 25 §3.4）：
 上传即预览（multipart 或原始包体）→ 展示解析/静态校验/字段核验结论与冲突分析（绿=新建、黄=新版本）+
