@@ -56,6 +56,43 @@ DGP_WORKFLOW_CODE=<wf_code> python3 -m dgp_agent run
 | `DGP_SPOOL_DIR` | `~/.dgp-agent/spool` | 日志本地缓冲目录（不可写时自动降级为不落盘） |
 | `DGP_ONCE` | `false` | `true` 时只跑一轮后退出（验收/CI 用） |
 
+## 多进程 worker 池（07 §二/§三）
+
+生产形态下 Agent 以「父进程 + N 个 worker 子进程」运行（`python3 -m dgp_agent run`）：
+
+| 角色 | 职责 |
+| --- | --- |
+| 父进程（监督者） | 心跳（含 `workers` 数组与资源指标）、**聚合上报日志**、spool 兜底、worker 生命周期（拉起/重启/优雅停止） |
+| worker 子进程 | 独立循环「**领取 1 条 → 执行处理器 → 提交结果**」，日志与自身统计经队列回传父进程 |
+
+设计要点与实测结论：
+
+1. **日志集中上报**：worker 不直接调 `/agent/v1/logs`，避免连接数随 `process_count` 线性增长，
+   也保证 spool 兜底（后端不可用时落盘补报）只有一条实现路径；worker 发现日志队列满时自行落 spool，日志不丢。
+2. **并发度 = process_count**：每个 worker 每轮只领 1 条（14 §4.4 租约语义），父进程按槽位聚合
+   `tasks_executed/tasks_succeeded/tasks_failed/current_task_id`，随心跳落到 `agent_worker_stats`（14 §4.8）。
+3. **run 终态属于正常生命周期**：一次下发跑完后，worker 遇到的 `RUN_ALREADY_TERMINATED`/`RUN_NOT_FOUND`
+   等业务错误按「待命」处理（继续轮询），**不计入失败退避、也不退出**——否则父进程会反复重启又立刻退出的
+   worker（实测踩到该 churn：修复前 10 秒窗口内出现 3 轮「退出→重启」，修复后重启事件为 0）。
+4. **崩溃重启有上限**：worker 因鉴权失败或连续领取异常退出时，父进程按 `DGP_WORKER_RESTART_LIMIT` 重启，
+   超过上限则放弃该槽位并打 ERROR（避免无限重启风暴）。
+5. **优雅停止**：SIGTERM/SIGINT → 置位停止事件 → worker 跑完当前任务退出 → 父进程最后一次心跳置
+   `draining` 并尽力补报 spool（16 §3.3 排空语义）；超过 `DGP_WORKER_STOP_TIMEOUT` 才强制终止。
+
+> 与设计的一处实现取舍：07 §二描述「按下发事件动态 spawn、空队列退避后退出」。当前机器面是**拉取式**
+> （worker 主动 claim，没有下发长连接），故采用**常驻 worker 池 + 空队列退避**：并发语义等价，
+> 代价是空闲时保留进程；后续接入下发长连接后可平滑切到按需 spawn（协议已按 `worker_id` 维度设计）。
+
+### 多进程相关环境变量
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `DGP_PROCESS_COUNT` | `2` | worker 子进程数（并发执行度） |
+| `DGP_IDLE_BACKOFF_MAX` | `10` | 领取失败退避上限（秒） |
+| `DGP_MAX_CLAIM_ERRORS` | `5` | 连续领取异常达此数让 worker 退出（父进程按下面上限决定是否重启） |
+| `DGP_WORKER_RESTART_LIMIT` | `3` | 单槽位最大重启次数，超过则放弃并告警 |
+| `DGP_WORKER_STOP_TIMEOUT` | `30` | 优雅停止时等待 worker 收尾的秒数 |
+
 ## 关键语义
 
 - **身份以凭证为准**：请求体不含 `agent_id`，服务端从凭证解析租户与 Agent（16 §3.2）；

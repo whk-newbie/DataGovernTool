@@ -69,6 +69,20 @@ class AgentConfig:
     # 单轮执行后退出（用于验收/冒烟，不进入常驻循环）。
     once: bool = field(default_factory=lambda: _env("DGP_ONCE", "false").lower() in {"1", "true", "yes"})
 
+    # ---------- 多进程 worker 池（07 §二/§三） ----------
+    # 本机 worker 子进程数（并发执行度）：每次领取 1 条任务，故并发度 ≈ process_count。
+    # 说明：14 §4.1 的下发请求也带 process_count（按运行指定）；当前以本机配置为准，
+    # 后续接入下发放开动态调整时以 dispatch 值为准（07 §二）。
+    process_count: int = field(default_factory=lambda: _env_int("DGP_PROCESS_COUNT", 2))
+    # 空队列/领取失败时的退避上限（秒）：避免无任务时高频轮询打爆后端。
+    idle_backoff_max: float = field(default_factory=lambda: _env_float("DGP_IDLE_BACKOFF_MAX", 10.0))
+    # 连续领取异常达此次数即让 worker 退出（父进程按 worker_restart_limit 决定是否重启）。
+    max_claim_errors: int = field(default_factory=lambda: _env_int("DGP_MAX_CLAIM_ERRORS", 5))
+    # worker 异常退出后的最大重启次数（超过则父进程放弃该槽位并告警，避免无限重启风暴）。
+    worker_restart_limit: int = field(default_factory=lambda: _env_int("DGP_WORKER_RESTART_LIMIT", 3))
+    # 优雅停止时等待 worker 收尾的秒数（超过则强制终止；对应 16 §3.3 排空语义）。
+    worker_stop_timeout: float = field(default_factory=lambda: _env_float("DGP_WORKER_STOP_TIMEOUT", 30.0))
+
     def machine_base(self) -> str:
         """机器面基础地址（去掉尾部斜杠）。"""
         return self.backend_url.rstrip("/") + "/agent/v1"

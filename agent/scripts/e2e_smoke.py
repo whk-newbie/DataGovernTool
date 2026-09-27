@@ -192,9 +192,9 @@ def main(argv: list[str]) -> int:
     names = [item["agent_name"] for item in monitor["data"]["items"] or []]
     check("Agent 出现在监控视图", agent_name in names, f"共 {len(names)} 个")
 
-    import urllib.parse
+    from urllib import parse as urllib_parse  # 函数内 import 会遮蔽模块级 urllib，故用具名导入
 
-    query = urllib.parse.urlencode({"task_name": f"E2E 任务 {agent_name}", "page_size": 5})
+    query = urllib_parse.urlencode({"task_name": f"E2E 任务 {agent_name}", "page_size": 5})
     try:
         logs = admin_request(base, "GET", f"/api/v1/task-logs?{query}", token)
         check("日志可被检索（热层）", logs["data"]["total"] > 0,

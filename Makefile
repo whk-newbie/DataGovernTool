@@ -127,7 +127,7 @@ AGENT_DIR := agent
 K8S_DIR ?= deploy/k8s
 
 .PHONY: agent-test
-agent-test: ## Agent 运行时离线单测（假后端，20 用例）
+agent-test: ## Agent 运行时离线单测（假后端，28 用例：含多进程 worker 池与监督者）
 	cd $(AGENT_DIR) && python3 -m unittest discover -s tests
 
 .PHONY: agent-doctor

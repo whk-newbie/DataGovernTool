@@ -23,6 +23,9 @@ class FakeBackend:
         self.requests: list[dict[str, Any]] = []
         # 编排点：领取返回的任务（None 表示空队列）、是否要求鉴权、日志端点是否失败。
         self.task: dict[str, Any] | None = None
+        # tasks 非空时按队列逐个返回（多进程 worker 用例需要多条任务）；取尽后视为空队列。
+        self.tasks: list[dict[str, Any]] = []
+        self._tasks_lock = threading.Lock()
         self.require_auth = True
         self.logs_fail = False
         self.register_status = 200
@@ -98,7 +101,11 @@ class FakeBackend:
         if path == "/agent/v1/heartbeat":
             return 200, {"code": "OK", "message": "success", "data": {"status": "ok"}}
         if path == "/agent/v1/tasks:claim":
-            return 200, {"code": "OK", "message": "success", "data": {"task": self.task}}
+            task = self.task
+            if self.tasks:
+                with self._tasks_lock:  # 多 worker 并发领取：取一条少一条
+                    task = self.tasks.pop(0) if self.tasks else None
+            return 200, {"code": "OK", "message": "success", "data": {"task": task}}
         if path == "/agent/v1/capture-results":
             return 200, {
                 "code": "OK",
