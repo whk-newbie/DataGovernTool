@@ -48,7 +48,7 @@ curl -fsS localhost:8080/readyz   # 依赖就绪检查
 镜像与运维命令：
 
 ```bash
-make docker-build                 # 构建 dgp-backend / dgp-frontend 镜像
+make docker-build                 # 构建 dgp-backend / dgp-frontend 镜像（容器栈实测前必须重建，避免打到旧代码）
 make docker-up                    # 起栈（含数据库容器 + 迁移）
 make docker-ps / docker-logs      # 状态 / 日志（SERVICE=backend 指定服务）
 make docker-migrate               # 栈内执行迁移
@@ -247,8 +247,14 @@ Agent 心跳超时置 offline。消息**先落库再发 MQ**，MQ 不可用时�
 | 状态色板 | `src/components/StatusTag.vue` | 任务/批次/run/契约/版本/作业/Agent/问题状态统一色板，未登记状态回落中性色 |
 | 存储容错 | `src/utils/storage.ts` | localStorage 不可用（隐私模式/受限环境）时退回内存，不阻塞页面 |
 
-页面：`/login` 登录、`/dashboard` 工作台、`/qc/runs` 质控运行、`/qc/runs/:id/result` 质控结果、
-`/qc/issues` 质控问题、`/system/health` 系统健康、`/system/task-logs` 运行日志检索、`/profile` 个人中心、`/403`、`/404`。
+页面：`/login` 登录、`/dashboard` 工作台、`/task/monitor` 任务监控、`/qc/runs` 质控运行、
+`/qc/runs/:id/result` 质控结果、`/qc/issues` 质控问题、`/system/health` 系统健康、
+`/system/task-logs` 运行日志检索、`/profile` 个人中心、`/403`、`/404`。
+
+**任务监控**（`src/api/monitor.ts`、`src/views/Task/Monitor.vue`，09 §5 / 14 §4.8 / 25 §3.2）：
+Agent 状态面板（CPU 进度条、内存、磁盘、浏览器进程、**心跳年龄**、实时告警标签）订阅 SSE `agent_status` 自动刷新；
+任务运行列表（状态过滤、完成/失败计数、耗时、取消需 `task:cancel` 二次确认）；行内「日志」抽屉复用
+`LogTimeline` + 运行日志接口并订阅 SSE `task_logs` 增量（按 `run_id` 过滤，断线按游标续传）。
 
 **质控结果与问题**（`src/api/qc.ts`、`src/views/Qc/*`，02 §5 / 25 §3.5）：运行列表（状态色板、耗时计算、
 跳转结果页、`qc_run_progress` 实时订阅提示）→ 结果页（运行概要 + 规则汇总：检查数/问题数/通过率/扣分/耗时
