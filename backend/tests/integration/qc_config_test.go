@@ -54,6 +54,93 @@ func newQcConfigEnv(t *testing.T) *qcConfigEnv {
 	return &qcConfigEnv{pool: pool, config: configSvc, packages: packages, runs: runs, assets: newAssetEnv(t, true)}
 }
 
+// TestRuleGroupListAndMembers 覆盖 21 §二 规则组版本读取（含成员数与成员规则）。
+//
+// 规则组当前没有写路径（导入包内的 rule_groups 由 M5 落库，dev 环境多为空），
+// 故用例用 SQL 造组与成员，验证列表聚合（成员数/启用数）与成员读取口径。
+func TestRuleGroupListAndMembers(t *testing.T) {
+	env := newQcConfigEnv(t)
+	ctx := context.Background()
+
+	groupCode := uniqueCode("GRP_E2E")
+	var groupID int64
+	if err := env.pool.QueryRow(ctx, `
+		INSERT INTO qc_rule_group_versions (tenant_id, group_code, group_name, version,
+		    logic_operator, group_score_deduction, status, needs_verify, updated_by)
+		VALUES (1, $1, $2, '1.0.0', 'AND', 1.5, 'draft', FALSE, 'integration-test')
+		RETURNING id`, groupCode, "规则组用例 "+groupCode).Scan(&groupID); err != nil {
+		t.Fatalf("造规则组失败: %v", err)
+	}
+
+	// 取两条已存在的规则版本作为成员（一条启用、一条停用）。
+	rows, err := env.pool.Query(ctx, `SELECT id FROM qc_rule_versions WHERE tenant_id = 1 ORDER BY id DESC LIMIT 2`)
+	if err != nil {
+		t.Fatalf("查询规则版本失败: %v", err)
+	}
+	ruleIDs := make([]int64, 0, 2)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			t.Fatalf("扫描规则版本失败: %v", err)
+		}
+		ruleIDs = append(ruleIDs, id)
+	}
+	rows.Close()
+	if len(ruleIDs) < 2 {
+		t.Skip("规则版本不足 2 条，跳过成员聚合断言")
+	}
+	for index, ruleID := range ruleIDs {
+		if _, err := env.pool.Exec(ctx, `
+			INSERT INTO qc_rule_group_rules (rule_group_version_id, rule_version_id, rule_order, is_enabled)
+			VALUES ($1, $2, $3, $4)`, groupID, ruleID, index+1, index == 0); err != nil {
+			t.Fatalf("造规则组成员失败: %v", err)
+		}
+	}
+
+	// 1) 列表：命中该组，成员数 2、启用数 1。
+	groups, total, err := env.config.ListRuleGroups(ctx, service.ListRuleGroupsInput{
+		TenantID: 1, Keyword: groupCode, Page: 1, PageSize: 10,
+	})
+	if err != nil {
+		t.Fatalf("查询规则组列表失败: %v", err)
+	}
+	if total == 0 || len(groups) == 0 {
+		t.Fatalf("关键词应命中规则组 %s", groupCode)
+	}
+	group := groups[0]
+	if group.RuleCount != 2 || group.EnabledRuleCount != 1 {
+		t.Fatalf("成员聚合不符：total=%d enabled=%d", group.RuleCount, group.EnabledRuleCount)
+	}
+	if group.LogicOperator != "AND" || group.GroupScoreDeduction != 1.5 {
+		t.Fatalf("组属性不符: %+v", group)
+	}
+
+	// 2) 成员读取：按 rule_order 返回，且规则编码非空。
+	members, err := env.config.ListRuleGroupMembers(ctx, 1, groupID)
+	if err != nil {
+		t.Fatalf("查询规则组成员失败: %v", err)
+	}
+	if len(members) != 2 {
+		t.Fatalf("成员数应为 2，实际 %d", len(members))
+	}
+	for _, member := range members {
+		if member.RuleCode == "" || member.Version == "" {
+			t.Fatalf("成员规则关键字段缺失: %+v", member)
+		}
+	}
+
+	// 3) 状态过滤：draft 命中、published 不命中。
+	published, _, err := env.config.ListRuleGroups(ctx, service.ListRuleGroupsInput{
+		TenantID: 1, Status: "published", Keyword: groupCode, Page: 1, PageSize: 10,
+	})
+	if err != nil {
+		t.Fatalf("按状态查询失败: %v", err)
+	}
+	if len(published) != 0 {
+		t.Fatalf("该组为 draft，按 published 过滤应无结果，实际 %d", len(published))
+	}
+}
+
 // TestQcConfigReadAndChangeHistory 覆盖 21 §二 读取与 11 §4.5 变更历史。
 func TestQcConfigReadAndChangeHistory(t *testing.T) {
 	env := newQcConfigEnv(t)

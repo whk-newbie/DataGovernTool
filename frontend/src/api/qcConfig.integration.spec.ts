@@ -6,10 +6,17 @@
  * 后端不可达时自动跳过。
  */
 import { createPinia, setActivePinia } from 'pinia'
-import { beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { http } from '@/api/client'
-import { listObjectChanges, listRules, listRuleVersionsByCode, listTemplates } from '@/api/qcConfig'
+import {
+  listObjectChanges,
+  listRuleGroupMembers,
+  listRuleGroups,
+  listRules,
+  listRuleVersionsByCode,
+  listTemplates,
+} from '@/api/qcConfig'
 import { useAuthStore } from '@/stores/auth'
 import { clearTokens } from '@/utils/token'
 import { hasMeaningfulChange, normalizeDiff } from '@/utils/diff'
@@ -20,6 +27,10 @@ const ROOT_BASE = API_BASE.replace(/\/api\/v1\/?$/, '')
 let reachable = false
 
 describe('规则配置读取与变更历史联调', () => {
+  afterAll(() => {
+    clearTokens()
+  })
+
   beforeAll(async () => {
     try {
       reachable = (await fetch(`${ROOT_BASE}/healthz`)).ok
@@ -89,6 +100,25 @@ describe('规则配置读取与变更历史联调', () => {
     // 变更历史里出现的规则编码，应能查到版本历史（详情页联动前提）。
     const versions = await listRuleVersionsByCode(withDiff.obj_code)
     expect(versions.total).toBeGreaterThan(0)
-    clearTokens()
+  })
+
+  it('规则组列表与成员读取（无数据时仅校验响应形状）', async () => {
+    if (!reachable) {
+      return
+    }
+    const groups = await listRuleGroups({ page: 1, page_size: 10 })
+    expect(Array.isArray(groups.items)).toBe(true)
+    expect(typeof groups.total).toBe('number')
+    const group = groups.items?.[0]
+    if (!group) {
+      console.warn('跳过成员断言：环境中暂无规则组（规则组随规则包导入落库）')
+      return
+    }
+    expect(group.group_code).toBeTruthy()
+    expect(group.rule_count).toBeGreaterThanOrEqual(group.enabled_rule_count)
+
+    const members = await listRuleGroupMembers(group.rule_group_version_id)
+    expect(Array.isArray(members.items)).toBe(true)
+    expect(members.total).toBe(group.rule_count)
   })
 })

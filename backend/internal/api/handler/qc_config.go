@@ -193,3 +193,44 @@ func (h *QcHandler) DeprecateRule(c *gin.Context) {
 	}
 	dto.OK(c, dto.NewRuleVersionResponse(*version))
 }
+
+// ListRuleGroups 处理 GET /api/v1/qc/rule-groups（需 qc_rule_group:view）。
+func (h *QcHandler) ListRuleGroups(c *gin.Context) {
+	scope, ok := scopeFromContext(c)
+	if !ok {
+		dto.FailWithCode(c, apperr.CodeAuthUnauthorized, "未登录")
+		return
+	}
+	page := parseIntDefault(c.Query("page"), 1)
+	pageSize := parseIntDefault(c.Query("page_size"), 20)
+	groups, total, err := h.config.ListRuleGroups(c.Request.Context(), service.ListRuleGroupsInput{
+		TenantID: scope.TenantID, Status: c.Query("status"), Keyword: c.Query("keyword"),
+		Page: page, PageSize: pageSize,
+	})
+	if err != nil {
+		dto.Fail(c, err)
+		return
+	}
+	dto.OK(c, dto.PageResult{
+		Items: dto.NewRuleGroupVersionResponses(groups), Total: total, Page: page, PageSize: pageSize,
+	})
+}
+
+// ListRuleGroupMembers 处理 GET /api/v1/qc/rule-groups/{group_version_id}/rules（需 qc_rule_group:view）。
+func (h *QcHandler) ListRuleGroupMembers(c *gin.Context) {
+	groupID, ok := parsePathID(c, "group_version_id")
+	if !ok {
+		return
+	}
+	scope, ok := scopeFromContext(c)
+	if !ok {
+		dto.FailWithCode(c, apperr.CodeAuthUnauthorized, "未登录")
+		return
+	}
+	members, err := h.config.ListRuleGroupMembers(c.Request.Context(), scope.TenantID, groupID)
+	if err != nil {
+		dto.Fail(c, err)
+		return
+	}
+	dto.OK(c, gin.H{"items": dto.NewRuleVersionResponses(members), "total": len(members)})
+}

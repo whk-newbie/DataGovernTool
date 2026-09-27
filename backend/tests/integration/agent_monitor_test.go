@@ -8,6 +8,8 @@ package integration
 
 import (
 	"context"
+
+	"github.com/jackc/pgx/v5"
 	"testing"
 	"time"
 
@@ -16,6 +18,7 @@ import (
 	"github.com/whk-newbie/data-governance-platform/backend/internal/config"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/domain/alert"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/domain/entity"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/database"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/metrics"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/repository"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/service"
@@ -207,6 +210,67 @@ func TestAgentAlertSweep(t *testing.T) {
 	}
 	if status != entity.AgentOffline {
 		t.Fatalf("二次巡检后状态应保持 offline，实际 %s", status)
+	}
+}
+
+// TestAgentSnapshotWindowOrdering 覆盖"Agent 数超过窗口上限时的窗口选择"（实测缺陷回归）。
+//
+// 背景：环境内 Agent 累积到数百个后，按 id 升序 LIMIT 的窗口被历史离线 Agent 占满，
+// 导致 ① 巡检不再置位活跃 Agent 的心跳超时（监控失效）② 监控视图看不到正在运行的 Agent。
+// 修复后：巡检"未离线优先 + 心跳最旧优先"，视图"最近心跳优先"。
+func TestAgentSnapshotWindowOrdering(t *testing.T) {
+	env := newMonitorEnv(t)
+	ctx := context.Background()
+
+	// 造两个 Agent：一个已 offline 且心跳很旧，一个 running 且心跳较新。
+	oldOffline := env.seedMonitorAgent(t, uniqueCode("win_offline"), entity.AgentOffline,
+		3*time.Hour, 10, 512, 8192, 1)
+	freshRunning := env.seedMonitorAgent(t, uniqueCode("win_running"), entity.AgentRunning,
+		10*time.Second, 20, 1024, 8192, 2)
+
+	repo := repository.NewAgentRepository()
+	var sweepFirst, overviewFirst repository.AgentSnapshotRow
+	if err := database.WithTx(ctx, env.pool, database.PlatformScope(), func(tx pgx.Tx) error {
+		sweep, err := repo.ListAgentSnapshotsForSweep(ctx, tx, 1, 1)
+		if err != nil {
+			return err
+		}
+		if len(sweep) > 0 {
+			sweepFirst = sweep[0]
+		}
+		overview, err := repo.ListAgentSnapshotsForOverview(ctx, tx, 1, 1)
+		if err != nil {
+			return err
+		}
+		if len(overview) > 0 {
+			overviewFirst = overview[0]
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("查询快照窗口失败: %v", err)
+	}
+
+	// 巡检窗口首位必须是"未离线"的 Agent：已离线对象不该占据窗口（它们无需再次置位），
+	// 具体是哪一个取决于环境内其它非离线 Agent 的心跳新旧（心跳最旧优先），故不断言具体 id。
+	if sweepFirst.AgentID == 0 {
+		t.Fatal("巡检窗口不应为空")
+	}
+	if sweepFirst.AgentID == oldOffline || sweepFirst.Status == entity.AgentOffline {
+		t.Fatalf("巡检窗口不应被已离线 Agent 占据（实际 id=%d status=%s）", sweepFirst.AgentID, sweepFirst.Status)
+	}
+
+	// 视图窗口首位必须是最近有心跳的 Agent（不能是 3 小时无心跳的历史对象）。
+	if overviewFirst.AgentID == 0 || overviewFirst.AgentID == oldOffline {
+		t.Fatalf("监控视图窗口首位不应是历史离线 Agent（实际 id=%d）", overviewFirst.AgentID)
+	}
+	if overviewFirst.LastHeartbeatAt == nil || time.Since(*overviewFirst.LastHeartbeatAt) > time.Hour {
+		t.Fatalf("监控视图窗口首位应为近期有心跳的 Agent（实际 %v）", overviewFirst.LastHeartbeatAt)
+	}
+	// 两个 Agent 都应存在（确保 seed 生效，避免断言落空）。
+	var seeded int
+	if err := env.pool.QueryRow(ctx, `SELECT COUNT(*) FROM agents WHERE id IN ($1, $2)`,
+		oldOffline, freshRunning).Scan(&seeded); err != nil || seeded != 2 {
+		t.Fatalf("种子 Agent 不完整: seeded=%d err=%v", seeded, err)
 	}
 }
 

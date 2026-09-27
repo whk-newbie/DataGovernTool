@@ -271,3 +271,112 @@ func scanRuleVersionView(row pgx.Row) (RuleVersionView, error) {
 	}
 	return version, nil
 }
+
+// RuleGroupVersionView 是规则组版本读取视图。
+type RuleGroupVersionView struct {
+	ID                  int64
+	TenantID            int64
+	GroupCode           string
+	GroupName           string
+	Version             string
+	LogicOperator       string
+	GroupScoreDeduction float64
+	Status              string
+	NeedsVerify         bool
+	PublishedAt         *time.Time
+	PublishedBy         string
+	DeprecatedAt        *time.Time
+	DeprecatedBy        string
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
+	UpdatedBy           string
+	// RuleCount 是组内成员规则数（qc_rule_group_rules）。
+	RuleCount int
+	// EnabledRuleCount 是启用成员数（便于前端区分"含停用成员"）。
+	EnabledRuleCount int
+}
+
+// RuleGroupVersionFilter 是规则组列表过滤条件。
+type RuleGroupVersionFilter struct {
+	Status   string
+	Keyword  string
+	Page     int
+	PageSize int
+}
+
+// ListRuleGroupVersions 分页查询规则组版本（含成员数，按 id 倒序）。
+func (r *QcConfigRepository) ListRuleGroupVersions(ctx context.Context, tx pgx.Tx, tenantID int64, filter RuleGroupVersionFilter) ([]RuleGroupVersionView, int64, error) {
+	const where = `
+		WHERE tenant_id = $1
+		  AND ($2 = '' OR status = $2)
+		  AND ($3 = '' OR group_code ILIKE '%' || $3 || '%' OR group_name ILIKE '%' || $3 || '%')`
+
+	var total int64
+	if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM qc_rule_group_versions`+where,
+		tenantID, filter.Status, filter.Keyword).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("统计规则组版本失败: %w", err)
+	}
+
+	const query = `
+		SELECT g.id, g.tenant_id, g.group_code, g.group_name, g.version,
+		       COALESCE(g.logic_operator, ''), COALESCE(g.group_score_deduction, 0), g.status,
+		       COALESCE(g.needs_verify, FALSE), g.published_at, COALESCE(g.published_by, ''),
+		       g.deprecated_at, COALESCE(g.deprecated_by, ''), g.created_at, g.updated_at,
+		       COALESCE(g.updated_by, ''),
+		       (SELECT COUNT(*) FROM qc_rule_group_rules gr WHERE gr.rule_group_version_id = g.id),
+		       (SELECT COUNT(*) FROM qc_rule_group_rules gr
+		         WHERE gr.rule_group_version_id = g.id AND COALESCE(gr.is_enabled, TRUE))
+		FROM qc_rule_group_versions g` + where + `
+		ORDER BY g.id DESC LIMIT $4 OFFSET $5`
+	rows, err := tx.Query(ctx, query, tenantID, filter.Status, filter.Keyword,
+		filter.PageSize, (filter.Page-1)*filter.PageSize)
+	if err != nil {
+		return nil, 0, fmt.Errorf("查询规则组版本失败: %w", err)
+	}
+	defer rows.Close()
+
+	groups := make([]RuleGroupVersionView, 0, filter.PageSize)
+	for rows.Next() {
+		var group RuleGroupVersionView
+		if err := rows.Scan(&group.ID, &group.TenantID, &group.GroupCode, &group.GroupName,
+			&group.Version, &group.LogicOperator, &group.GroupScoreDeduction, &group.Status,
+			&group.NeedsVerify, &group.PublishedAt, &group.PublishedBy, &group.DeprecatedAt,
+			&group.DeprecatedBy, &group.CreatedAt, &group.UpdatedAt, &group.UpdatedBy,
+			&group.RuleCount, &group.EnabledRuleCount); err != nil {
+			return nil, 0, fmt.Errorf("扫描规则组版本失败: %w", err)
+		}
+		groups = append(groups, group)
+	}
+	return groups, total, rows.Err()
+}
+
+// ListRuleGroupMembers 读取规则组成员（含规则编码/名称/状态，供组详情展示）。
+func (r *QcConfigRepository) ListRuleGroupMembers(ctx context.Context, tx pgx.Tx, groupVersionID int64) ([]RuleVersionView, error) {
+	// 用 CTE 承载"组内顺序"，主查询只面对 qc_rule_versions 一张表：
+	// 直接 JOIN 会让 ruleVersionColumns 里的裸列（id/tenant_id/...）产生歧义（42702）。
+	const query = `
+		WITH ordered AS (
+		    SELECT gr.rule_version_id, COALESCE(gr.rule_order, 0) AS rule_order
+		    FROM qc_rule_group_rules gr
+		    WHERE gr.rule_group_version_id = $1
+		)
+		SELECT ` + ruleVersionColumns + `
+		FROM qc_rule_versions
+		JOIN ordered ON ordered.rule_version_id = qc_rule_versions.id
+		ORDER BY ordered.rule_order, qc_rule_versions.rule_code`
+	rows, err := tx.Query(ctx, query, groupVersionID)
+	if err != nil {
+		return nil, fmt.Errorf("查询规则组成员失败: %w", err)
+	}
+	defer rows.Close()
+
+	members := make([]RuleVersionView, 0, 8)
+	for rows.Next() {
+		member, err := scanRuleVersionView(rows)
+		if err != nil {
+			return nil, err
+		}
+		members = append(members, member)
+	}
+	return members, rows.Err()
+}

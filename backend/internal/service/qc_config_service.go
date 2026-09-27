@@ -256,3 +256,53 @@ func DescribeDiff(diff []FieldDiff) string {
 	}
 	return fmt.Sprintf("变更 %d 个字段", len(diff))
 }
+
+// ListRuleGroupsInput 是规则组列表查询输入。
+type ListRuleGroupsInput struct {
+	TenantID int64
+	Status   string
+	Keyword  string
+	Page     int
+	PageSize int
+}
+
+// ListRuleGroups 分页查询规则组版本（含成员数）。
+func (s *QcConfigService) ListRuleGroups(ctx context.Context, input ListRuleGroupsInput) ([]repository.RuleGroupVersionView, int64, error) {
+	normalizePaging(&input.Page, &input.PageSize)
+	var (
+		groups []repository.RuleGroupVersionView
+		total  int64
+	)
+	if err := database.WithTx(ctx, s.pool, database.TenantScope(input.TenantID), func(tx pgx.Tx) error {
+		list, count, err := s.config.ListRuleGroupVersions(ctx, tx, input.TenantID, repository.RuleGroupVersionFilter{
+			Status: input.Status, Keyword: input.Keyword, Page: input.Page, PageSize: input.PageSize,
+		})
+		if err != nil {
+			return err
+		}
+		groups, total = list, count
+		return nil
+	}); err != nil {
+		return nil, 0, apperr.Wrap(apperr.CodeCommonInternal, "查询规则组列表失败", err)
+	}
+	return groups, total, nil
+}
+
+// ListRuleGroupMembers 读取规则组成员规则（组详情/成员核对）。
+func (s *QcConfigService) ListRuleGroupMembers(ctx context.Context, tenantID, groupVersionID int64) ([]repository.RuleVersionView, error) {
+	if groupVersionID <= 0 {
+		return nil, apperr.New(apperr.CodeCommonInvalidArgument, "group_version_id 必填")
+	}
+	var members []repository.RuleVersionView
+	if err := database.WithTx(ctx, s.pool, database.TenantScope(tenantID), func(tx pgx.Tx) error {
+		list, err := s.config.ListRuleGroupMembers(ctx, tx, groupVersionID)
+		if err != nil {
+			return err
+		}
+		members = list
+		return nil
+	}); err != nil {
+		return nil, apperr.Wrap(apperr.CodeCommonInternal, "查询规则组成员失败", err)
+	}
+	return members, nil
+}

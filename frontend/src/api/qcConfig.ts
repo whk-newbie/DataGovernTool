@@ -220,3 +220,41 @@ export function gateReportFromError(details: unknown): PublishRuleReport | null 
   }
   return { passed: Boolean(candidate.passed), items: candidate.items }
 }
+
+/** 规则组版本视图（dto.RuleGroupVersionResponse）。 */
+export interface RuleGroupVersion {
+  rule_group_version_id: number
+  group_code: string
+  group_name: string
+  version: string
+  logic_operator?: string
+  group_score_deduction: number
+  status: string
+  needs_verify: boolean
+  rule_count: number
+  enabled_rule_count: number
+  published_at?: string
+  published_by?: string
+  deprecated_at?: string
+  deprecated_by?: string
+  created_at: string
+  updated_at: string
+  updated_by?: string
+}
+
+/** GET /api/v1/qc/rule-groups（需 qc_rule_group:view）。 */
+export function listRuleGroups(
+  query: { status?: string; keyword?: string; page?: number; page_size?: number } = {},
+): Promise<PageResult<RuleGroupVersion>> {
+  return api.get<PageResult<RuleGroupVersion>>('/qc/rule-groups', { ...query })
+}
+
+/** GET /api/v1/qc/rule-groups/{group_version_id}/rules（需 qc_rule_group:view）。 */
+export function listRuleGroupMembers(
+  groupVersionId: number,
+): Promise<{ items: RuleVersion[] | null; total: number }> {
+  return api.get(`/qc/rule-groups/${groupVersionId}/rules`)
+}
+
+/** 规则组逻辑运算枚举（21 §二）。 */
+export const GROUP_LOGIC_OPERATORS = ['AND', 'OR'] as const

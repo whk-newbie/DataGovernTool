@@ -95,7 +95,9 @@ func (s *AgentMonitorService) SweepAlerts(ctx context.Context, input SweepInput)
 
 	var collected []alert.Alert
 	if err := database.WithTx(ctx, s.pool, database.PlatformScope(), func(tx pgx.Tx) error {
-		snapshots, err := s.agents.ListAgentSnapshots(ctx, tx, input.TenantID, limit)
+		// 用巡检专用排序（未离线优先 + 心跳最旧优先）：避免历史离线 Agent 占满窗口，
+		// 导致活跃 Agent 的心跳超时永远不会被置位（实测缺陷，见 repository 注释）。
+		snapshots, err := s.agents.ListAgentSnapshotsForSweep(ctx, tx, input.TenantID, limit)
 		if err != nil {
 			return err
 		}
@@ -177,7 +179,9 @@ func (s *AgentMonitorService) Overview(ctx context.Context, tenantID int64) ([]A
 	now := time.Now()
 	var overview []AgentOverview
 	if err := database.WithTx(ctx, s.pool, database.TenantScope(tenantID), func(tx pgx.Tx) error {
-		snapshots, err := s.agents.ListAgentSnapshots(ctx, tx, tenantID, 500)
+		// 监控视图按"最近心跳优先"取窗：Agent 数超过上限时被截断的是最久无心跳的历史对象，
+		// 而不是正在运行的 Agent（实测缺陷，见 repository 注释）。
+		snapshots, err := s.agents.ListAgentSnapshotsForOverview(ctx, tx, tenantID, 500)
 		if err != nil {
 			return err
 		}

@@ -186,6 +186,28 @@ export const layoutChildren: RouteRecordRaw[] = [
     meta: { title: '规则详情', menuGroup: '质控配置', hidden: true, permission: 'qc_rule:view' },
   },
   {
+    path: '/qc/groups',
+    name: 'QcRuleGroups',
+    component: () => import('@/views/Qc/RuleGroups.vue'),
+    meta: {
+      title: '规则组',
+      icon: 'Grid',
+      menuGroup: '质控配置',
+      permission: 'qc_rule_group:view',
+    },
+  },
+  {
+    path: '/qc/templates',
+    name: 'QcTemplates',
+    component: () => import('@/views/Qc/Templates.vue'),
+    meta: {
+      title: '质控模板',
+      icon: 'Document',
+      menuGroup: '质控配置',
+      permission: 'qc_template:view',
+    },
+  },
+  {
     path: '/qc/packages/import',
     name: 'QcPackageImport',
     component: () => import('@/views/Qc/PackageImport.vue'),

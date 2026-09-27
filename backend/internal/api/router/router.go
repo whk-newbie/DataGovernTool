@@ -152,6 +152,8 @@ func New(opts Options) *gin.Engine {
 		qcGroup.GET("/qc/rules/:rule_version_id", middleware.RequirePermission("qc_rule:view"), opts.QcHandler.GetRule)
 		qcGroup.GET("/qc/rule-codes/:rule_code/versions", middleware.RequirePermission("qc_rule:view"), opts.QcHandler.ListRuleVersions)
 		qcGroup.GET("/qc/templates", middleware.RequirePermission("qc_template:view"), opts.QcHandler.ListTemplates)
+		qcGroup.GET("/qc/rule-groups", middleware.RequirePermission("qc_rule_group:view"), opts.QcHandler.ListRuleGroups)
+		qcGroup.GET("/qc/rule-groups/:group_version_id/rules", middleware.RequirePermission("qc_rule_group:view"), opts.QcHandler.ListRuleGroupMembers)
 		// 21 §二/§三：规则版本写路径（草稿保存 / 发布闸口 / 废弃），逐对象写变更历史（11 §4.5）。
 		qcGroup.PUT("/qc/rules/:rule_version_id/draft", middleware.RequirePermission("qc_rule:edit"), opts.QcHandler.SaveRuleDraft)
 		qcGroup.POST("/qc/rules/:rule_version_id/publish", middleware.RequirePermission("qc_rule:publish"), opts.QcHandler.PublishRule)

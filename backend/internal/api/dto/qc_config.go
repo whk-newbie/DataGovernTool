@@ -154,3 +154,47 @@ func NewPublishRuleReport(result service.PublishRuleResult) PublishRuleReportRes
 	}
 	return response
 }
+
+// RuleGroupVersionResponse 是规则组版本视图（含成员数）。
+type RuleGroupVersionResponse struct {
+	RuleGroupVersionID  int64      `json:"rule_group_version_id"`
+	GroupCode           string     `json:"group_code"`
+	GroupName           string     `json:"group_name"`
+	Version             string     `json:"version"`
+	LogicOperator       string     `json:"logic_operator,omitempty"`
+	GroupScoreDeduction float64    `json:"group_score_deduction"`
+	Status              string     `json:"status"`
+	NeedsVerify         bool       `json:"needs_verify"`
+	RuleCount           int        `json:"rule_count"`
+	EnabledRuleCount    int        `json:"enabled_rule_count"`
+	PublishedAt         *time.Time `json:"published_at,omitempty"`
+	PublishedBy         string     `json:"published_by,omitempty"`
+	DeprecatedAt        *time.Time `json:"deprecated_at,omitempty"`
+	DeprecatedBy        string     `json:"deprecated_by,omitempty"`
+	CreatedAt           time.Time  `json:"created_at"`
+	UpdatedAt           time.Time  `json:"updated_at"`
+	UpdatedBy           string     `json:"updated_by,omitempty"`
+}
+
+// NewRuleGroupVersionResponse 转换规则组版本。
+func NewRuleGroupVersionResponse(group repository.RuleGroupVersionView) RuleGroupVersionResponse {
+	return RuleGroupVersionResponse{
+		RuleGroupVersionID: group.ID, GroupCode: group.GroupCode, GroupName: group.GroupName,
+		Version: group.Version, LogicOperator: group.LogicOperator,
+		GroupScoreDeduction: group.GroupScoreDeduction, Status: group.Status,
+		NeedsVerify: group.NeedsVerify, RuleCount: group.RuleCount,
+		EnabledRuleCount: group.EnabledRuleCount, PublishedAt: group.PublishedAt,
+		PublishedBy: group.PublishedBy, DeprecatedAt: group.DeprecatedAt,
+		DeprecatedBy: group.DeprecatedBy, CreatedAt: group.CreatedAt,
+		UpdatedAt: group.UpdatedAt, UpdatedBy: group.UpdatedBy,
+	}
+}
+
+// NewRuleGroupVersionResponses 批量转换规则组版本。
+func NewRuleGroupVersionResponses(groups []repository.RuleGroupVersionView) []RuleGroupVersionResponse {
+	items := make([]RuleGroupVersionResponse, 0, len(groups))
+	for _, group := range groups {
+		items = append(items, NewRuleGroupVersionResponse(group))
+	}
+	return items
+}

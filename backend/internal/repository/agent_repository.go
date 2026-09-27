@@ -320,6 +320,46 @@ type AgentSnapshotRow struct {
 	ImageVersion        string
 }
 
+// ListAgentSnapshotsForOverview 返回监控视图用的 Agent 快照，**优先展示最近有心跳的 Agent**。
+//
+// 排序语义：`last_heartbeat_at DESC NULLS LAST, id DESC`。
+// 与巡检相反：监控页关心"当前谁在跑"，心跳最新的排前面；超过 limit 时被截断的是
+// 最久无心跳的（通常已 offline）历史 Agent，而不是正在运行的 Agent
+// （实测缺陷：按 id 升序 + limit 会导致活跃 Agent 被历史 Agent 挤出视图）。
+func (r *AgentRepository) ListAgentSnapshotsForOverview(ctx context.Context, tx pgx.Tx, tenantID int64, limit int) ([]AgentSnapshotRow, error) {
+	const query = `
+		SELECT id, agent_name, tenant_id, status, last_heartbeat_at,
+		       COALESCE(cpu_usage_percent, 0), COALESCE(memory_usage_mb, 0), COALESCE(memory_total_mb, 0),
+		       COALESCE(disk_usage_percent, 0), COALESCE(browser_process_count, 0),
+		       current_run_id, COALESCE(current_workflow_code, ''), COALESCE(image_version, '')
+		FROM agents
+		WHERE ($1 = 0 OR tenant_id = $1)
+		ORDER BY last_heartbeat_at DESC NULLS LAST, id DESC
+		LIMIT $2`
+	return r.scanAgentSnapshots(ctx, tx, query, tenantID, limit)
+}
+
+// ListAgentSnapshotsForSweep 返回巡检用的 Agent 快照，**优先覆盖需要状态迁移的对象**。
+//
+// 排序语义（修复实测缺陷）：`(status = 'offline')` 升序 → 未离线的排在前面；
+// 其次按 `last_heartbeat_at NULLS FIRST`（越久没心跳越先评估）；最后按 id 稳定排序。
+//
+// 为什么不能只 `ORDER BY id LIMIT n`：Agent 数量超过 limit 时（实测环境 538 个 Agent、
+// 其中 504 个已 offline），按 id 排序的窗口会被历史离线 Agent 占满，**新注册/活跃 Agent
+// 永远进不了巡检窗口**——心跳超时不会被置位，监控形同失效。
+func (r *AgentRepository) ListAgentSnapshotsForSweep(ctx context.Context, tx pgx.Tx, tenantID int64, limit int) ([]AgentSnapshotRow, error) {
+	const query = `
+		SELECT id, agent_name, tenant_id, status, last_heartbeat_at,
+		       COALESCE(cpu_usage_percent, 0), COALESCE(memory_usage_mb, 0), COALESCE(memory_total_mb, 0),
+		       COALESCE(disk_usage_percent, 0), COALESCE(browser_process_count, 0),
+		       current_run_id, COALESCE(current_workflow_code, ''), COALESCE(image_version, '')
+		FROM agents
+		WHERE ($1 = 0 OR tenant_id = $1)
+		ORDER BY (status = 'offline'), last_heartbeat_at ASC NULLS FIRST, id
+		LIMIT $2`
+	return r.scanAgentSnapshots(ctx, tx, query, tenantID, limit)
+}
+
 // ListAgentSnapshots 返回租户下全部 Agent 的监控快照（tenantID <= 0 表示全部，供巡检）。
 func (r *AgentRepository) ListAgentSnapshots(ctx context.Context, tx pgx.Tx, tenantID int64, limit int) ([]AgentSnapshotRow, error) {
 	const query = `
@@ -331,6 +371,12 @@ func (r *AgentRepository) ListAgentSnapshots(ctx context.Context, tx pgx.Tx, ten
 		WHERE ($1 = 0 OR tenant_id = $1)
 		ORDER BY id
 		LIMIT $2`
+	return r.scanAgentSnapshots(ctx, tx, query, tenantID, limit)
+}
+
+// scanAgentSnapshots 执行快照查询并扫描（两处查询共用，避免列与扫描顺序漂移）。
+func (r *AgentRepository) scanAgentSnapshots(ctx context.Context, tx pgx.Tx, query string,
+	tenantID int64, limit int) ([]AgentSnapshotRow, error) {
 	rows, err := tx.Query(ctx, query, tenantID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("查询 Agent 监控快照失败: %w", err)

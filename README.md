@@ -245,6 +245,8 @@ Agent 心跳超时置 offline。消息**先落库再发 MQ**，MQ 不可用时�
 | GET | `/api/v1/qc/rules/{rule_version_id}` | `qc_rule:view` | 规则版本详情（含 `sql_template` 与生命周期审计列） |
 | GET | `/api/v1/qc/rule-codes/{rule_code}/versions` | `qc_rule:view` | 同一编码的版本历史（新→旧，供变更历史时间线） |
 | GET | `/api/v1/qc/templates?status=&category=&keyword=&page=` | `qc_template:view` | 模板版本列表（含绑定规则数 `rule_count` 与 `asset_codes`） |
+| GET | `/api/v1/qc/rule-groups?status=&keyword=&page=` | `qc_rule_group:view` | 规则组版本列表（含成员数 `rule_count` 与启用数 `enabled_rule_count`） |
+| GET | `/api/v1/qc/rule-groups/{group_version_id}/rules` | `qc_rule_group:view` | 组成员规则（按组内 `rule_order` 排序） |
 
 **写路径（21 §二 状态机、§三 发布闸口）**：
 
@@ -313,6 +315,7 @@ Agent 心跳超时置 offline。消息**先落库再发 MQ**，MQ 不可用时�
 | 存储容错 | `src/utils/storage.ts` | localStorage 不可用（隐私模式/受限环境）时退回内存，不阻塞页面 |
 
 页面：`/login` 登录、`/dashboard` 工作台、`/batch/list` 采集批次、`/batch/:id` 批次详情、
+`/qc/groups` 规则组、`/qc/templates` 模板、
 `/system/users` 用户管理、`/system/roles` 角色与权限、`/system/orgs` 组织机构、`/system/dicts` 字典管理、
 `/system/tenants` 租户管理（仅平台管理员）、
 `/task/monitor` 任务监控、`/agent/list` Agent 监控、
@@ -334,6 +337,11 @@ Agent 心跳超时置 offline。消息**先落库再发 MQ**，MQ 不可用时�
 **封存/解封**按 `batch:seal` / `batch:unseal` 显示，封存前用 `sealReadiness` 前端预判
 （状态需 `capture_completed` 且无 `pending`/`leased`，不满足则禁用并提示原因，最终仍由后端闸口裁决）；
 解封原因必填；订阅 SSE `batch_progress` 实时刷新并提示进度阶段。
+
+**质控模板与规则组页**（`src/views/Qc/Templates.vue`、`src/views/Qc/RuleGroups.vue`，21 §二 / 25 §3.4）：
+模板列表（状态/关键字检索、绑定规则数与资产标签、发布/废弃信息、需复核标记）；
+规则组列表（逻辑运算、组扣分、成员数与启用数）+ 组成员抽屉（按组内顺序展示成员规则与状态）。
+两者当前为**只读**：模板编辑与闭包发布预览、规则组新建/编辑/发布属后续实现（页面内有提示条）。
 
 **质控规则页**（`src/api/qcConfig.ts`、`src/views/Qc/Rules.vue`、`src/views/Qc/RuleDetail.vue`、
 `src/components/DiffViewer.vue`，21 §二 / 25 §3.4 / 11 §4.3-§4.5）：
