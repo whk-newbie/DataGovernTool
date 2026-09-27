@@ -154,10 +154,11 @@ describe('状态标签覆盖（StatusTag 文案唯一来源）', () => {
     // 后台作业（03 §7.1）
     'queued',
     'retry_wait',
-    // 契约/规则版本（17/21）
+    // 契约（06 §十一：submitted/draft/review/published/deprecated）
+    'submitted',
+    'review',
     'published',
     'deprecated',
-    'in_review',
     // 质控问题（02 §5.11）
     'open',
     'resolved',

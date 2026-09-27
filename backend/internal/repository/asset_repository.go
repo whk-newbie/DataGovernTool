@@ -198,6 +198,64 @@ func (r *AssetRepository) ListContractVersions(ctx context.Context, tx pgx.Tx, a
 	return versions, rows.Err()
 }
 
+// ContractListRow 是契约列表行：版本 + 所属资产编码/名称（供审批与跨资产浏览）。
+type ContractListRow struct {
+	Version   entity.ContractVersion
+	AssetCode string
+	AssetName string
+}
+
+// ListContracts 按状态分页查询契约版本（status 为空表示不过滤），并带出所属资产编码/名称。
+//
+// 用途：契约变更审批页的"待审列表"（19 §二 asset:contract.review）与跨资产契约浏览。
+// 排序：待审/草稿按提交时间升序（先提交先审），其余按创建时间倒序（最新在前）。
+func (r *AssetRepository) ListContracts(ctx context.Context, tx pgx.Tx, status string, page, pageSize int) ([]ContractListRow, int64, error) {
+	const countQuery = `
+		SELECT COUNT(*)
+		FROM data_contract_versions v
+		JOIN data_assets a ON a.id = v.data_asset_id
+		WHERE ($1 = '' OR v.status = $1)`
+	var total int64
+	if err := tx.QueryRow(ctx, countQuery, status).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("统计契约列表失败: %w", err)
+	}
+
+	const query = `
+		SELECT v.id, v.data_asset_id, v.version, v.status, COALESCE(v.change_summary, ''),
+		       COALESCE(v.change_grade, ''), v.published_at, COALESCE(v.published_by, ''),
+		       v.deprecated_at, COALESCE(v.submitted_by, ''), v.submitted_at,
+		       COALESCE(v.reviewed_by, ''), v.reviewed_at, COALESCE(v.review_comment, ''),
+		       COALESCE(v.deprecated_by, ''), v.previous_version_id, v.created_at, v.updated_at,
+		       a.code, a.name
+		FROM data_contract_versions v
+		JOIN data_assets a ON a.id = v.data_asset_id
+		WHERE ($1 = '' OR v.status = $1)
+		ORDER BY CASE WHEN v.status IN ('in_review', 'draft') THEN v.created_at END ASC NULLS LAST,
+		         v.created_at DESC, v.id DESC
+		LIMIT $2 OFFSET $3`
+	rows, err := tx.Query(ctx, query, status, pageSize, (page-1)*pageSize)
+	if err != nil {
+		return nil, 0, fmt.Errorf("查询契约列表失败: %w", err)
+	}
+	defer rows.Close()
+
+	list := make([]ContractListRow, 0, pageSize)
+	for rows.Next() {
+		var row ContractListRow
+		version := &row.Version
+		if err := rows.Scan(&version.ID, &version.DataAssetID, &version.Version, &version.Status,
+			&version.ChangeSummary, &version.ChangeGrade, &version.PublishedAt, &version.PublishedBy,
+			&version.DeprecatedAt, &version.SubmittedBy, &version.SubmittedAt,
+			&version.ReviewedBy, &version.ReviewedAt, &version.ReviewComment,
+			&version.DeprecatedBy, &version.PreviousVersionID, &version.CreatedAt, &version.UpdatedAt,
+			&row.AssetCode, &row.AssetName); err != nil {
+			return nil, 0, fmt.Errorf("扫描契约列表失败: %w", err)
+		}
+		list = append(list, row)
+	}
+	return list, total, rows.Err()
+}
+
 // UpdateContractStatus 更新契约状态与生命周期元数据。
 func (r *AssetRepository) UpdateContractStatus(ctx context.Context, tx pgx.Tx, update entity.ContractStatusUpdate) (*entity.ContractVersion, error) {
 	const query = `

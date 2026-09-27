@@ -106,6 +106,7 @@ type ContractResponse struct {
 	ContractVersionID int64           `json:"contract_version_id"`
 	AssetID           int64           `json:"asset_id"`
 	AssetCode         string          `json:"asset_code,omitempty"`
+	AssetName         string          `json:"asset_name,omitempty"`
 	Version           string          `json:"version"`
 	Status            string          `json:"status"`
 	ChangeSummary     string          `json:"change_summary,omitempty"`
@@ -189,6 +190,15 @@ func NewContractResponse(version entity.ContractVersion, fields []contract.Field
 			})
 		}
 	}
+	return response
+}
+
+// NewContractListResponse 转换契约列表项：在契约版本基础上带出所属资产编码/名称，
+// 供审批页与跨资产浏览直接展示（避免前端逐条再查资产）。
+func NewContractListResponse(version entity.ContractVersion, assetCode, assetName string) ContractResponse {
+	response := NewContractResponse(version, nil)
+	response.AssetCode = assetCode
+	response.AssetName = assetName
 	return response
 }
 

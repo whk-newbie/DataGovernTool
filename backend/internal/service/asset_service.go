@@ -233,6 +233,21 @@ func (s *AssetService) SubmitContract(ctx context.Context, input SubmitContractI
 			return nil
 		}
 
+		// 版本号推进前先看"是否有未发布的版本占着版本号"。
+		//
+		// 原因（实现期补正）：版本号只从**已发布**版本推进（`FindLatestPublishedVersion`），
+		// 因此只要有未发布版本（submitted/draft/review），再次上报就会算出同一个版本号并撞唯一键，
+		// 用户看到的是"契约版本 1.0.0 已存在"——这句话没告诉他该做什么。
+		// 按 06 §十一 C-1（published 不可变、新变更一律新版本），正确路径是先把当前版本走完评审并发布。
+		if latest, latestErr := s.repo.FindLatestContractVersion(ctx, tx, asset.ID); latestErr == nil && latest != nil {
+			switch latest.Status {
+			case entity.ContractSubmitted, entity.ContractDraft, entity.ContractReview:
+				return apperr.Newf(apperr.CodeCommonConflict,
+					"资产 %s 存在未发布的契约版本 %s（%s）：请先完成评审并发布该版本，再上报新版本（06 §十一 C-1）",
+					asset.Code, latest.Version, latest.Status)
+			}
+		}
+
 		baseVersion := ""
 		if baseline != nil {
 			baseVersion = baseline.Version
@@ -619,6 +634,28 @@ func (s *AssetService) GetAsset(ctx context.Context, assetID int64) (*entity.Dat
 		return nil, nil, wrapNotFound(err, "资产不存在")
 	}
 	return asset, versions, nil
+}
+
+// ListContracts 按状态分页查询契约（status 为空表示全部），供审批页与契约浏览（19 §二）。
+//
+// 权限说明：查看用 `asset:view`；审批动作仍各自校验 `asset:contract.review`（在 handler 层）。
+func (s *AssetService) ListContracts(ctx context.Context, status string, page, pageSize int) ([]repository.ContractListRow, int64, error) {
+	var (
+		list  []repository.ContractListRow
+		total int64
+	)
+	err := database.WithTx(ctx, s.pool, database.PlatformScope(), func(tx pgx.Tx) error {
+		rows, count, err := s.repo.ListContracts(ctx, tx, strings.TrimSpace(status), page, pageSize)
+		if err != nil {
+			return err
+		}
+		list, total = rows, count
+		return nil
+	})
+	if err != nil {
+		return nil, 0, apperr.Wrap(apperr.CodeCommonInternal, "查询契约列表失败", err)
+	}
+	return list, total, nil
 }
 
 // GetContract 返回契约版本与其字段。

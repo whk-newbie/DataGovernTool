@@ -192,6 +192,26 @@ func (h *AssetHandler) ListContracts(c *gin.Context) {
 	dto.OK(c, dto.PageResult{Items: items, Total: int64(len(items)), Page: 1, PageSize: len(items)})
 }
 
+// ListAllContracts 处理 GET /api/v1/contracts（跨资产契约列表，19 §二）。
+//
+// 查询参数：status（可选：draft/in_review/published/deprecated；空=全部）、page、page_size。
+// 契约变更审批页用 `status=review` 取待审清单；查看权限为 asset:view，
+// 审批动作（approve/reject）另行校验 asset:contract.review。
+func (h *AssetHandler) ListAllContracts(c *gin.Context) {
+	page := parseIntDefault(c.Query("page"), 1)
+	pageSize := parseIntDefault(c.Query("page_size"), 20)
+	rows, total, err := h.assets.ListContracts(c.Request.Context(), c.Query("status"), page, pageSize)
+	if err != nil {
+		dto.Fail(c, err)
+		return
+	}
+	items := make([]dto.ContractResponse, 0, len(rows))
+	for _, row := range rows {
+		items = append(items, dto.NewContractListResponse(row.Version, row.AssetCode, row.AssetName))
+	}
+	dto.OK(c, dto.PageResult{Items: items, Total: total, Page: page, PageSize: pageSize})
+}
+
 // GetContract 处理 GET /api/v1/contracts/{contract_version_id}。
 func (h *AssetHandler) GetContract(c *gin.Context) {
 	contractID, ok := h.pathID(c, "contract_version_id")

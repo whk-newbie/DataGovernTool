@@ -127,6 +127,9 @@ func New(opts Options) *gin.Engine {
 		assetGroup.POST("/assets/:asset_id/verify-fields", middleware.RequirePermission("asset:view"), opts.AssetHandler.VerifyFields)
 
 		contractGroup := assetGroup.Group("/contracts")
+		// 跨资产契约列表（审批页待审清单：status=in_review）；查看权限 asset:view，
+		// 审批动作由 approve/reject 各自校验 asset:contract.review（19 §二）。
+		contractGroup.GET("", middleware.RequirePermission("asset:view"), opts.AssetHandler.ListAllContracts)
 		contractGroup.GET("/:contract_version_id", middleware.RequirePermission("asset:view"), opts.AssetHandler.GetContract)
 		contractGroup.POST("/:contract_version_id/review", middleware.RequirePermission("asset:contract.review"), opts.AssetHandler.ReviewContract)
 		contractGroup.POST("/:contract_version_id/approve", middleware.RequirePermission("asset:contract.review"), opts.AssetHandler.ApproveContract)

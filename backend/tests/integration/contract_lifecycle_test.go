@@ -503,3 +503,177 @@ func TestExtractDependenciesIntegration(t *testing.T) {
 		t.Fatalf("缺失字段不正确: %v", missing)
 	}
 }
+
+// TestListContractsForReview 覆盖契约审批页的"待审列表"（19 §二 asset:contract.review 的入口）。
+//
+// 场景：上报契约（人工发布模式 → 停在 draft）→ 送审（in_review）→
+// 列表按 status=in_review 能查到且带出资产编码/名称 → 驳回后从待审列表消失 →
+// 空状态筛选返回全部、分页总数与过滤一致。
+func TestListContractsForReview(t *testing.T) {
+	env := newAssetEnv(t, false)
+	ctx := context.Background()
+	actor := testActor()
+
+	assetCode := uniqueAssetCode(t, "it_review_list")
+	submitted, err := env.service.SubmitContract(ctx, service.SubmitContractInput{
+		AssetCode:     assetCode,
+		AssetName:     "待审列表用例",
+		ChangeSummary: "新增字段",
+		Fields:        []contract.Field{field("person_name", contract.TypeString)},
+		Actor:         actor,
+	})
+	if err != nil {
+		t.Fatalf("上报失败: %v", err)
+	}
+	contractID := submitted.ContractVersion.ID
+
+	// 草稿态：不在待审列表里。
+	pending, total, err := env.service.ListContracts(ctx, entity.ContractReview, 1, 20)
+	if err != nil {
+		t.Fatalf("查询待审契约失败: %v", err)
+	}
+	if containsContract(pending, contractID) {
+		t.Fatalf("draft 版本不应出现在待审列表（total=%d）", total)
+	}
+
+	// 送审 → 出现在待审列表，且带出资产编码/名称。
+	if _, err := env.service.ReviewContract(ctx, contractID, "开始复核", actor); err != nil {
+		t.Fatalf("送审失败: %v", err)
+	}
+	pending, total, err = env.service.ListContracts(ctx, entity.ContractReview, 1, 20)
+	if err != nil {
+		t.Fatalf("查询待审契约失败: %v", err)
+	}
+	row, found := findContract(pending, contractID)
+	if !found {
+		t.Fatalf("送审后应出现在待审列表（total=%d）", total)
+	}
+	if row.AssetCode != assetCode || row.AssetName == "" {
+		t.Fatalf("待审列表应带出资产编码/名称，实际 code=%q name=%q", row.AssetCode, row.AssetName)
+	}
+	if row.Version.ChangeSummary != "新增字段" {
+		t.Fatalf("变更说明未带出: %+v", row.Version)
+	}
+	if total < 1 {
+		t.Fatalf("待审总数应 ≥1，实际 %d", total)
+	}
+
+	// 驳回 → 从待审列表消失（回到 draft）。
+	if _, err := env.service.RejectContract(ctx, contractID, "字段命名不规范", actor); err != nil {
+		t.Fatalf("驳回失败: %v", err)
+	}
+	pending, _, err = env.service.ListContracts(ctx, entity.ContractReview, 1, 20)
+	if err != nil {
+		t.Fatalf("查询待审契约失败: %v", err)
+	}
+	if containsContract(pending, contractID) {
+		t.Fatal("驳回后不应再出现在待审列表")
+	}
+
+	// 不带状态筛选：返回全部，且能查到该版本（draft）。
+	all, totalAll, err := env.service.ListContracts(ctx, "", 1, 200)
+	if err != nil {
+		t.Fatalf("查询全部契约失败: %v", err)
+	}
+	if totalAll < 1 {
+		t.Fatalf("全部契约总数应 ≥1，实际 %d", totalAll)
+	}
+	if _, found := findContract(all, contractID); !found {
+		t.Fatal("不带状态筛选时应能查到该契约版本")
+	}
+
+	// 分页：page_size=1 时每页 1 条。
+	first, _, err := env.service.ListContracts(ctx, "draft", 1, 1)
+	if err != nil {
+		t.Fatalf("分页查询失败: %v", err)
+	}
+	if len(first) > 1 {
+		t.Fatalf("page_size=1 时最多返回 1 条，实际 %d", len(first))
+	}
+}
+
+// containsContract 判断列表中是否含指定契约版本。
+func containsContract(rows []repository.ContractListRow, contractVersionID int64) bool {
+	_, found := findContract(rows, contractVersionID)
+	return found
+}
+
+// findContract 在列表中查找指定契约版本。
+func findContract(rows []repository.ContractListRow, contractVersionID int64) (repository.ContractListRow, bool) {
+	for _, row := range rows {
+		if row.Version.ID == contractVersionID {
+			return row, true
+		}
+	}
+	return repository.ContractListRow{}, false
+}
+
+// TestSubmitWhileReviewPending 覆盖"评审中的版本阻塞新上报"的可操作报错（实现期补正）。
+//
+// 背景：版本号只从已发布版本推进，若上一版仍在 review，再次上报会撞唯一键并返回
+// "契约版本 x.y.z 已存在"——对用户没有指导意义。现在应明确提示"先批准或驳回"。
+func TestSubmitWhileReviewPending(t *testing.T) {
+	env := newAssetEnv(t, false)
+	ctx := context.Background()
+	actor := testActor()
+
+	assetCode := uniqueAssetCode(t, "it_pending_review")
+	// 首次上报：关闭自动发布时停在 draft（人工决定何时送审）。
+	first, err := env.service.SubmitContract(ctx, service.SubmitContractInput{
+		AssetCode: assetCode,
+		AssetName: "评审阻塞用例",
+		Fields:    []contract.Field{field("id_card", contract.TypeString)},
+		Actor:     actor,
+	})
+	if err != nil {
+		t.Fatalf("首次上报失败: %v", err)
+	}
+	if first.ContractVersion.Status != entity.ContractDraft {
+		t.Fatalf("关闭自动发布时应停在 draft，实际 %s", first.ContractVersion.Status)
+	}
+	// 送审 → review，构造"评审中"这一阻塞态。
+	if _, err := env.service.ReviewContract(ctx, first.ContractVersion.ID, "开始评审", actor); err != nil {
+		t.Fatalf("送审失败: %v", err)
+	}
+
+	// 评审期间再次上报：应给出可操作提示（而不是"版本已存在"）。
+	_, err = env.service.SubmitContract(ctx, service.SubmitContractInput{
+		AssetCode: assetCode,
+		AssetName: "评审阻塞用例",
+		Fields:    []contract.Field{field("id_card", contract.TypeString), field("person_name", contract.TypeString)},
+		Actor:     actor,
+	})
+	if err == nil {
+		t.Fatal("存在评审中版本时应拒绝新上报")
+	}
+	if !strings.Contains(err.Error(), "请先完成评审并发布") {
+		t.Fatalf("报错应给出可操作提示，实际: %v", err)
+	}
+
+	// 走完评审并发布后，版本号才能推进（06 §十一 C-1）。
+	reviewer := service.Actor{UserID: 3, Username: "qc_owner", TenantID: 1, RequestIP: "10.0.0.2", UserAgent: "integration-test"}
+	published, plan, err := env.service.ApproveContract(ctx, first.ContractVersion.ID, "字段已核对，同意发布", reviewer)
+	if err != nil {
+		t.Fatalf("批准发布失败: %v", err)
+	}
+	if published.Status != entity.ContractPublished || plan == nil {
+		t.Fatalf("批准后应为 published 且返回 DDL 计划，实际 status=%s plan=%+v", published.Status, plan)
+	}
+
+	// 已发布后再上报：应生成**新版本号**（而不是撞 1.0.0）。
+	second, err := env.service.SubmitContract(ctx, service.SubmitContractInput{
+		AssetCode: assetCode,
+		AssetName: "评审阻塞用例",
+		Fields: []contract.Field{
+			field("id_card", contract.TypeString),
+			field("person_name", contract.TypeString),
+		},
+		Actor: actor,
+	})
+	if err != nil {
+		t.Fatalf("发布后应可上报新版本: %v", err)
+	}
+	if second.ContractVersion.Version == published.Version {
+		t.Fatalf("新上报应推进版本号（旧 %s，新 %s）", published.Version, second.ContractVersion.Version)
+	}
+}

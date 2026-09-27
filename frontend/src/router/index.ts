@@ -168,6 +168,51 @@ export const layoutChildren: RouteRecordRaw[] = [
     component: () => import('@/views/Batch/Detail.vue'),
     meta: { title: '批次详情', menuGroup: '任务与批次', hidden: true, permission: 'batch:view' },
   },
+  // ---------- 数据资产与契约（25 §三「资产与契约」组；19 §二 asset:* 权限）----------
+  {
+    path: '/asset/contracts/review',
+    name: 'AssetContractReview',
+    component: () => import('@/views/Asset/ContractReview.vue'),
+    meta: {
+      title: '契约变更审批',
+      icon: 'Stamp',
+      menuGroup: '数据资产与契约',
+      permission: 'asset:view',
+    },
+  },
+  {
+    path: '/asset/list',
+    name: 'AssetList',
+    component: () => import('@/views/Asset/List.vue'),
+    meta: {
+      title: '数据资产',
+      icon: 'Coin',
+      menuGroup: '数据资产与契约',
+      permission: 'asset:view',
+    },
+  },
+  {
+    path: '/asset/:code',
+    name: 'AssetDetail',
+    component: () => import('@/views/Asset/Detail.vue'),
+    meta: {
+      title: '资产详情',
+      menuGroup: '数据资产与契约',
+      hidden: true,
+      permission: 'asset:view',
+    },
+  },
+  {
+    path: '/asset/:code/contracts',
+    name: 'AssetContracts',
+    component: () => import('@/views/Asset/Contracts.vue'),
+    meta: {
+      title: '契约版本管理',
+      menuGroup: '数据资产与契约',
+      hidden: true,
+      permission: 'asset:view',
+    },
+  },
   {
     path: '/qc/rules',
     name: 'QcRules',

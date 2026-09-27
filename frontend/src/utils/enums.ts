@@ -34,6 +34,22 @@ export const RULE_STATUS_LABELS: EnumLabels = {
   deprecated: '已停用',
 }
 
+/** 契约状态（06 §十一 唯一权威状态机）。 */
+export const CONTRACT_STATUS_LABELS: EnumLabels = {
+  submitted: '待解析',
+  draft: '草稿',
+  review: '评审中',
+  published: '已发布',
+  deprecated: '已停用',
+}
+
+/** 变更级别（06 §十二：兼容/不兼容策略）。 */
+export const CHANGE_GRADE_LABELS: EnumLabels = {
+  patch: '兼容（补丁）',
+  minor: '兼容（新增）',
+  major: '不兼容（需审批）',
+}
+
 /** 规则类型（05 号编译器支持的六类）。 */
 export const RULE_TYPE_LABELS: EnumLabels = {
   custom_sql: '自定义 SQL',
@@ -243,10 +259,13 @@ export const STATUS_TAG_META: Record<string, StatusTagMeta> = {
   sealing: { type: 'warning', label: '封存中' },
   sealed: { type: 'success', label: '已封存' },
   unsealed: { type: 'warning', label: '未封存' },
-  // 契约/规则版本（17/21）
-  in_review: { type: 'warning', label: '待审批' },
-  published: { type: 'success', label: '已发布' },
+  // 契约（06 §十一 状态机：submitted/draft/review/published/deprecated）
+  // 实现期修正：原写成 `in_review`，后端实际是 `review`——契约送审后在界面上会显示原始英文。
+  submitted: { type: 'info', label: '待解析' },
+  review: { type: 'warning', label: '评审中' },
+  // 规则/契约版本共用
   deprecated: { type: 'danger', label: '已停用' },
+  published: { type: 'success', label: '已发布' },
   // 规则包导入（12 §四）
   parsing: { type: 'primary', label: '解析中' },
   parsed: { type: 'primary', label: '已解析' },

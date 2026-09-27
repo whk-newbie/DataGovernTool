@@ -58,6 +58,8 @@ func TestNewRegistersRoutesWithoutPanic(t *testing.T) {
 		BatchHandler:     handler.NewBatchHandler(nil),
 		SystemHandler:    handler.NewSystemHandler(nil),
 		StreamHandler:    handler.NewStreamHandler(nil, nil),
+		// 资产与契约路由同样按"处理器非空才注册"fail-closed 装配，这里显式提供以覆盖注册断言。
+		AssetHandler: handler.NewAssetHandler(nil),
 	})
 	if engine == nil {
 		t.Fatal("路由构建不应返回 nil")
@@ -82,6 +84,12 @@ func TestNewRegistersRoutesWithoutPanic(t *testing.T) {
 		"/api/v1/system/dicts/1/entries",
 		"/api/v1/qc/templates",
 		"/api/v1/qc/runs",
+		// 资产与契约（19 §二）：资产列表/详情、跨资产契约列表（审批页待审清单）、单契约详情
+		"/api/v1/assets",
+		"/api/v1/assets/1",
+		"/api/v1/assets/1/contracts",
+		"/api/v1/contracts",
+		"/api/v1/contracts/1",
 	}
 	// 写路径路由（21 §二/§三）：同样只断言"已注册"（匿名请求得到 401 而非 gin 404）。
 	writePaths := []string{
