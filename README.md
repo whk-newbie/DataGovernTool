@@ -182,6 +182,8 @@ Agent 心跳超时置 offline。消息**先落库再发 MQ**，MQ 不可用时�
 | POST | `/api/v1/qc/packages/import` | `qc_package:import` | 上传并预览规则包（multipart `file` 或原始 YAML 包体） |
 | GET | `/api/v1/qc/packages/imports` / `{id}` | `qc_package:preview` | 导入批次列表 / 详情 |
 | POST | `/api/v1/qc/packages/imports/{id}/apply?preview_token=` | `qc_package:import` | 确认执行，落**草稿**规则/组/模板；`&async=true` 转为后台作业 |
+| GET | `/api/v1/qc/packages/imports/{id}/field-report` | `qc_package:preview` | 字段核验明细（含缺失字段/未同步资产清单） |
+| POST | `/api/v1/qc/packages/imports/{id}/recheck` | `qc_package:recheck` | **复核**：按当前已发布契约重新核验；通过才清 `needs_verify`（发布闸口放行），未通过返回缺失清单且**不清位** |
 | POST | `/api/v1/qc/packages/export` | `qc_package:export` | 导出已发布对象为 YAML 包（含字段依赖） |
 | GET | `/api/v1/qc/packages/exports` | `qc_package:export` | 导出作业列表 |
 
@@ -337,6 +339,11 @@ Agent 心跳超时置 offline。消息**先落库再发 MQ**，MQ 不可用时�
 **封存/解封**按 `batch:seal` / `batch:unseal` 显示，封存前用 `sealReadiness` 前端预判
 （状态需 `capture_completed` 且无 `pending`/`leased`，不满足则禁用并提示原因，最终仍由后端闸口裁决）；
 解封原因必填；订阅 SSE `batch_progress` 实时刷新并提示进度阶段。
+
+**导入批次复核页**（`src/views/Qc/PackageRecheck.vue`，`/qc/packages/import/:id`，12 §5.3.3）：
+展示批次核验结论与**缺失字段/未同步资产清单**（键为资产编码）+ 字段依赖表；「发起复核」按钮按
+`qc_package:recheck` 显示；复核为**重新核验**语义（先同步资产契约再复核），通过后提示清位的对象数，
+未通过则提示"标记保留、无法发布"。
 
 **质控模板与规则组页**（`src/views/Qc/Templates.vue`、`src/views/Qc/RuleGroups.vue`，21 §二 / 25 §3.4）：
 模板列表（状态/关键字检索、绑定规则数与资产标签、发布/废弃信息、需复核标记）；
