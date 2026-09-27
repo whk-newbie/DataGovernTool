@@ -64,6 +64,17 @@ export const layoutChildren: RouteRecordRaw[] = [
     },
   },
   {
+    path: '/agent/list',
+    name: 'AgentList',
+    component: () => import('@/views/Agent/List.vue'),
+    meta: {
+      title: 'Agent 监控',
+      icon: 'Cpu',
+      menuGroup: 'Agent 与系统',
+      permission: 'agent:view',
+    },
+  },
+  {
     path: '/system/task-logs',
     name: 'SystemTaskLogs',
     component: () => import('@/views/System/TaskLogs.vue'),
