@@ -247,9 +247,16 @@ Agent 心跳超时置 offline。消息**先落库再发 MQ**，MQ 不可用时�
 | 状态色板 | `src/components/StatusTag.vue` | 任务/批次/run/契约/版本/作业/Agent/问题状态统一色板，未登记状态回落中性色 |
 | 存储容错 | `src/utils/storage.ts` | localStorage 不可用（隐私模式/受限环境）时退回内存，不阻塞页面 |
 
-页面：`/login` 登录、`/dashboard` 工作台、`/task/monitor` 任务监控、`/agent/list` Agent 监控、`/qc/runs` 质控运行、
+页面：`/login` 登录、`/dashboard` 工作台、`/task/monitor` 任务监控、`/agent/list` Agent 监控、
+`/qc/packages/import` 规则包导入向导、`/qc/runs` 质控运行、
 `/qc/runs/:id/result` 质控结果、`/qc/issues` 质控问题、`/system/health` 系统健康、
 `/system/task-logs` 运行日志检索、`/profile` 个人中心、`/403`、`/404`。
+
+**规则包导入向导**（`src/api/qcPackage.ts`、`src/views/Qc/PackageImport.vue`、`src/views/Qc/wizard.ts`，12 §5.5 / 25 §3.4）：
+上传即预览（multipart 或原始包体）→ 展示解析/静态校验/字段核验结论与冲突分析（绿=新建、黄=新版本）+
+缺失字段清单 → 策略开关（严格字段核验、允许部分导入、异步执行）→ 确认执行（预览令牌 30 分钟，页面实时倒计时）
+→ 进度（SSE `pkg_import_progress` + 作业状态轮询兜底）→ 结果与批次回看；另提供「导出当前包」以便往返验证。
+历史批次不含预览令牌，仅可回看结论，再次执行需重新上传预览。
 
 **Agent 监控与管理**（`src/api/agent.ts`、`src/views/Agent/List.vue`，09 §5 / 16 §3 / 25 §3.6）：
 列表展示状态、镜像、CPU/内存/磁盘、心跳年龄与实时告警（订阅 SSE `agent_status` 自动刷新）；
