@@ -207,6 +207,23 @@ Agent 心跳超时置 offline。消息**先落库再发 MQ**，MQ 不可用时�
 `pkg_import_progress`、`batch_progress`（Redis Pub/Sub，租户隔离频道 `sse:{tenant}:{channel}`）。
 服务端心跳 15s、空闲 60s 回收；`/metrics` 输出业务指标（质控运行/问题、任务下发、Agent 心跳、日志归档、SSE 连接与事件）。
 
+## 已实现接口（M7：系统管理）
+
+| 方法 | 路径 | 权限 | 说明 |
+| --- | --- | --- | --- |
+| GET | `/api/v1/system/users?keyword=&is_active=&page=` | `system:user.manage` | 用户列表（**含角色聚合与机构范围**；平台管理员跨租户） |
+| PATCH | `/api/v1/system/users/{user_id}/status` | `system:user.manage` | 启停用户（**平台管理员账号不可停用**，避免把平台锁死） |
+| GET | `/api/v1/system/roles?platform_only=` | `system:role.manage` | 角色列表（含权限点与绑定用户数） |
+| PUT | `/api/v1/system/roles/{role_id}/permissions` | `system:role.manage` | 替换角色权限点（**未知编码拒绝**；平台级角色仅平台管理员可改；空集合=清空） |
+| GET | `/api/v1/system/permissions` | `system:role.manage` | 权限点目录（65 项，按 `group_code` 分组，供授权界面） |
+| GET | `/api/v1/system/tenants` | `system:tenant.manage` | 租户列表（**仅平台管理员**，含有效成员数与绑定资产数） |
+| GET | `/api/v1/system/orgs` | `org:view` | 组织单元（含层级/类型/成员数） |
+| GET | `/api/v1/system/dicts?keyword=` | `dictionary:view` | 字典列表（含条目数） |
+| GET | `/api/v1/system/dicts/{dict_id}/entries` | `dictionary:view` | 字典条目（含租户归属校验，越权返回 404） |
+
+启停用户与角色授权都会写审计（`system.user.enable|disable`、`system.role.grant`，11 §4.2）。
+未实现：用户/租户创建、组织与字典编辑、机构范围分配。
+
 ## 已实现接口（M7：采集批次）
 
 | 方法 | 路径 | 权限 | 说明 |

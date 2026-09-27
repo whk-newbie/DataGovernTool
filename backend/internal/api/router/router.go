@@ -54,6 +54,8 @@ type Options struct {
 	JobHandler *handler.JobHandler
 	// BatchHandler 提供采集批次查询与封存/解封（18 §3.2）。
 	BatchHandler *handler.BatchHandler
+	// SystemHandler 提供系统管理（用户/角色/权限点/租户/组织/字典，25 §3.6）。
+	SystemHandler *handler.SystemHandler
 	// Audit 为写操作记录 HTTP 级审计（11 §4.2）。
 	Audit middleware.AuditRecorder
 }
@@ -208,6 +210,20 @@ func New(opts Options) *gin.Engine {
 		batchGroup.GET("/batches/:batch_id", middleware.RequirePermission("batch:view"), opts.BatchHandler.Get)
 		batchGroup.POST("/batches/:batch_id/seal", middleware.RequirePermission("batch:seal"), opts.BatchHandler.Seal)
 		batchGroup.POST("/batches/:batch_id/unseal", middleware.RequirePermission("batch:unseal"), opts.BatchHandler.Unseal)
+	}
+
+	// 19 §五/§六、25 §3.6：系统管理（用户/角色/权限点/租户/组织/字典）。
+	if opts.SystemHandler != nil && opts.Auth != nil {
+		systemGroup := apiV1.Group("/system", middleware.AuthMiddleware(opts.Auth))
+		systemGroup.GET("/users", middleware.RequirePermission("system:user.manage"), opts.SystemHandler.ListUsers)
+		systemGroup.PATCH("/users/:user_id/status", middleware.RequirePermission("system:user.manage"), opts.SystemHandler.UpdateUserStatus)
+		systemGroup.GET("/roles", middleware.RequirePermission("system:role.manage"), opts.SystemHandler.ListRoles)
+		systemGroup.PUT("/roles/:role_id/permissions", middleware.RequirePermission("system:role.manage"), opts.SystemHandler.UpdateRolePermissions)
+		systemGroup.GET("/permissions", middleware.RequirePermission("system:role.manage"), opts.SystemHandler.ListPermissions)
+		systemGroup.GET("/tenants", middleware.RequirePermission("system:tenant.manage"), opts.SystemHandler.ListTenants)
+		systemGroup.GET("/orgs", middleware.RequirePermission("org:view"), opts.SystemHandler.ListOrgUnits)
+		systemGroup.GET("/dicts", middleware.RequirePermission("dictionary:view"), opts.SystemHandler.ListDictionaries)
+		systemGroup.GET("/dicts/:dict_id/entries", middleware.RequirePermission("dictionary:view"), opts.SystemHandler.ListDictionaryEntries)
 	}
 
 	// M3：用户面任务编排与 Agent 管理

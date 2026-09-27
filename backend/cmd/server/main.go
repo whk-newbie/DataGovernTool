@@ -102,7 +102,7 @@ func run(configPath string) error {
 
 	// M1：认证与审计装配。依赖不可用时对应路由不注册（fail-closed，不降级为无鉴权）。
 	metricsInstance := metrics.New()
-	authHandler, auditHandler, assetHandler, taskHandler, agentHandler, qcHandler, taskLogHandler, fillHandler, packageHandler, streamHandler, jobHandler, batchHandler, monitorService, taskLogService, tokenManager, auditService, agentAuth, jobExecutor := buildAuthStack(cfg, log, postgres, pgErr, redisClient, mongoClient, metricsInstance, redisErr)
+	authHandler, auditHandler, assetHandler, taskHandler, agentHandler, qcHandler, taskLogHandler, fillHandler, packageHandler, streamHandler, jobHandler, batchHandler, systemHandler, monitorService, taskLogService, tokenManager, auditService, agentAuth, jobExecutor := buildAuthStack(cfg, log, postgres, pgErr, redisClient, mongoClient, metricsInstance, redisErr)
 
 	var auditRecorder middleware.AuditRecorder
 	if auditService != nil {
@@ -128,6 +128,7 @@ func run(configPath string) error {
 		StreamHandler:    streamHandler,
 		JobHandler:       jobHandler,
 		BatchHandler:     batchHandler,
+		SystemHandler:    systemHandler,
 		Audit:            auditRecorder,
 	})
 
@@ -248,17 +249,17 @@ func buildAuthStack(
 	mongoClient *database.Mongo,
 	metricsInstance *metrics.Metrics,
 	redisErr error,
-) (*handler.AuthHandler, *handler.AuditHandler, *handler.AssetHandler, *handler.TaskHandler, *handler.AgentHandler, *handler.QcHandler, *handler.TaskLogHandler, *handler.FillHandler, *handler.QcPackageHandler, *handler.StreamHandler, *handler.JobHandler, *handler.BatchHandler, *service.AgentMonitorService, *service.TaskLogService, *token.Manager, *service.AuditService, *service.AgentAuthService, *executor.JobExecutor) {
+) (*handler.AuthHandler, *handler.AuditHandler, *handler.AssetHandler, *handler.TaskHandler, *handler.AgentHandler, *handler.QcHandler, *handler.TaskLogHandler, *handler.FillHandler, *handler.QcPackageHandler, *handler.StreamHandler, *handler.JobHandler, *handler.BatchHandler, *handler.SystemHandler, *service.AgentMonitorService, *service.TaskLogService, *token.Manager, *service.AuditService, *service.AgentAuthService, *executor.JobExecutor) {
 	if pgErr != nil || postgres == nil || postgres.Pool == nil {
 		log.Warn("PostgreSQL 不可用，M1 认证与审计路由未启用")
-		return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
+		return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
 	}
 
 	resolver := secret.Resolver{AllowLiteral: cfg.Server.Mode == "debug"}
 	rawSecret, err := resolver.Resolve(cfg.Auth.JWT.SecretRef)
 	if err != nil {
 		log.Error("JWT 密钥不可用，M1 认证路由未启用", slog.String("secret_ref", cfg.Auth.JWT.SecretRef), slog.Any("error", err))
-		return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
+		return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
 	}
 	tokenManager, err := token.NewManager(token.Config{
 		Issuer:     cfg.Auth.JWT.Issuer,
@@ -268,7 +269,7 @@ func buildAuthStack(
 	})
 	if err != nil {
 		log.Error("JWT 配置非法，M1 认证路由未启用", slog.Any("error", err))
-		return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
+		return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
 	}
 
 	identityRepo := repository.NewIdentityRepository()
@@ -323,6 +324,9 @@ func buildAuthStack(
 		metricsInstance, cfg.Alerts, log)
 	agentAuthService.SetMonitor(monitorService)
 
+	// 19 §五/§六：系统管理（用户/角色/权限点/租户/组织/字典）。
+	systemService := service.NewSystemService(postgres.Pool, repository.NewSystemRepository(), auditService, log)
+
 	// 18 §3.2：采集批次查询与封存/解封（封存后写审计并推送 batch_progress）。
 	batchService := service.NewBatchService(postgres.Pool, repository.NewBatchRepository(), auditService, sseService, log)
 
@@ -347,6 +351,7 @@ func buildAuthStack(
 		handler.NewStreamHandler(sseService, taskLogService),
 		handler.NewJobHandler(jobService),
 		handler.NewBatchHandler(batchService),
+		handler.NewSystemHandler(systemService),
 		monitorService,
 		taskLogService,
 		tokenManager,

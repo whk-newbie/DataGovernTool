@@ -55,6 +55,7 @@ func TestNewRegistersRoutesWithoutPanic(t *testing.T) {
 		QcPackageHandler: handler.NewQcPackageHandler(nil, nil),
 		JobHandler:       handler.NewJobHandler(nil),
 		BatchHandler:     handler.NewBatchHandler(nil),
+		SystemHandler:    handler.NewSystemHandler(nil),
 		StreamHandler:    handler.NewStreamHandler(nil, nil),
 	})
 	if engine == nil {
@@ -69,6 +70,13 @@ func TestNewRegistersRoutesWithoutPanic(t *testing.T) {
 		"/api/v1/qc/rule-codes/R_ANY/versions",
 		"/api/v1/batches",
 		"/api/v1/batches/1",
+		"/api/v1/system/users",
+		"/api/v1/system/roles",
+		"/api/v1/system/permissions",
+		"/api/v1/system/tenants",
+		"/api/v1/system/orgs",
+		"/api/v1/system/dicts",
+		"/api/v1/system/dicts/1/entries",
 		"/api/v1/qc/templates",
 		"/api/v1/qc/runs",
 	}
