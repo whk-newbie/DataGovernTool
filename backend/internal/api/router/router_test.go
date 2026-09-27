@@ -91,20 +91,34 @@ func TestNewRegistersRoutesWithoutPanic(t *testing.T) {
 		"/api/v1/contracts",
 		"/api/v1/contracts/1",
 	}
+	// Agent 管理（16 §四）：注册签发 / 凭证轮换 / 吊销（POST 均注册在 taskGroup 下）。
+	agentPaths := []string{
+		"/api/v1/agents/enrollment",
+		"/api/v1/agents/1/rotate",
+		"/api/v1/agents/1/revoke",
+	}
+	paths = append(paths, agentPaths...)
 	// 写路径路由（21 §二/§三）：同样只断言"已注册"（匿名请求得到 401 而非 gin 404）。
-	writePaths := []string{
+	paths = append(paths,
 		"/api/v1/qc/rules/1/draft",
 		"/api/v1/qc/rules/1/publish",
 		"/api/v1/qc/rules/1/deprecate",
-	}
-	paths = append(paths, writePaths...)
+	)
 	for _, path := range paths {
-		request := httptest.NewRequest(http.MethodGet, path, nil)
-		recorder := httptest.NewRecorder()
-		engine.ServeHTTP(recorder, request)
-		// 写路径只有 PUT/POST：GET 会命中 404/405，故只对读路径断言"非 gin 404 文案"。
-		if recorder.Code == http.StatusNotFound && strings.Contains(recorder.Body.String(), "404 page not found") &&
-			!contains(writePaths, path) {
+		// 用多种方法探测：不同路由注册的方法不同（GET/PUT/POST），
+		// 只要有一种方法不返回 gin 的 404 页面，就说明该路径已注册。
+		registered := false
+		for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut} {
+			request := httptest.NewRequest(method, path, nil)
+			recorder := httptest.NewRecorder()
+			engine.ServeHTTP(recorder, request)
+			if recorder.Code == http.StatusNotFound && strings.Contains(recorder.Body.String(), "404 page not found") {
+				continue
+			}
+			registered = true
+			break
+		}
+		if !registered {
 			t.Fatalf("路由未注册: %s", path)
 		}
 	}

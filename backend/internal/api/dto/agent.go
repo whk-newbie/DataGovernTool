@@ -231,6 +231,14 @@ type RevokeAgentRequest struct {
 	Reason   string `json:"reason" binding:"max=500"`
 }
 
+// RotateCredentialRequest 是 POST /api/v1/agents/{agent_id}/rotate 请求体（16 §四）。
+//
+// tenant_id 必填：管理端可能跨租户查看（平台管理员），显式传入避免误轮换其它租户的 Agent。
+type RotateCredentialRequest struct {
+	TenantID int64  `json:"tenant_id" binding:"required"`
+	Reason   string `json:"reason" binding:"max=500"`
+}
+
 // TaskSpecView 是任务规格的 DTO 形态（与 service.TaskSpec 结构一致，由 handler 转换）。
 type TaskSpecView struct {
 	TaskName string         `json:"task_name"`

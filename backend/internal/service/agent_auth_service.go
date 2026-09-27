@@ -296,6 +296,79 @@ func (s *AgentAuthService) Revoke(ctx context.Context, input RevokeInput) error 
 	return nil
 }
 
+// RotateCredentialInput 是凭证轮换入参（16 §四）。
+type RotateCredentialInput struct {
+	AgentID  int64
+	TenantID int64
+	Actor    Actor
+}
+
+// RotateCredentialResult 是轮换结果：**明文仅此一次返回**（与注册一致）。
+type RotateCredentialResult struct {
+	AgentID      int64     `json:"agent_id"`
+	AgentName    string    `json:"agent_name"`
+	APIKey       string    `json:"api_key"`
+	APIKeyPrefix string    `json:"api_key_prefix"`
+	AuthType     string    `json:"auth_type"`
+	ExpiresAt    time.Time `json:"expires_at"`
+}
+
+// RotateCredential 轮换 Agent 凭证（16 §四：Token 90 天轮换 + 管理端 regenerate）。
+//
+// 语义：
+//   - 生成新的 per-agent API Key，写库后**旧 Key 立即失效**（库里只存哈希，无法保留双活）；
+//   - Agent 侧需重新拉取凭证（重启并注入新的 DGP_API_KEY），期间该 Agent 无法领取任务；
+//   - 已吊销的 Agent 不可轮换（吊销为终态，需重新签发注册码）；
+//   - 全过程写审计（动作 `agents.rotate`），明文 Key 不落日志。
+func (s *AgentAuthService) RotateCredential(ctx context.Context, input RotateCredentialInput) (*RotateCredentialResult, error) {
+	if input.AgentID <= 0 || input.TenantID <= 0 {
+		return nil, apperr.New(apperr.CodeCommonInvalidArgument, "缺少 agent_id 或租户上下文")
+	}
+	ttl := s.cfg.Agent.TokenTTL
+	if ttl <= 0 {
+		ttl = 90 * 24 * time.Hour
+	}
+	apiKey, apiPrefix, apiHash, err := newCredential(apiKeyPrefix)
+	if err != nil {
+		return nil, apperr.Wrap(apperr.CodeCommonInternal, "生成 API Key 失败", err)
+	}
+	expiresAt := time.Now().Add(ttl)
+
+	result := &RotateCredentialResult{
+		AgentID: input.AgentID, APIKey: apiKey, APIKeyPrefix: apiPrefix,
+		AuthType: entity.AgentAuthToken, ExpiresAt: expiresAt,
+	}
+	err = database.WithTx(ctx, s.pool, database.PlatformScope(), func(tx pgx.Tx) error {
+		agent, err := s.repo.FindAgentByID(ctx, tx, input.AgentID)
+		if err != nil {
+			return err
+		}
+		if agent.TenantID != input.TenantID {
+			return apperr.New(apperr.CodePermissionDenied, "Agent 不属于当前租户")
+		}
+		if agent.IsRevoked() {
+			return apperr.New(apperr.CodeCommonConflict, "Agent 已吊销，不能轮换凭证：请重新签发注册码并注册")
+		}
+		result.AgentName = agent.AgentName
+		return s.repo.RotateAgentCredential(ctx, tx, input.AgentID, input.TenantID, apiHash, apiPrefix, expiresAt)
+	})
+	if err != nil {
+		if errors.Is(err, repository.ErrNotFound) {
+			return nil, apperr.New(apperr.CodeCommonNotFound, "Agent 不存在")
+		}
+		if apperr.CodeOf(err) != apperr.CodeCommonInternal {
+			return nil, err
+		}
+		return nil, apperr.Wrap(apperr.CodeCommonInternal, "轮换 Agent 凭证失败", err)
+	}
+	s.log.Info("Agent 凭证已轮换",
+		slog.Int64("agent_id", result.AgentID),
+		slog.String("agent", result.AgentName),
+		slog.String("by", input.Actor.Username),
+	)
+	return result, nil
+}
+
 // HeartbeatInput 是心跳输入（14 §4.6）。
 type HeartbeatInput struct {
 	Status       string

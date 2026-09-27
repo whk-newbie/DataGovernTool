@@ -152,6 +152,17 @@ export const layoutChildren: RouteRecordRaw[] = [
     },
   },
   {
+    path: '/agent/manage',
+    name: 'AgentManage',
+    component: () => import('@/views/Agent/Manage.vue'),
+    meta: {
+      title: 'Agent 管理',
+      icon: 'Key',
+      menuGroup: 'Agent 与系统',
+      permission: 'agent:view',
+    },
+  },
+  {
     path: '/agent/:id',
     name: 'AgentDetail',
     component: () => import('@/views/Agent/Detail.vue'),

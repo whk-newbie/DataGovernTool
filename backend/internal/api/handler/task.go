@@ -194,6 +194,32 @@ func (h *TaskHandler) RevokeAgent(c *gin.Context) {
 	dto.OK(c, gin.H{"status": "revoked", "agent_id": agentID})
 }
 
+// RotateAgentCredential 处理 POST /api/v1/agents/{agent_id}/rotate（16 §四 凭证轮换）。
+//
+// 返回的 api_key **仅此一次**下发（库里只存哈希）；旧 Key 在本次调用后立即失效，
+// Agent 侧需重启并注入新的 DGP_API_KEY。
+func (h *TaskHandler) RotateAgentCredential(c *gin.Context) {
+	agentID, ok := h.pathID(c, "agent_id")
+	if !ok {
+		return
+	}
+	var req dto.RotateCredentialRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		dto.FailWithCode(c, apperr.CodeCommonInvalidArgument, "请求体非法: "+err.Error())
+		return
+	}
+	result, err := h.auth.RotateCredential(c.Request.Context(), service.RotateCredentialInput{
+		AgentID:  agentID,
+		TenantID: req.TenantID,
+		Actor:    actorFrom(c),
+	})
+	if err != nil {
+		dto.Fail(c, err)
+		return
+	}
+	dto.OK(c, result)
+}
+
 // pathID 解析路径参数中的正整数 id（与 AssetHandler 同款语义）。
 func (h *TaskHandler) pathID(c *gin.Context, name string) (int64, bool) {
 	raw := c.Param(name)

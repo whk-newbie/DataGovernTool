@@ -196,6 +196,28 @@ func (r *AgentRepository) RevokeAgent(ctx context.Context, tx pgx.Tx, agentID, t
 	return nil
 }
 
+// RotateAgentCredential 轮换 Agent 凭证：写入新的 API Key 哈希/前缀/过期时间（16 §四 轮换）。
+//
+// 约束：已吊销（revoked_at 非空）的 Agent 不允许轮换——吊销是终态，需重新签发注册码注册。
+// 说明：轮换**不**返回旧凭证明文（库里只有哈希），因此旧 Key 在本次更新后立即失效。
+func (r *AgentRepository) RotateAgentCredential(ctx context.Context, tx pgx.Tx, agentID, tenantID int64,
+	apiKeyHash, apiKeyPrefix string, expiresAt time.Time) error {
+	const query = `
+		UPDATE agents
+		SET api_key_hash = $3, api_key_prefix = $4, api_key_expires_at = $5,
+		    auth_type = 'token', revoked_at = NULL, revoked_by = NULL, revoke_reason = NULL,
+		    updated_at = NOW()
+		WHERE id = $1 AND tenant_id = $2 AND revoked_at IS NULL`
+	tag, err := tx.Exec(ctx, query, agentID, tenantID, apiKeyHash, apiKeyPrefix, expiresAt)
+	if err != nil {
+		return fmt.Errorf("轮换 Agent 凭证失败: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // ListStaleAgents 返回心跳超时的在线 Agent（收敛巡检用，14 §4.8 / 09 §6）。
 func (r *AgentRepository) ListStaleAgents(ctx context.Context, tx pgx.Tx, timeout time.Duration, limit int) ([]entity.Agent, error) {
 	const query = `SELECT ` + agentColumns + `

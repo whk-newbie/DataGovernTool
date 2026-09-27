@@ -8,6 +8,7 @@ package integration
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -955,4 +956,66 @@ func derefString(value *string) string {
 		return ""
 	}
 	return *value
+}
+
+// TestRotateAgentCredential 覆盖 16 §四 凭证轮换：旧 Key 立即失效、新 Key 可用、
+// 已吊销 Agent 不可轮换（吊销为终态）。
+func TestRotateAgentCredential(t *testing.T) {
+	env := newM3Env(t)
+	ctx := context.Background()
+
+	agent, oldKey := env.registerAgent(ctx, t, 1, uniqueCode("agent_rotate"))
+
+	// 轮换前：旧 Key 可解析出 Agent 身份。
+	if resolved, err := env.agentAuth.AuthenticateAgent(ctx, oldKey); err != nil || resolved.ID != agent.ID {
+		t.Fatalf("轮换前旧 Key 应可用: agent=%v err=%v", resolved, err)
+	}
+
+	rotated, err := env.agentAuth.RotateCredential(ctx, service.RotateCredentialInput{
+		AgentID: agent.ID, TenantID: 1, Actor: testActor(),
+	})
+	if err != nil {
+		t.Fatalf("轮换失败: %v", err)
+	}
+	if rotated.APIKey == "" || rotated.APIKeyPrefix == "" || rotated.APIKey == oldKey {
+		t.Fatalf("轮换应返回新的明文 Key 与前缀：%+v", rotated)
+	}
+	if rotated.AgentName != agent.AgentName {
+		t.Fatalf("轮换结果应带 Agent 名称，实际 %q", rotated.AgentName)
+	}
+	if !rotated.ExpiresAt.After(time.Now()) {
+		t.Fatalf("新凭证过期时间应晚于当前时间，实际 %s", rotated.ExpiresAt)
+	}
+
+	// 旧 Key 立即失效（库里只存哈希，无法双活）。
+	if _, err := env.agentAuth.AuthenticateAgent(ctx, oldKey); err == nil {
+		t.Fatal("轮换后旧 Key 应立即失效")
+	}
+	// 新 Key 可用且指向同一 Agent。
+	resolved, err := env.agentAuth.AuthenticateAgent(ctx, rotated.APIKey)
+	if err != nil {
+		t.Fatalf("轮换后新 Key 应可用: %v", err)
+	}
+	if resolved.ID != agent.ID {
+		t.Fatalf("新 Key 应对应同一 Agent：期望 %d，实际 %d", agent.ID, resolved.ID)
+	}
+
+	// 跨租户轮换被拒（防越权改他租户 Agent 凭证）。
+	if _, err := env.agentAuth.RotateCredential(ctx, service.RotateCredentialInput{
+		AgentID: agent.ID, TenantID: 999, Actor: testActor(),
+	}); err == nil {
+		t.Fatal("跨租户轮换应被拒")
+	}
+
+	// 吊销后不可轮换。
+	if err := env.agentAuth.Revoke(ctx, service.RevokeInput{
+		AgentID: agent.ID, TenantID: 1, Reason: "轮换用例收尾", Actor: testActor(),
+	}); err != nil {
+		t.Fatalf("吊销失败: %v", err)
+	}
+	if _, err := env.agentAuth.RotateCredential(ctx, service.RotateCredentialInput{
+		AgentID: agent.ID, TenantID: 1, Actor: testActor(),
+	}); err == nil || !strings.Contains(err.Error(), "已吊销") {
+		t.Fatalf("已吊销 Agent 不应可轮换，实际: %v", err)
+	}
 }

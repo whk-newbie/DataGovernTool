@@ -245,6 +245,8 @@ func New(opts Options) *gin.Engine {
 		// 注册码在 Agent 存在之前签发（绑定 tenant_id + agent_name），故不挂 agent_id 路径参数。
 		taskGroup.POST("/agents/enrollment", middleware.RequirePermission("agent:register"), opts.TaskHandler.CreateEnrollment)
 		taskGroup.POST("/agents/:agent_id/revoke", middleware.RequirePermission("agent:revoke"), opts.TaskHandler.RevokeAgent)
+		// 凭证轮换（16 §四：管理端 regenerate）——属"管理"动作，故要求 agent:manage。
+		taskGroup.POST("/agents/:agent_id/rotate", middleware.RequirePermission("agent:manage"), opts.TaskHandler.RotateAgentCredential)
 		if opts.AgentHandler != nil {
 			// 09 §5：Agent 监控视图与资源曲线。
 			taskGroup.GET("/agents/monitor", middleware.RequirePermission("agent:view"), opts.AgentHandler.Overview)
