@@ -169,40 +169,43 @@ func New(opts Options) *gin.Engine {
 		if opts.StreamHandler != nil {
 			logGroup.GET("/task-logs/export", middleware.RequirePermission("task_log:export"), opts.StreamHandler.ExportTaskLogs)
 		}
-		// M5：回填（补救）闭环（03 §6）
-		if opts.FillHandler != nil {
-			fillGroup := apiV1.Group("", middleware.AuthMiddleware(opts.Auth))
-			fillGroup.POST("/fill/batches", middleware.RequirePermission("qc_issue:resolve"), opts.FillHandler.CreateBatch)
-			fillGroup.GET("/fill/batches", middleware.RequirePermission("qc_issue:view"), opts.FillHandler.ListBatches)
-			fillGroup.GET("/fill/batches/:batch_id", middleware.RequirePermission("qc_issue:view"), opts.FillHandler.GetBatch)
-			fillGroup.POST("/fill/batches/:batch_id/values", middleware.RequirePermission("qc_issue:resolve"), opts.FillHandler.SubmitValues)
-			fillGroup.POST("/fill/batches/:batch_id/execute", middleware.RequirePermission("qc_issue:resolve"), opts.FillHandler.ExecuteFill)
-			fillGroup.POST("/fill/batches/:batch_id/recheck", middleware.RequirePermission("qc_run:execute"), opts.FillHandler.Recheck)
-		}
-		// M6：SSE 统一网关（24 §6.1）——ticket 鉴权 + 频道订阅
-		if opts.StreamHandler != nil {
-			streamGroup := apiV1.Group("/stream", middleware.AuthMiddleware(opts.Auth))
-			streamGroup.GET("/ticket", opts.StreamHandler.IssueTicket)
-			// 订阅端点用 ticket 鉴权，故不挂 AuthMiddleware（EventSource 无法带 Header）。
-			apiV1.GET("/stream/:channel", opts.StreamHandler.Stream)
-		}
+	}
 
-		// M5：规则包导入导出（12 §四/§5）
-		if opts.QcPackageHandler != nil {
-			packageGroup := apiV1.Group("", middleware.AuthMiddleware(opts.Auth))
-			packageGroup.POST("/qc/packages/import", middleware.RequirePermission("qc_package:import"), opts.QcPackageHandler.PreviewImport)
-			packageGroup.GET("/qc/packages/imports", middleware.RequirePermission("qc_package:preview"), opts.QcPackageHandler.ListImports)
-			packageGroup.GET("/qc/packages/imports/:import_batch_id", middleware.RequirePermission("qc_package:preview"), opts.QcPackageHandler.GetImport)
-			packageGroup.POST("/qc/packages/imports/:import_batch_id/apply", middleware.RequirePermission("qc_package:import"), opts.QcPackageHandler.ApplyImport)
-			packageGroup.POST("/qc/packages/export", middleware.RequirePermission("qc_package:export"), opts.QcPackageHandler.ExportPackage)
-			packageGroup.GET("/qc/packages/exports", middleware.RequirePermission("qc_package:export"), opts.QcPackageHandler.ListExports)
-			// 03 §7.1：后台作业查询（进度经 SSE pkg_import_progress 推送）。
-			if opts.JobHandler != nil {
-				packageGroup.GET("/jobs", middleware.RequirePermission("task:view"), opts.JobHandler.List)
-				packageGroup.GET("/jobs/:job_id", middleware.RequirePermission("task:view"), opts.JobHandler.Get)
-			}
+	// M5：回填（补救）闭环（03 §6）
+	if opts.FillHandler != nil {
+		fillGroup := apiV1.Group("", middleware.AuthMiddleware(opts.Auth))
+		fillGroup.POST("/fill/batches", middleware.RequirePermission("qc_issue:resolve"), opts.FillHandler.CreateBatch)
+		fillGroup.GET("/fill/batches", middleware.RequirePermission("qc_issue:view"), opts.FillHandler.ListBatches)
+		fillGroup.GET("/fill/batches/:batch_id", middleware.RequirePermission("qc_issue:view"), opts.FillHandler.GetBatch)
+		fillGroup.POST("/fill/batches/:batch_id/values", middleware.RequirePermission("qc_issue:resolve"), opts.FillHandler.SubmitValues)
+		fillGroup.POST("/fill/batches/:batch_id/execute", middleware.RequirePermission("qc_issue:resolve"), opts.FillHandler.ExecuteFill)
+		fillGroup.POST("/fill/batches/:batch_id/recheck", middleware.RequirePermission("qc_run:execute"), opts.FillHandler.Recheck)
+	}
+	// M6：SSE 统一网关（24 §6.1）——ticket 鉴权 + 频道订阅
+	if opts.StreamHandler != nil {
+		streamGroup := apiV1.Group("/stream", middleware.AuthMiddleware(opts.Auth))
+		streamGroup.GET("/ticket", opts.StreamHandler.IssueTicket)
+		// 订阅端点用 ticket 鉴权，故不挂 AuthMiddleware（EventSource 无法带 Header）。
+		apiV1.GET("/stream/:channel", opts.StreamHandler.Stream)
+	}
+
+	// M5：规则包导入导出（12 §四/§5）
+	if opts.QcPackageHandler != nil {
+		packageGroup := apiV1.Group("", middleware.AuthMiddleware(opts.Auth))
+		packageGroup.POST("/qc/packages/import", middleware.RequirePermission("qc_package:import"), opts.QcPackageHandler.PreviewImport)
+		packageGroup.GET("/qc/packages/imports", middleware.RequirePermission("qc_package:preview"), opts.QcPackageHandler.ListImports)
+		packageGroup.GET("/qc/packages/imports/:import_batch_id", middleware.RequirePermission("qc_package:preview"), opts.QcPackageHandler.GetImport)
+		packageGroup.POST("/qc/packages/imports/:import_batch_id/apply", middleware.RequirePermission("qc_package:import"), opts.QcPackageHandler.ApplyImport)
+		// 12 §5.3.3：复核（重新核验 + needs_verify 清位）与字段核验明细。
+		packageGroup.POST("/qc/packages/imports/:import_batch_id/recheck", middleware.RequirePermission("qc_package:recheck"), opts.QcPackageHandler.RecheckImport)
+		packageGroup.GET("/qc/packages/imports/:import_batch_id/field-report", middleware.RequirePermission("qc_package:preview"), opts.QcPackageHandler.FieldReport)
+		packageGroup.POST("/qc/packages/export", middleware.RequirePermission("qc_package:export"), opts.QcPackageHandler.ExportPackage)
+		packageGroup.GET("/qc/packages/exports", middleware.RequirePermission("qc_package:export"), opts.QcPackageHandler.ListExports)
+		// 03 §7.1：后台作业查询（进度经 SSE pkg_import_progress 推送）。
+		if opts.JobHandler != nil {
+			packageGroup.GET("/jobs", middleware.RequirePermission("task:view"), opts.JobHandler.List)
+			packageGroup.GET("/jobs/:job_id", middleware.RequirePermission("task:view"), opts.JobHandler.Get)
 		}
-		// TODO(M5 剩余): /api/v1/task-logs/export（日志导出）
 	}
 
 	// 18 §3.2 / 25 §3.2：采集批次查询与封存/解封。

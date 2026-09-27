@@ -68,6 +68,7 @@ func TestNewRegistersRoutesWithoutPanic(t *testing.T) {
 		"/api/v1/qc/rules",
 		"/api/v1/qc/rules/1",
 		"/api/v1/qc/rule-codes/R_ANY/versions",
+		"/api/v1/qc/packages/imports/1/field-report",
 		"/api/v1/batches",
 		"/api/v1/batches/1",
 		"/api/v1/system/users",

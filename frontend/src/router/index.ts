@@ -186,6 +186,17 @@ export const layoutChildren: RouteRecordRaw[] = [
     meta: { title: '规则详情', menuGroup: '质控配置', hidden: true, permission: 'qc_rule:view' },
   },
   {
+    path: '/qc/packages/import/:id',
+    name: 'QcPackageRecheck',
+    component: () => import('@/views/Qc/PackageRecheck.vue'),
+    meta: {
+      title: '导入批次复核',
+      menuGroup: '质控配置',
+      hidden: true,
+      permission: 'qc_package:preview',
+    },
+  },
+  {
     path: '/qc/groups',
     name: 'QcRuleGroups',
     component: () => import('@/views/Qc/RuleGroups.vue'),

@@ -33,7 +33,9 @@ type QcPackageService struct {
 	audit  *AuditService
 	// config 用于写 QC 配置对象变更日志（11 §4.5）。
 	config *QcConfigService
-	log    *slog.Logger
+	// recheck 支撑导入批次复核（12 §5.3.3）。
+	recheck *repository.QcRecheckRepository
+	log     *slog.Logger
 }
 
 // NewQcPackageService 构造服务。
@@ -45,7 +47,8 @@ func NewQcPackageService(
 	config *QcConfigService,
 	log *slog.Logger,
 ) *QcPackageService {
-	return &QcPackageService{pool: pool, repo: repo, assets: assets, audit: audit, config: config, log: log}
+	return &QcPackageService{pool: pool, repo: repo, assets: assets, audit: audit, config: config,
+		recheck: repository.NewQcRecheckRepository(), log: log}
 }
 
 // ImportPreviewInput 是导入预览输入。
@@ -478,6 +481,139 @@ func ruleGroupName(group rulespkg.RuleGroupExport) string {
 		return group.GroupName
 	}
 	return group.GroupCode
+}
+
+// RecheckInput 是导入批次复核输入（12 §5.3.3）。
+type RecheckInput struct {
+	TenantID      int64
+	ImportBatchID int64
+	Actor         Actor
+}
+
+// ImportRecheckResult 是导入批次复核结果（与回填复检的 RecheckResult 区分）。
+type ImportRecheckResult struct {
+	ImportBatchID    int64               `json:"import_batch_id"`
+	FieldCheckStatus string              `json:"field_check_status"`
+	FieldCheckReport map[string][]string `json:"field_check_report,omitempty"`
+	MissingFields    map[string][]string `json:"missing_fields,omitempty"`
+	// Verified 表示本次复核是否通过（通过才清 needs_verify）。
+	Verified         bool  `json:"verified"`
+	ClearedRules     int64 `json:"cleared_rules"`
+	ClearedGroups    int64 `json:"cleared_groups"`
+	ClearedTemplates int64 `json:"cleared_templates"`
+	// ImportedObjects 是批次创建的草稿对象总数（便于前端提示"待复核对象数"）。
+	ImportedObjects int `json:"imported_objects"`
+}
+
+// RecheckImport 复核导入批次：**按当前已发布契约重新核验**字段依赖，通过则清除 needs_verify。
+//
+// 与"只清标志位"的区别（设计 12 §5.3.3）：复核是重新核验——资产契约同步/字段补齐后再跑一次
+// 字段核验，只有结论为 verified 时才清位；仍缺字段/资产时返回缺失清单且**不清位**，
+// 保持发布闸口（21 §3.1）的有效性。
+func (s *QcPackageService) RecheckImport(ctx context.Context, input RecheckInput) (*ImportRecheckResult, error) {
+	if input.ImportBatchID <= 0 {
+		return nil, apperr.New(apperr.CodeCommonInvalidArgument, "import_batch_id 必填")
+	}
+
+	result := &ImportRecheckResult{ImportBatchID: input.ImportBatchID}
+	if err := database.WithTx(ctx, s.pool, database.TenantScope(input.TenantID), func(tx pgx.Tx) error {
+		batch, err := s.repo.FindImportBatch(ctx, tx, input.ImportBatchID)
+		if err != nil {
+			return err
+		}
+		if batch.TenantID != input.TenantID {
+			return apperr.New(apperr.CodePermissionDenied, "导入批次不属于当前租户")
+		}
+		if batch.ApplyStatus != "applied" {
+			return apperr.Newf(apperr.CodeCommonConflict,
+				"批次尚未执行导入（apply_status=%s），无可复核的草稿", batch.ApplyStatus)
+		}
+
+		// 1) 重新核验（按当前已发布契约）。
+		status, report, err := s.checkFields(ctx, tx, input.TenantID, batch.FieldDependencies)
+		if err != nil {
+			return err
+		}
+		result.FieldCheckStatus = status
+		result.FieldCheckReport = report
+		if status != rulespkg.FieldVerified {
+			result.MissingFields = report
+			result.Verified = false
+		} else {
+			result.Verified = true
+		}
+
+		// 2) 批次核验结论回写（无论通过与否，都记录最新结论，供页面展示）。
+		if err := s.repo.UpdateImportPreview(ctx, tx, input.ImportBatchID, repository.ImportPreviewUpdate{
+			FormatVersion: batch.FormatVersion, PackageName: batch.PackageName,
+			ParseStatus: batch.ParseStatus, ParseError: batch.ParseError,
+			TotalRules:     batch.TotalRules,
+			TotalTemplates: batch.TotalTemplates, ReferencedAssets: batch.ReferencedAssets,
+			FieldDependencies: batch.FieldDependencies, StaticCheckStatus: batch.StaticCheckStatus,
+			FieldCheckStatus: status, FieldCheckReport: report,
+			ConflictAnalysis: batch.ConflictAnalysis, PreviewToken: batch.PreviewToken,
+		}); err != nil {
+			return err
+		}
+
+		// 3) 取批次创建的草稿对象（经变更日志反查，12 §11.1）。
+		objects, err := s.recheck.ListImportedObjects(ctx, tx, input.ImportBatchID)
+		if err != nil {
+			return err
+		}
+		result.ImportedObjects = len(objects)
+
+		rules := make([]int64, 0, len(objects))
+		groups := make([]int64, 0, len(objects))
+		templates := make([]int64, 0, len(objects))
+		for _, object := range objects {
+			switch object.ObjType {
+			case "qc_rule":
+				rules = append(rules, object.ObjVersionID)
+			case "qc_rule_group":
+				groups = append(groups, object.ObjVersionID)
+			case "qc_template":
+				templates = append(templates, object.ObjVersionID)
+			}
+		}
+
+		// 4) 核验未通过：确保对象仍标记待复核（导入时可能已标记，此处幂等），并返回缺失清单。
+		if !result.Verified {
+			if err := s.recheck.MarkImportedObjectsForVerify(ctx, tx, rules, groups, templates); err != nil {
+				return err
+			}
+			return nil
+		}
+
+		// 5) 核验通过：清位 + 逐对象写复核变更历史（11 §4.5）。
+		if result.ClearedRules, err = s.recheck.ClearRuleNeedsVerify(ctx, tx, rules); err != nil {
+			return err
+		}
+		if result.ClearedGroups, err = s.recheck.ClearRuleGroupNeedsVerify(ctx, tx, groups); err != nil {
+			return err
+		}
+		if result.ClearedTemplates, err = s.recheck.ClearTemplateNeedsVerify(ctx, tx, templates); err != nil {
+			return err
+		}
+		for _, object := range objects {
+			if err := s.config.WriteQcObjectChange(ctx, tx, QcChangeEntry{
+				TenantID: input.TenantID, ObjType: object.ObjType, ObjCode: object.ObjCode,
+				ObjVersionID: object.ObjVersionID, Action: object.ObjType + ".recheck",
+				Diff:   RuleDraftDiff(repository.RuleVersionView{RuleCode: object.ObjCode, Status: "verified"}),
+				Source: "ui", ImportBatchID: &input.ImportBatchID,
+				ChangeReason: "导入批次复核通过（needs_verify 清位）", Actor: input.Actor,
+			}); err != nil {
+				s.log.Warn("写复核变更日志失败", slog.String("obj_code", object.ObjCode), slog.Any("error", err))
+			}
+		}
+		return nil
+	}); err != nil {
+		if errors.Is(err, repository.ErrNotFound) {
+			return nil, apperr.New(apperr.CodeCommonNotFound, "导入批次不存在")
+		}
+		return nil, err
+	}
+	return result, nil
 }
 
 // ValidateApplyInput 是「确认执行」前置校验输入（12 §5.5）。

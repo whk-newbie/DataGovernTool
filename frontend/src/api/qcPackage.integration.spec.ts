@@ -9,14 +9,16 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
-import { http } from '@/api/client'
+import { api, http } from '@/api/client'
 import {
   applyImport,
   exportPackage,
+  getFieldReport,
   getImportBatch,
   getJob,
   isAsyncApply,
   previewImport,
+  recheckImport,
 } from '@/api/qcPackage'
 import { useAuthStore } from '@/stores/auth'
 import { clearTokens } from '@/utils/token'
@@ -95,6 +97,96 @@ describe('规则包导入向导联调', () => {
     const batch = await getImportBatch(preview.import_batch_id)
     expect(batch.apply_status).toBe('applied')
     expect(batch.background_job_id).toBe(applied.job_id)
+  })
+
+  it('复核：未通过不清位，资产同步后通过并清位（12 §5.3.3）', async () => {
+    if (!reachable) {
+      return
+    }
+    // 造一个引用"不存在的资产"的包：预览应给出 asset_missing（软校验，草稿带 needs_verify）。
+    const missingAsset = `e2e_recheck_${Date.now()}`
+    const pkg = `format_version: "1.0"
+package:
+  name: e2e_recheck_pkg_${Date.now()}
+  description: 复核用例
+  exported_by: e2e
+templates:
+  - ref: templates.TPL_${missingAsset}
+    template_code: TPL_${missingAsset}
+    template_name: 复核用例模板
+    category: test
+    assets:
+      - {asset_code: ${missingAsset}, asset_alias: archive, required_for_run: true}
+    rules:
+      - {ref: rules.R_${missingAsset}, order: 1}
+rules:
+  - ref: rules.R_${missingAsset}
+    rule_code: R_${missingAsset}
+    rule_name: 姓名非空
+    rule_type: custom_sql
+    severity: error
+    category: completeness
+    target_field_code: person_name
+    error_message_template: 姓名为空
+    score_deduction: 1
+    remediation_strategy: fill_candidate
+    sql_template: |
+      SELECT id AS record_id, 'person_name' AS field_code
+      FROM {{asset:archive}} WHERE person_name IS NULL
+`
+    const preview = await previewImport(pkg, { strictFieldCheck: false })
+    expect(preview.field_check_status).not.toBe('verified')
+    await applyImport(preview.import_batch_id, pkg, {
+      previewToken: preview.preview_token as string,
+    })
+
+    // 1) 字段核验明细接口：给出缺失资产。
+    const fieldReport = await getFieldReport(preview.import_batch_id)
+    expect(Object.keys(fieldReport.missing_fields ?? {}).length).toBeGreaterThan(0)
+
+    // 2) 复核（资产未同步）：不通过、不清位。
+    const failed = await recheckImport(preview.import_batch_id)
+    expect(failed.verified).toBe(false)
+    expect(failed.cleared_rules).toBe(0)
+    expect(Object.keys(failed.missing_fields ?? {}).length).toBeGreaterThan(0)
+
+    // 3) 同步资产契约（走资产接口：先建资产，再提交契约并发布）后复核通过并清位。
+    const assetCode = missingAsset
+    const created = await api.post<{ asset_id: number }>('/assets', {
+      code: assetCode,
+      name: '复核用例资产',
+      category: 'basic_info',
+      business_domain: 'verify',
+    })
+    const submitted = await api.post<{
+      contract: { contract_version_id: number }
+      auto_published: boolean
+    }>(`/assets/${created.asset_id}/contracts`, {
+      asset_code: assetCode,
+      asset_name: '复核用例资产',
+      asset_category: 'basic_info',
+      fields: [
+        {
+          field_code: 'person_name',
+          field_name: '姓名',
+          field_type: 'string',
+          is_nullable: true,
+          is_qc_enabled: true,
+          is_exportable: true,
+        },
+      ],
+    })
+    // 契约需为 published 才认为"资产已同步"；后端对兼容变更会自动发布（auto_published）。
+    if (!submitted.auto_published) {
+      await api.post(`/contracts/${submitted.contract.contract_version_id}/publish`)
+    }
+    const passed = await recheckImport(preview.import_batch_id)
+    expect(passed.verified).toBe(true)
+    expect(passed.cleared_rules).toBeGreaterThan(0)
+
+    // 4) 批次核验结论回写 verified。
+    const batch = await getImportBatch(preview.import_batch_id)
+    expect(batch.field_check_status).toBe('verified')
   })
 
   it('预览令牌不匹配时拒绝执行（12 §5.5 令牌校验）', async () => {

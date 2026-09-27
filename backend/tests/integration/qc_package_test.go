@@ -85,6 +85,141 @@ rules:
 `, packageName, assetCode, assetCode, assetCode, assetCode, assetCode, assetCode)
 }
 
+// TestPkgImportRecheck 覆盖 12 §5.3.3：复核 = 按当前契约重新核验，通过才清 needs_verify。
+//
+// 场景：导入一个引用"不存在资产"的包（草稿带 needs_verify）→ 复核仍未通过（不清位、返回缺失清单）
+// → 同步该资产契约 → 再次复核通过（清位 + 写复核变更历史 + 批次核验结论回写为 verified）。
+func TestPkgImportRecheck(t *testing.T) {
+	env := newPkgEnv(t)
+	ctx := context.Background()
+
+	// 1) 导入一个引用未注册资产的包：字段核验应为 asset_missing，草稿携带 needs_verify。
+	missingAsset := uniqueCode("recheck_missing")
+	content := []byte(buildPackageYAML(missingAsset, uniqueCode("recheck_pkg")))
+	preview, err := env.svc.PreviewImport(ctx, service.ImportPreviewInput{
+		TenantID: 1, Format: "yaml", Content: content, Actor: testActor(),
+	})
+	if err != nil {
+		t.Fatalf("导入预览失败: %v", err)
+	}
+	if preview.FieldCheckStatus == rulespkg.FieldVerified {
+		t.Fatalf("引用未注册资产时应为 asset_missing，实际 %s", preview.FieldCheckStatus)
+	}
+	if _, err := env.svc.ApplyImport(ctx, service.ApplyImportInput{
+		TenantID: 1, ImportBatchID: preview.ImportBatchID, PreviewToken: preview.PreviewToken,
+		Content: content, Actor: testActor(),
+	}); err != nil {
+		t.Fatalf("确认执行失败: %v", err)
+	}
+
+	ruleCode := "R_" + missingAsset
+	var ruleID int64
+	var needsVerify bool
+	if err := env.pool.QueryRow(ctx, `
+		SELECT id, COALESCE(needs_verify, FALSE) FROM qc_rule_versions
+		WHERE tenant_id = 1 AND rule_code = $1 ORDER BY id DESC LIMIT 1`, ruleCode).
+		Scan(&ruleID, &needsVerify); err != nil {
+		t.Fatalf("查询导入草稿失败: %v", err)
+	}
+
+	// 2) 首次复核：资产仍未同步 → 不通过、不清位、返回缺失清单。
+	result, err := env.svc.RecheckImport(ctx, service.RecheckInput{
+		TenantID: 1, ImportBatchID: preview.ImportBatchID, Actor: testActor(),
+	})
+	if err != nil {
+		t.Fatalf("复核失败: %v", err)
+	}
+	if result.Verified {
+		t.Fatal("资产未同步时复核不应通过")
+	}
+	if len(result.MissingFields) == 0 {
+		t.Fatal("复核应返回缺失字段/资产清单")
+	}
+	if result.ClearedRules != 0 {
+		t.Fatalf("未通过复核不应清位，实际清理 %d 条", result.ClearedRules)
+	}
+	if err := env.pool.QueryRow(ctx, `SELECT COALESCE(needs_verify, FALSE) FROM qc_rule_versions WHERE id = $1`, ruleID).
+		Scan(&needsVerify); err != nil {
+		t.Fatalf("读取待复核标记失败: %v", err)
+	}
+	if !needsVerify {
+		t.Fatal("复核未通过时草稿应保持 needs_verify=true")
+	}
+
+	// 3) 同步资产契约后再复核：通过、清位、批次结论回写 verified。
+	if _, err := env.assetE.service.SubmitContract(ctx, service.SubmitContractInput{
+		AssetCode: missingAsset,
+		AssetName: "复核用例资产",
+		Fields: []contract.Field{
+			{FieldCode: "person_name", FieldType: contract.TypeString, IsNullable: true, IsQCEnabled: true, IsExportable: true},
+		},
+		Actor: testActor(),
+	}); err != nil {
+		t.Fatalf("同步资产契约失败: %v", err)
+	}
+	result, err = env.svc.RecheckImport(ctx, service.RecheckInput{
+		TenantID: 1, ImportBatchID: preview.ImportBatchID, Actor: testActor(),
+	})
+	if err != nil {
+		t.Fatalf("复核失败: %v", err)
+	}
+	if !result.Verified || result.FieldCheckStatus != rulespkg.FieldVerified {
+		t.Fatalf("资产同步后复核应通过，实际 %+v", result)
+	}
+	if result.ClearedRules == 0 {
+		t.Fatal("复核通过应清除 needs_verify")
+	}
+	if err := env.pool.QueryRow(ctx, `SELECT COALESCE(needs_verify, FALSE) FROM qc_rule_versions WHERE id = $1`, ruleID).
+		Scan(&needsVerify); err != nil {
+		t.Fatalf("读取待复核标记失败: %v", err)
+	}
+	if needsVerify {
+		t.Fatal("复核通过后 needs_verify 应为 false（发布闸口放行）")
+	}
+
+	// 4) 批次核验结论与复核变更历史。
+	batch, err := env.svc.GetImportBatch(ctx, 1, preview.ImportBatchID)
+	if err != nil {
+		t.Fatalf("读取批次失败: %v", err)
+	}
+	if batch.FieldCheckStatus != rulespkg.FieldVerified {
+		t.Fatalf("批次字段核验结论应回写为 verified，实际 %s", batch.FieldCheckStatus)
+	}
+	var recheckLogs int
+	if err := env.pool.QueryRow(ctx, `
+		SELECT COUNT(*) FROM object_change_logs
+		WHERE import_batch_id = $1 AND action = 'qc_rule.recheck'`, preview.ImportBatchID).Scan(&recheckLogs); err != nil {
+		t.Fatalf("查询复核变更日志失败: %v", err)
+	}
+	if recheckLogs == 0 {
+		t.Fatal("复核通过应写逐对象复核变更历史（11 §4.5）")
+	}
+
+	// 5) 幂等：再次复核通过但无待清位对象。
+	again, err := env.svc.RecheckImport(ctx, service.RecheckInput{
+		TenantID: 1, ImportBatchID: preview.ImportBatchID, Actor: testActor(),
+	})
+	if err != nil {
+		t.Fatalf("二次复核失败: %v", err)
+	}
+	if !again.Verified || again.ClearedRules != 0 {
+		t.Fatalf("二次复核应为通过且无清位，实际 %+v", again)
+	}
+
+	// 6) 未执行导入的批次不可复核。
+	fresh, err := env.svc.PreviewImport(ctx, service.ImportPreviewInput{
+		TenantID: 1, Format: "yaml", Content: content, Actor: testActor(),
+	})
+	if err != nil {
+		t.Fatalf("再次预览失败: %v", err)
+	}
+	if _, err := env.svc.RecheckImport(ctx, service.RecheckInput{
+		TenantID: 1, ImportBatchID: fresh.ImportBatchID, Actor: testActor(),
+	}); err == nil {
+		t.Fatal("尚未执行导入的批次不应可复核")
+	}
+}
+
 // TestPkgImportAsyncApplyValidatesToken 覆盖 12 §5.5 确认执行校验 + 03 §7.1 异步入队语义：
 //
 // 异步执行（apply?async=true）必须在**入队前**同步给出校验结论——否则携带错误/缺失预览令牌的

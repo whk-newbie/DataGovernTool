@@ -228,3 +228,80 @@ func (h *QcPackageHandler) ListExports(c *gin.Context) {
 	}
 	dto.OK(c, dto.PageResult{Items: jobs, Total: total, Page: page, PageSize: pageSize})
 }
+
+// RecheckImport 处理 POST /api/v1/qc/packages/imports/{import_batch_id}/recheck（12 §5.3.3）。
+//
+// 复核 = 按当前已发布契约重新核验字段依赖；通过则清除草稿的 needs_verify（发布闸口放行），
+// 未通过则返回缺失清单且不清位。
+func (h *QcPackageHandler) RecheckImport(c *gin.Context) {
+	batchID, ok := parsePathID(c, "import_batch_id")
+	if !ok {
+		return
+	}
+	scope, ok := scopeFromContext(c)
+	if !ok {
+		dto.FailWithCode(c, apperr.CodeAuthUnauthorized, "未登录")
+		return
+	}
+	result, err := h.packages.RecheckImport(c.Request.Context(), service.RecheckInput{
+		TenantID: scope.TenantID, ImportBatchID: batchID, Actor: actorFrom(c),
+	})
+	if err != nil {
+		dto.Fail(c, err)
+		return
+	}
+	dto.OK(c, result)
+}
+
+// FieldReport 处理 GET /api/v1/qc/packages/imports/{import_batch_id}/field-report（12 §5.3.3）。
+//
+// 返回批次存储的字段核验明细（含缺失字段清单），供复核页在发起复核前展示"缺什么"。
+func (h *QcPackageHandler) FieldReport(c *gin.Context) {
+	batchID, ok := parsePathID(c, "import_batch_id")
+	if !ok {
+		return
+	}
+	scope, ok := scopeFromContext(c)
+	if !ok {
+		dto.FailWithCode(c, apperr.CodeAuthUnauthorized, "未登录")
+		return
+	}
+	batch, err := h.packages.GetImportBatch(c.Request.Context(), scope.TenantID, batchID)
+	if err != nil {
+		dto.Fail(c, err)
+		return
+	}
+	dto.OK(c, gin.H{
+		"import_batch_id":    batch.ID,
+		"field_check_status": batch.FieldCheckStatus,
+		"field_check_report": batch.FieldCheckReport,
+		"missing_fields":     missingFieldsOf(batch.FieldCheckReport),
+		"referenced_assets":  batch.ReferencedAssets,
+		"field_dependencies": batch.FieldDependencies,
+		"apply_status":       batch.ApplyStatus,
+	})
+}
+
+// missingFieldsOf 从字段核验报告中提取缺失字段清单（兼容"直接以资产编码为键"与嵌套 missing_fields 两种形态）。
+func missingFieldsOf(report map[string]any) map[string][]string {
+	result := map[string][]string{}
+	if report == nil {
+		return result
+	}
+	source := report
+	if nested, ok := report["missing_fields"].(map[string]any); ok {
+		source = nested
+	}
+	for key, value := range source {
+		list, ok := value.([]any)
+		if !ok {
+			continue
+		}
+		fields := make([]string, 0, len(list))
+		for _, item := range list {
+			fields = append(fields, fmt.Sprintf("%v", item))
+		}
+		result[key] = fields
+	}
+	return result
+}

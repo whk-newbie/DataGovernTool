@@ -241,3 +241,41 @@ export interface ExportResult {
 export function exportPackage(payload: ExportRequest = {}): Promise<ExportResult> {
   return api.post<ExportResult>('/qc/packages/export', payload)
 }
+
+/** 导入批次复核结果（service.ImportRecheckResult，12 §5.3.3）。 */
+export interface ImportRecheckResult {
+  import_batch_id: number
+  field_check_status: string
+  field_check_report?: Record<string, string[]>
+  missing_fields?: Record<string, string[]>
+  verified: boolean
+  cleared_rules: number
+  cleared_groups: number
+  cleared_templates: number
+  imported_objects: number
+}
+
+/** 字段核验明细（GET /imports/{id}/field-report）。 */
+export interface ImportFieldReport {
+  import_batch_id: number
+  field_check_status: string
+  field_check_report?: Record<string, string[]>
+  missing_fields?: Record<string, string[]>
+  referenced_assets?: string[]
+  field_dependencies?: Record<string, string[]>
+  apply_status: string
+}
+
+/**
+ * POST /api/v1/qc/packages/imports/{id}/recheck（需 qc_package:recheck）。
+ *
+ * 复核是**重新核验**：按当前已发布契约再跑一次字段核验，通过才清 needs_verify。
+ */
+export function recheckImport(batchId: number): Promise<ImportRecheckResult> {
+  return api.post<ImportRecheckResult>(`/qc/packages/imports/${batchId}/recheck`)
+}
+
+/** GET /api/v1/qc/packages/imports/{id}/field-report（需 qc_package:preview）。 */
+export function getFieldReport(batchId: number): Promise<ImportFieldReport> {
+  return api.get<ImportFieldReport>(`/qc/packages/imports/${batchId}/field-report`)
+}
