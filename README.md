@@ -247,9 +247,15 @@ Agent 心跳超时置 offline。消息**先落库再发 MQ**，MQ 不可用时�
 | 状态色板 | `src/components/StatusTag.vue` | 任务/批次/run/契约/版本/作业/Agent/问题状态统一色板，未登记状态回落中性色 |
 | 存储容错 | `src/utils/storage.ts` | localStorage 不可用（隐私模式/受限环境）时退回内存，不阻塞页面 |
 
-页面：`/login` 登录、`/dashboard` 工作台、`/task/monitor` 任务监控、`/qc/runs` 质控运行、
+页面：`/login` 登录、`/dashboard` 工作台、`/task/monitor` 任务监控、`/agent/list` Agent 监控、`/qc/runs` 质控运行、
 `/qc/runs/:id/result` 质控结果、`/qc/issues` 质控问题、`/system/health` 系统健康、
 `/system/task-logs` 运行日志检索、`/profile` 个人中心、`/403`、`/404`。
+
+**Agent 监控与管理**（`src/api/agent.ts`、`src/views/Agent/List.vue`，09 §5 / 16 §3 / 25 §3.6）：
+列表展示状态、镜像、CPU/内存/磁盘、心跳年龄与实时告警（订阅 SSE `agent_status` 自动刷新）；
+资源曲线抽屉按 1/6/24 小时查询 CPU、内存（按总容量同刻度）与 worker 数，用内联 SVG（`SparkLine` +
+`utils/chart.ts` 纯函数）绘制，不引入图表库；管理动作：注册码签发（`agent:register`，令牌仅展示一次并提示立即保存）
+与吊销（`agent:revoke`，需填原因）。机器面 `/agent/v1/*` 仍由 Nginx 404 隔离，**前端页面 `/agent/list` 不受影响**。
 
 **任务监控**（`src/api/monitor.ts`、`src/views/Task/Monitor.vue`，09 §5 / 14 §4.8 / 25 §3.2）：
 Agent 状态面板（CPU 进度条、内存、磁盘、浏览器进程、**心跳年龄**、实时告警标签）订阅 SSE `agent_status` 自动刷新；
