@@ -104,7 +104,7 @@ func TestQcConfigReadAndChangeHistory(t *testing.T) {
 	// 找到本用例导入的规则（包名参与规则编码，见 buildPackageYAML）。
 	var target *repository.RuleVersionView
 	for index := range rules {
-		if rules[index].RuleCode == "R_"+packageName {
+		if rules[index].RuleCode == "R_"+assetCode {
 			target = &rules[index]
 			break
 		}
@@ -145,7 +145,7 @@ func TestQcConfigReadAndChangeHistory(t *testing.T) {
 	}
 	var template *repository.TemplateVersionView
 	for index := range templates {
-		if templates[index].TemplateCode == "TPL_"+packageName {
+		if templates[index].TemplateCode == "TPL_"+assetCode {
 			template = &templates[index]
 			break
 		}

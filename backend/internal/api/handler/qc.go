@@ -21,13 +21,15 @@ import (
 
 // QcHandler 处理质控请求。
 type QcHandler struct {
-	qc     *service.QcRunService
-	config *service.QcConfigService
+	qc       *service.QcRunService
+	config   *service.QcConfigService
+	versions *service.QcVersionService
 }
 
 // NewQcHandler 构造处理器。
-func NewQcHandler(qc *service.QcRunService, config *service.QcConfigService) *QcHandler {
-	return &QcHandler{qc: qc, config: config}
+func NewQcHandler(qc *service.QcRunService, config *service.QcConfigService,
+	versions *service.QcVersionService) *QcHandler {
+	return &QcHandler{qc: qc, config: config, versions: versions}
 }
 
 // RunQc 处理 POST /api/v1/qc/runs（正式运行或沙盒试跑）。

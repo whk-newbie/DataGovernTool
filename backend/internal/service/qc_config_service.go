@@ -148,19 +148,21 @@ func (s *QcConfigService) ListTemplates(ctx context.Context, input ListTemplates
 
 // QcChangeEntry 是 QC 配置对象变更日志写入参数（11 §4.5：规则/模板变更历史）。
 type QcChangeEntry struct {
-	TenantID      int64
-	ObjType       string
-	ObjCode       string
-	ObjVersionID  int64
-	ObjVersion    string
-	ObjName       string
-	Action        string
-	AfterSnapshot any
-	Diff          any
-	Source        string
-	ImportBatchID *int64
-	ChangeReason  string
-	Actor         Actor
+	TenantID     int64
+	ObjType      string
+	ObjCode      string
+	ObjVersionID int64
+	ObjVersion   string
+	ObjName      string
+	Action       string
+	// BeforeSnapshot 为变更前快照（新建类动作留空；编辑/发布/废弃写版本行快照）。
+	BeforeSnapshot any
+	AfterSnapshot  any
+	Diff           any
+	Source         string
+	ImportBatchID  *int64
+	ChangeReason   string
+	Actor          Actor
 }
 
 // WriteQcObjectChange 写入 QC 配置对象变更日志（11 §4.5）。
@@ -176,22 +178,23 @@ func (s *QcConfigService) WriteQcObjectChange(ctx context.Context, tx pgx.Tx, en
 	auditRepo := repository.NewAssetRepository()
 	tenantID := entry.TenantID
 	payload := repository.ObjectChangeEntry{
-		TenantID:      &tenantID,
-		Username:      entry.Actor.Username,
-		UserAgent:     entry.Actor.UserAgent,
-		RequestIP:     entry.Actor.RequestIP,
-		ObjType:       entry.ObjType,
-		ObjCode:       entry.ObjCode,
-		ObjVersion:    entry.ObjVersion,
-		ObjName:       entry.ObjName,
-		Action:        entry.Action,
-		ActionResult:  "success",
-		AfterSnapshot: entry.AfterSnapshot,
-		Diff:          entry.Diff,
-		ChangeReason:  entry.ChangeReason,
-		Source:        entry.Source,
-		TraceID:       entry.Actor.TraceID,
-		ImportBatchID: entry.ImportBatchID,
+		TenantID:       &tenantID,
+		Username:       entry.Actor.Username,
+		UserAgent:      entry.Actor.UserAgent,
+		RequestIP:      entry.Actor.RequestIP,
+		ObjType:        entry.ObjType,
+		ObjCode:        entry.ObjCode,
+		ObjVersion:     entry.ObjVersion,
+		ObjName:        entry.ObjName,
+		Action:         entry.Action,
+		ActionResult:   "success",
+		BeforeSnapshot: entry.BeforeSnapshot,
+		AfterSnapshot:  entry.AfterSnapshot,
+		Diff:           entry.Diff,
+		ChangeReason:   entry.ChangeReason,
+		Source:         entry.Source,
+		TraceID:        entry.Actor.TraceID,
+		ImportBatchID:  entry.ImportBatchID,
 	}
 	if entry.ObjVersionID > 0 {
 		versionID := entry.ObjVersionID

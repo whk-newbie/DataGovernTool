@@ -99,3 +99,95 @@ func (h *QcHandler) ListTemplates(c *gin.Context) {
 		Items: dto.NewTemplateVersionResponses(versions), Total: total, Page: page, PageSize: pageSize,
 	})
 }
+
+// SaveRuleDraft 处理 PUT /api/v1/qc/rules/{rule_version_id}/draft（需 qc_rule:edit）。
+func (h *QcHandler) SaveRuleDraft(c *gin.Context) {
+	versionID, ok := parsePathID(c, "rule_version_id")
+	if !ok {
+		return
+	}
+	scope, ok := scopeFromContext(c)
+	if !ok {
+		dto.FailWithCode(c, apperr.CodeAuthUnauthorized, "未登录")
+		return
+	}
+	var req dto.RuleDraftRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		dto.FailWithCode(c, apperr.CodeCommonInvalidArgument, "请求体非法: "+err.Error())
+		return
+	}
+	version, err := h.versions.SaveRuleDraft(c.Request.Context(), service.RuleDraftInput{
+		TenantID: scope.TenantID, RuleVersionID: versionID,
+		RuleName: req.RuleName, RuleType: req.RuleType, TargetFieldCode: req.TargetFieldCode,
+		RuleConfig: req.RuleConfig, ErrorMessageTemplate: req.ErrorMessageTemplate,
+		Severity: req.Severity, Category: req.Category, ScoreDeduction: req.ScoreDeduction,
+		RemediationStrategy: req.RemediationStrategy, Actor: actorFrom(c),
+	})
+	if err != nil {
+		dto.Fail(c, err)
+		return
+	}
+	dto.OK(c, dto.NewRuleVersionResponse(*version))
+}
+
+// PublishRule 处理 POST /api/v1/qc/rules/{rule_version_id}/publish（需 qc_rule:publish）。
+func (h *QcHandler) PublishRule(c *gin.Context) {
+	versionID, ok := parsePathID(c, "rule_version_id")
+	if !ok {
+		return
+	}
+	scope, ok := scopeFromContext(c)
+	if !ok {
+		dto.FailWithCode(c, apperr.CodeAuthUnauthorized, "未登录")
+		return
+	}
+	var req dto.PublishRuleRequest
+	// 允许空请求体（原因可选）。
+	if c.Request.ContentLength > 0 {
+		if err := c.ShouldBindJSON(&req); err != nil {
+			dto.FailWithCode(c, apperr.CodeCommonInvalidArgument, "请求体非法: "+err.Error())
+			return
+		}
+	}
+	result, err := h.versions.PublishRule(c.Request.Context(), service.PublishRuleInput{
+		TenantID: scope.TenantID, RuleVersionID: versionID, Reason: req.Reason, Actor: actorFrom(c),
+	})
+	if err != nil {
+		dto.Fail(c, err)
+		return
+	}
+	// 闸口未通过返回 409（冲突语义）并带逐项明细，前端据此展示错误清单（21 §3.1）。
+	if !result.Passed {
+		dto.FailWithCode(c, apperr.CodeCommonConflict, "发布闸口未通过")
+		c.Set("gate_items", result.Items)
+		dto.OK(c, dto.NewPublishRuleReport(*result))
+		return
+	}
+	dto.OK(c, dto.NewPublishRuleReport(*result))
+}
+
+// DeprecateRule 处理 POST /api/v1/qc/rules/{rule_version_id}/deprecate（需 qc_rule:deprecate）。
+func (h *QcHandler) DeprecateRule(c *gin.Context) {
+	versionID, ok := parsePathID(c, "rule_version_id")
+	if !ok {
+		return
+	}
+	scope, ok := scopeFromContext(c)
+	if !ok {
+		dto.FailWithCode(c, apperr.CodeAuthUnauthorized, "未登录")
+		return
+	}
+	var req dto.DeprecateRuleRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		dto.FailWithCode(c, apperr.CodeCommonInvalidArgument, "请求体非法（reason 必填）: "+err.Error())
+		return
+	}
+	version, err := h.versions.DeprecateRule(c.Request.Context(), service.DeprecateRuleInput{
+		TenantID: scope.TenantID, RuleVersionID: versionID, Reason: req.Reason, Actor: actorFrom(c),
+	})
+	if err != nil {
+		dto.Fail(c, err)
+		return
+	}
+	dto.OK(c, dto.NewRuleVersionResponse(*version))
+}

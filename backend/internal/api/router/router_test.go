@@ -50,7 +50,7 @@ func TestNewRegistersRoutesWithoutPanic(t *testing.T) {
 		Logger: testLogger(t),
 		Auth:   manager,
 		// 用真实 handler 类型（服务为 nil）触发全部路由注册；处理器不会被调用。
-		QcHandler:        handler.NewQcHandler(nil, nil),
+		QcHandler:        handler.NewQcHandler(nil, nil, nil),
 		Health:           handler.NewHealth(nil, nil, nil),
 		QcPackageHandler: handler.NewQcPackageHandler(nil, nil),
 		JobHandler:       handler.NewJobHandler(nil),
@@ -69,11 +69,20 @@ func TestNewRegistersRoutesWithoutPanic(t *testing.T) {
 		"/api/v1/qc/templates",
 		"/api/v1/qc/runs",
 	}
+	// 写路径路由（21 §二/§三）：同样只断言"已注册"（匿名请求得到 401 而非 gin 404）。
+	writePaths := []string{
+		"/api/v1/qc/rules/1/draft",
+		"/api/v1/qc/rules/1/publish",
+		"/api/v1/qc/rules/1/deprecate",
+	}
+	paths = append(paths, writePaths...)
 	for _, path := range paths {
 		request := httptest.NewRequest(http.MethodGet, path, nil)
 		recorder := httptest.NewRecorder()
 		engine.ServeHTTP(recorder, request)
-		if recorder.Code == http.StatusNotFound && strings.Contains(recorder.Body.String(), "404 page not found") {
+		// 写路径只有 PUT/POST：GET 会命中 404/405，故只对读路径断言"非 gin 404 文案"。
+		if recorder.Code == http.StatusNotFound && strings.Contains(recorder.Body.String(), "404 page not found") &&
+			!contains(writePaths, path) {
 			t.Fatalf("路由未注册: %s", path)
 		}
 	}
@@ -92,4 +101,14 @@ func TestNewWithoutHandlers(t *testing.T) {
 	if recorder.Code != http.StatusNotFound {
 		t.Fatalf("未装配 handler 时应 404，实际 %d", recorder.Code)
 	}
+}
+
+// contains 判断字符串切片是否包含目标（避免引入额外依赖）。
+func contains(items []string, target string) bool {
+	for _, item := range items {
+		if item == target {
+			return true
+		}
+	}
+	return false
 }

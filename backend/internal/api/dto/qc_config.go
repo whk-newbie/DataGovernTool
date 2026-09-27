@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/whk-newbie/data-governance-platform/backend/internal/repository"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/service"
 )
 
 // RuleVersionResponse 是规则版本视图（含生命周期审计列）。
@@ -98,4 +99,58 @@ func NewTemplateVersionResponses(versions []repository.TemplateVersionView) []Te
 		items = append(items, NewTemplateVersionResponse(version))
 	}
 	return items
+}
+
+// RuleDraftRequest 是 PUT /api/v1/qc/rules/{id}/draft 请求体（21 §四 DraftRequest 子集）。
+type RuleDraftRequest struct {
+	RuleName             string         `json:"rule_name" binding:"required,max=200"`
+	RuleType             string         `json:"rule_type" binding:"required,max=50"`
+	TargetFieldCode      string         `json:"target_field_code" binding:"max=100"`
+	RuleConfig           map[string]any `json:"rule_config"`
+	ErrorMessageTemplate string         `json:"error_message_template" binding:"max=500"`
+	Severity             string         `json:"severity" binding:"required,max=20"`
+	Category             string         `json:"category" binding:"max=50"`
+	ScoreDeduction       float64        `json:"score_deduction"`
+	RemediationStrategy  string         `json:"remediation_strategy" binding:"max=50"`
+}
+
+// PublishRuleRequest 是 POST /api/v1/qc/rules/{id}/publish 请求体。
+type PublishRuleRequest struct {
+	Reason string `json:"reason" binding:"max=500"`
+}
+
+// DeprecateRuleRequest 是 POST /api/v1/qc/rules/{id}/deprecate 请求体（原因必填）。
+type DeprecateRuleRequest struct {
+	Reason string `json:"reason" binding:"required,max=500"`
+}
+
+// PublishGateItemResponse 是发布闸口单项结果。
+type PublishGateItemResponse struct {
+	Check   string `json:"check"`
+	Passed  bool   `json:"passed"`
+	Message string `json:"message,omitempty"`
+	Skipped bool   `json:"skipped,omitempty"`
+}
+
+// PublishRuleReportResponse 是规则发布结果（含闸口明细，21 §3.1 逐项错误清单）。
+type PublishRuleReportResponse struct {
+	Passed  bool                      `json:"passed"`
+	Items   []PublishGateItemResponse `json:"items"`
+	Version *RuleVersionResponse      `json:"version,omitempty"`
+}
+
+// NewPublishRuleReport 转换发布结果。
+func NewPublishRuleReport(result service.PublishRuleResult) PublishRuleReportResponse {
+	items := make([]PublishGateItemResponse, 0, len(result.Items))
+	for _, item := range result.Items {
+		items = append(items, PublishGateItemResponse{
+			Check: item.Check, Passed: item.Passed, Message: item.Message, Skipped: item.Skipped,
+		})
+	}
+	response := PublishRuleReportResponse{Passed: result.Passed, Items: items}
+	if result.Version != nil {
+		version := NewRuleVersionResponse(*result.Version)
+		response.Version = &version
+	}
+	return response
 }
