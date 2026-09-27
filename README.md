@@ -425,6 +425,8 @@ VITE_E2E_API_BASE=http://127.0.0.1:8080/api/v1 npx vitest run src/stores/auth.in
 | 恢复演练（RTO 计量 + 对账） | `make restore-drill` | 恢复到 `rpa_governance_drill`，校验和 → 恢复 → 对账 → 自动清理 |
 | 依赖降级演练 | `make drill-degradation` | 停机 Redis/Mongo/PG，核对 24 §七 矩阵（当前基线 18/18 通过） |
 | 上线前检查 | `deploy/PRODUCTION-CHECKLIST.md` | §十二/§十四/§十五/§十六/§十九 逐项勾选 |
+| 监控配置校验 | `make monitoring-config` | 配置语法 + 告警/看板指标与代码、线上 `/metrics` 交叉校验 |
+| 启动监控栈 | `make docker-up-monitoring` | Prometheus/Alertmanager/Grafana（`monitoring` profile，仅绑定 127.0.0.1） |
 
 **降级语义（实测）**：PG down → 业务接口 5xx fail-closed 且进程不退出；Redis down → 既有会话可用、
 新登录 503（不签发不可吊销的 refresh 令牌）、SSE 票据降级为签名票据；Mongo down → 热层日志可查、

@@ -66,7 +66,7 @@ func newJobEnv(t *testing.T) *jobEnv {
 	repo := repository.NewJobRepository()
 	sink := &progressRecorder{}
 	jobService := service.NewJobService(pool, repo, testLogger())
-	jobExec := executor.NewJobExecutor(pool, repo, sink, config.SchedulerConfig{}, testLogger())
+	jobExec := executor.NewJobExecutor(pool, repo, sink, config.SchedulerConfig{}, nil, testLogger())
 	return &jobEnv{pool: pool, service: jobService, repo: repo, exec: jobExec, sink: sink}
 }
 

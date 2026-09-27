@@ -1,0 +1,128 @@
+# 告警规则（24 §五 SLO + §十六 阈值）
+#
+# 约定：
+#   1. 每条规则只使用**已实现**的指标（rpa_* 业务指标 + Go/进程运行时指标），
+#      由 scripts/check-monitoring.sh 与代码交叉校验，避免"规则引用了不存在的指标"；
+#   2. 24 §五 中尚未实现的指标（task_pending_age、background_job_retries 之外的部分等）
+#      在 README「未实现指标」中登记，规则待指标落地后再补；
+#   3. 分级：critical（用户可见故障）/ warning（劣化或容量风险）。
+groups:
+  - name: dgp-availability
+    rules:
+      - alert: DgpBackendDown
+        expr: up{job="dgp-backend"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "后端实例不可达（{{ $labels.instance }}）"
+          description: "Prometheus 连续 1 分钟抓取失败：检查容器状态与 /readyz（24 §七 依赖降级矩阵）。"
+
+      - alert: DgpDependencyNotReady
+        expr: rpa_http_requests_total{path="/readyz", status="503"} > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "依赖未就绪（/readyz 返回 503）"
+          description: "PG/Redis/Mongo 至少一项不可用；按 RUNBOOK §二 判定影响面（fail-closed 行为已定义）。"
+
+      - alert: DgpHttp5xxRateHigh
+        expr: |
+          sum(rate(rpa_http_requests_total{status=~"5.."}[5m]))
+            / clamp_min(sum(rate(rpa_http_requests_total[5m])), 0.001) > 0.05
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "HTTP 5xx 占比 > 5%（持续 10 分钟）"
+          description: "按 trace_id 关联访问日志与审计日志定位；注意 PG 故障时按设计返回 5xx（fail-closed）。"
+
+  - name: dgp-task-plane
+    rules:
+      - alert: DgpTaskClaimLatencyHigh
+        expr: histogram_quantile(0.95, sum(rate(rpa_task_claim_duration_seconds_bucket[5m])) by (le)) > 0.01
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "任务领取 p95 > 10ms（24 §五 SLO）"
+          description: "检查 task_queue 索引/锁等待与数据库负载；空队列轮询同样计入该指标。"
+
+      - alert: DgpTaskClaimErrors
+        expr: increase(rpa_task_claim_total{outcome="error"}[10m]) > 5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "任务领取失败（10 分钟内 > 5 次）"
+          description: "常见原因：run 归属不匹配、run 已终态、租约冲突（14 §4.4）。"
+
+      - alert: DgpRunFailureRate
+        expr: |
+          sum(rate(rpa_run_total{status="failed"}[15m]))
+            / clamp_min(sum(rate(rpa_run_total[15m])), 0.001) > 0.2
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "run 失败占比 > 20%（15 分钟）"
+          description: "结合 run 失败原因与 Agent 心跳排查（18 号收敛语义）。"
+
+      - alert: DgpAgentHeartbeatSilent
+        expr: increase(rpa_agent_heartbeat_total[10m]) == 0 and up{job="dgp-backend"} == 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "10 分钟内没有任何 Agent 心跳"
+          description: "确认 Agent 侧网络/凭证，或该租户暂无在线 Agent（无 Agent 属正常场景，按需静默）。"
+
+  - name: dgp-log-audit
+    rules:
+      - alert: DgpTaskLogArchiveLag
+        expr: increase(rpa_task_log_archived_total[15m]) == 0 and up{job="dgp-backend"} == 1
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "运行日志归档停滞（30 分钟无归档）"
+          description: "检查 Mongo 可用性与归档调度；热层 MAXLEN 会保留待归档日志（11 §七）。"
+
+  - name: dgp-platform-jobs
+    rules:
+      - alert: DgpBackgroundJobFailures
+        expr: increase(rpa_background_job_retries_total[15m]) > 3
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "后台作业重试/失败增多（15 分钟 > 3 次）"
+          description: "GET /api/v1/jobs?status=retry_wait|failed 查看 error_message（03 §7.1）。"
+
+      - alert: DgpQcRunFailures
+        expr: increase(rpa_qc_runs_total{status="failed"}[30m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "出现质控运行失败"
+          description: "查看运行详情与规则汇总；关注 SQL 编译/字段核验类失败（05/12）。"
+
+      - alert: DgpAlertsSpike
+        expr: increase(rpa_alerts_total[15m]) > 20
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Agent 监控告警激增（15 分钟 > 20 条）"
+          description: "检查 Agent 资源与浏览器进程泄漏（09 §6.1）。"
+
+      - alert: DgpSseConnectionsSaturated
+        expr: rpa_sse_connections_active > 200
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "SSE 活跃连接 > 200"
+          description: "确认是否存在连接泄漏（断线未回收）；服务端空闲 60s 回收（24 §6.1）。"

@@ -102,6 +102,16 @@ IMAGE_TAG    ?= dev
 DOCKER_CONFIG ?= $(CURDIR)/.cache/docker
 export DOCKER_CONFIG
 
+# ---------- 监控栈（24 §五/§十六） ----------
+.PHONY: monitoring-config
+monitoring-config: ## 校验监控配置并用代码/线上指标交叉校验（无需镜像）
+	scripts/check-monitoring.sh
+
+.PHONY: docker-up-monitoring
+docker-up-monitoring: ## 随容器栈启动 prometheus/alertmanager/grafana（需可拉取镜像）
+	$(COMPOSE_PROD) --profile monitoring up -d
+	@echo "Prometheus: http://127.0.0.1:$${PROMETHEUS_PORT:-9090}  Alertmanager: http://127.0.0.1:$${ALERTMANAGER_PORT:-9093}  Grafana: http://127.0.0.1:$${GRAFANA_PORT:-3000}"
+
 # ---------- M8：Python Agent 运行时（标准库，无外部依赖） ----------
 AGENT_DIR := agent
 

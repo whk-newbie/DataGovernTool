@@ -150,7 +150,7 @@ func TestJobExecutorDegradesWithPostgresDown(t *testing.T) {
 	t.Cleanup(pool.Close)
 
 	sink := &progressRecorder{}
-	jobExec := executor.NewJobExecutor(pool, repository.NewJobRepository(), sink, config.SchedulerConfig{}, testLogger())
+	jobExec := executor.NewJobExecutor(pool, repository.NewJobRepository(), sink, config.SchedulerConfig{}, nil, testLogger())
 	jobExec.Register(service.JobTypePkgImport, func(context.Context, *entity.BackgroundJob, func(string, int, string)) error {
 		t.Fatal("PG 不可用时不应执行到处理器")
 		return nil

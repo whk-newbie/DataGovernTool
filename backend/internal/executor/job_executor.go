@@ -13,6 +13,7 @@ import (
 	"github.com/whk-newbie/data-governance-platform/backend/internal/config"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/domain/entity"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/database"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/metrics"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/repository"
 )
 
@@ -34,7 +35,9 @@ type JobExecutor struct {
 	progress JobProgressPublisher
 	handlers map[string]JobHandler
 	cfg      config.SchedulerConfig
-	log      *slog.Logger
+	// metrics 记录作业耗时与重试（24 §五：作业成功率/重试；可为 nil）。
+	metrics *metrics.Metrics
+	log     *slog.Logger
 }
 
 // JobProgressPublisher 是作业进度发布能力（由 service.SseService 实现）。
@@ -43,8 +46,10 @@ type JobProgressPublisher interface {
 }
 
 // NewJobExecutor 构造作业执行器。
-func NewJobExecutor(pool *pgxpool.Pool, jobs *repository.JobRepository, progress JobProgressPublisher, cfg config.SchedulerConfig, log *slog.Logger) *JobExecutor {
-	return &JobExecutor{pool: pool, jobs: jobs, progress: progress, handlers: map[string]JobHandler{}, cfg: cfg, log: log}
+func NewJobExecutor(pool *pgxpool.Pool, jobs *repository.JobRepository, progress JobProgressPublisher,
+	cfg config.SchedulerConfig, metricsInstance *metrics.Metrics, log *slog.Logger) *JobExecutor {
+	return &JobExecutor{pool: pool, jobs: jobs, progress: progress, handlers: map[string]JobHandler{},
+		cfg: cfg, metrics: metricsInstance, log: log}
 }
 
 // Register 注册作业类型处理器。
@@ -125,12 +130,15 @@ func (e *JobExecutor) RunOnce(ctx context.Context) (bool, error) {
 
 // finishJob 记录尝试并更新作业终态。
 func (e *JobExecutor) finishJob(ctx context.Context, job *entity.BackgroundJob, claimedAt time.Time, cause error) {
+	// 失败时的终态（retry_wait / failed）用于指标分桶，故在事务外可见。
+	finalStatus := entity.JobSucceeded
 	if err := database.WithTx(ctx, e.pool, database.TenantScope(job.TenantID), func(tx pgx.Tx) error {
 		if cause != nil {
 			status, err := e.jobs.FailJob(ctx, tx, job.ID, cause.Error())
 			if err != nil {
 				return err
 			}
+			finalStatus = status
 			return e.jobs.InsertJobAttempt(ctx, tx, job.ID, job.RetryCount, status, cause.Error(), claimedAt)
 		}
 		if err := e.jobs.CompleteJob(ctx, tx, job.ID); err != nil {
@@ -142,9 +150,14 @@ func (e *JobExecutor) finishJob(ctx context.Context, job *entity.BackgroundJob, 
 		return
 	}
 
+	// 指标：耗时按结果分桶；失败按终态（retry_wait/failed）计重试（24 §五）。
+	if e.metrics != nil {
+		e.metrics.RecordBackgroundJob(job.JobType, finalStatus, time.Since(claimedAt))
+	}
+
 	if cause != nil {
 		e.log.Warn("后台作业执行失败", slog.Int64("job_id", job.ID),
-			slog.String("job_type", job.JobType), slog.Any("error", cause))
+			slog.String("job_type", job.JobType), slog.String("status", finalStatus), slog.Any("error", cause))
 		return
 	}
 	e.log.Info("后台作业执行完成", slog.Int64("job_id", job.ID), slog.String("job_type", job.JobType))

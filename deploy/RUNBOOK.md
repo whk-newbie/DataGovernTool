@@ -69,6 +69,30 @@ DRILL=0 FORCE_PROD=1 scripts/restore-pg.sh <dump> rpa_governance   # 真实灾�
    Redis 热层可重建（从 Mongo 补），Mongo/RabbitMQ 变更需评估。
 5. **Agent 升级**：逐 agent `draining` 排空 → 换镜像 → 重新注册（16 号）。
 
+## 四之二、监控告警（Prometheus / Alertmanager / Grafana）
+
+配置位于 `deploy/monitoring/`（抓取、告警规则、路由、Grafana 数据源与总览看板），随
+`make docker-up-monitoring` 以 `monitoring` profile 启动（入口仅绑定 127.0.0.1）。
+
+```bash
+make monitoring-config      # 配置语法 + 指标交叉校验（无需镜像，随 CI 可跑）
+```
+
+**校验方式**（镜像不可得时的替代）：① 三份配置 YAML/JSON 语法；② 告警与看板引用的每个
+`rpa_*` 指标都能在 `backend/internal/pkg/metrics` 找到定义（含 `Namespace+Subsystem+Name`
+拼接形态与直方图 `_bucket/_sum/_count` 归一化）；③ 24 §五 声明清单与实现的覆盖差异；
+④ 线上 `/metrics` 可达且"启动即可见"的指标（非向量计数器/仪表 + 已预初始化标签的向量）都有序列。
+
+**告警分级**：critical（实例不可达、5xx 占比 >5%）→ 10s 首发 + 邮件；warning（/readyz 503、
+领取 p95 >10ms、run 失败率 >20%、心跳静默、归档停滞、作业重试、QC 失败、告警激增、SSE 连接饱和）
+→ 汇总。实例不可达时抑制派生告警，避免告警风暴。
+
+**已实现指标**：`rpa_task_claim_duration_seconds`/`rpa_task_claim_total`、`rpa_run_total`、
+`rpa_background_job_duration_seconds`/`rpa_background_job_retries_total`，以及既有的 QC/下发/心跳/
+归档/SSE/告警指标。**未实现**（已在 `deploy/monitoring/README.md` 登记，规则暂不引用，避免"永不适用的告警"）：
+`task_lease_recovery_lag`、`task_pending_by_batch`、`task_pending_age`、`task_lease_exhausted_total`、
+`run_cancel_total`、`audit_write_lag`。
+
 ## 五、已知缺口（待补，诚实登记）
 
 | 项 | 现状 | 补法 |
@@ -76,7 +100,8 @@ DRILL=0 FORCE_PROD=1 scripts/restore-pg.sh <dump> rpa_governance   # 真实灾�
 | WAL 连续归档 / PITR | 仅逻辑全量（容器内 `pg_dump`） | 生产接 S3 WAL 归档 + `pgBackRest`/Patroni，按 §三 口径压到 RPO ≤5min |
 | RabbitMQ 降级演练 | dev 栈默认不含 MQ（`make dev-up-full` 需外网镜像）；已由 outbox 落库路径覆盖代码语义 | 内网镜像就绪后纳入 `drill-degradation` 第 4 格（停机 → outbox 积压 → relay 补发） |
 | S3/MinIO 单元格 | M5 明示产物未接对象存储（`artifacts.storage_uri` 为 `pending://` 占位） | 接入后补上传拒绝/产物重试断言的演练格 |
-| K8s 清单与监控栈 | 交付形态为单机 compose；Prometheus/Grafana/Alertmanager 配置未落仓库 | 按 24 §12.1/§十六 落 manifests 与抓取/告警规则 |
+| K8s 清单 | 交付形态为单机 compose（含 `monitoring` profile） | 按 24 §12.1 落 manifests（监控配置已就绪，可直接复用） |
+| 24 §五 部分指标未实现 | 6 项（见 `deploy/monitoring/README.md` 覆盖表）；规则未引用，避免"永不适用的告警" | 按表中的落地建议逐项补指标后启用对应规则 |
 | 生产容量基线实测 | 未压测 | 按 24 §十七 基线跑 `§五` 性能基线与容量评审 |
 
 ## 六、日常 SOP 索引

@@ -332,7 +332,8 @@ func buildAuthStack(
 
 	// M6：后台作业（03 §7.1）：导入执行异步化，进度经 SSE `pkg_import_progress` 推送。
 	jobService := service.NewJobService(postgres.Pool, repository.NewJobRepository(), log)
-	jobExecutor := executor.NewJobExecutor(postgres.Pool, repository.NewJobRepository(), sseService, cfg.Scheduler, log)
+	jobExecutor := executor.NewJobExecutor(postgres.Pool, repository.NewJobRepository(), sseService,
+		cfg.Scheduler, metricsInstance, log)
 	if pkgImportHandler := jobService.PkgImportJobHandler(packageService); pkgImportHandler != nil {
 		jobExecutor.Register(service.JobTypePkgImport, pkgImportHandler)
 	}

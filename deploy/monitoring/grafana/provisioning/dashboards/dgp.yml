@@ -1,0 +1,12 @@
+# Grafana 看板自动加载（24 §十六：任务/批次/QC/日志/Agent）
+apiVersion: 1
+
+providers:
+  - name: dgp
+    orgId: 1
+    folder: DGP
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 30
+    options:
+      path: /var/lib/grafana/dashboards

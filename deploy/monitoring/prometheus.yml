@@ -1,0 +1,35 @@
+# Prometheus 抓取配置（24 §五/§十六；监控栈随 `--profile monitoring` 启动）
+#
+# 说明：
+#   - 后端容器不对外暴露 /metrics（Nginx 显式 404，24 §五），故只在此内网抓取；
+#   - 抓取目标使用 compose 服务名（backend:8080），与 deploy/docker-compose.prod.yml 同网络；
+#   - Agent/节点指标由 agent 侧的 exporter 提供（M8 后续），此处预留 job。
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    cluster: dgp-single-node
+
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
+scrape_configs:
+  - job_name: dgp-backend
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["backend:8080"]
+        labels:
+          service: backend
+
+  # Agent/主机 exporter（M8 后续接入；未部署时该 job 仅产生 down 目标，不影响告警）
+  - job_name: dgp-agent
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["agent:9100"]
+        labels:
+          service: agent

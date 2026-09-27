@@ -29,6 +29,13 @@ type Metrics struct {
 	sseConnections prometheus.Gauge
 	sseEvents      *prometheus.CounterVec
 	alerts         *prometheus.CounterVec
+
+	// 24 §五 补齐项：领取时延与结果、run 结果、后台作业时延与重试。
+	taskClaimDuration *prometheus.HistogramVec
+	taskClaimTotal    *prometheus.CounterVec
+	runTotal          *prometheus.CounterVec
+	jobDuration       *prometheus.HistogramVec
+	jobRetries        *prometheus.CounterVec
 }
 
 // New 创建并注册指标集合。
@@ -82,6 +89,28 @@ func New() *Metrics {
 			Name: "rpa_alerts_total",
 			Help: "Agent 监控告警数（按类型）",
 		}, []string{"type"}),
+		taskClaimDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "rpa_task_claim_duration_seconds",
+			Help:    "任务领取耗时（秒；SLO p95 < 10ms，24 §五）",
+			Buckets: []float64{0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5},
+		}, []string{"outcome"}),
+		taskClaimTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "rpa_task_claim_total",
+			Help: "任务领取次数（按结果：claimed/empty/error）",
+		}, []string{"outcome"}),
+		runTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "rpa_run_total",
+			Help: "任务运行终态次数（按状态：completed/failed/cancelled）",
+		}, []string{"status"}),
+		jobDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "rpa_background_job_duration_seconds",
+			Help:    "后台作业执行耗时（秒）",
+			Buckets: []float64{0.05, 0.1, 0.5, 1, 5, 15, 60, 300, 900},
+		}, []string{"job_type", "result"}),
+		jobRetries: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "rpa_background_job_retries_total",
+			Help: "后台作业重试与终态失败次数（按类型/状态）",
+		}, []string{"job_type", "status"}),
 		httpInFlight: prometheus.NewGauge(prometheus.GaugeOpts{
 			Namespace: "rpa",
 			Subsystem: "http",
@@ -94,6 +123,12 @@ func New() *Metrics {
 	// 业务指标（24 §五）：关键路径可观测。
 	registry.MustRegister(m.qcRuns, m.qcIssues, m.taskDispatch, m.agentHeartbeat,
 		m.logArchived, m.sseConnections, m.sseEvents, m.alerts)
+	registry.MustRegister(m.taskClaimDuration, m.taskClaimTotal, m.runTotal, m.jobDuration, m.jobRetries)
+	// 预初始化"标签域封闭且已知"的向量指标：Prometheus 的 *Vec 在没有子指标时**不输出任何序列**，
+	// 会让 Grafana 面板显示 "No data"、让基于计数的告警在首次事件前无数据（实测：8 个业务指标
+	// 中 11 个标签组合都查不到）。这里把已知标签显式置 0，保证出口稳定、告警有基线。
+	m.preinitializeLabelDomains()
+
 	registry.MustRegister(prometheus.NewGoCollector())
 	registry.MustRegister(prometheus.NewProcessCollector(prometheus.ProcessCollectorOpts{}))
 	return m
@@ -193,4 +228,73 @@ func (m *Metrics) RecordAlert(alertType string) {
 		return
 	}
 	m.alerts.WithLabelValues(alertType).Inc()
+}
+
+// RecordTaskClaim 记录一次任务领取（outcome: claimed/empty/error）与耗时。
+//
+// 对应 24 §五 的"领取 p95<10ms" SLO：直方图按结果分桶，空队列同样计入（
+// 空轮询延迟劣化是 Agent 侧最常见的性能问题）。
+func (m *Metrics) RecordTaskClaim(outcome string, duration time.Duration) {
+	if m == nil || outcome == "" {
+		return
+	}
+	if m.taskClaimTotal != nil {
+		m.taskClaimTotal.WithLabelValues(outcome).Inc()
+	}
+	if m.taskClaimDuration != nil {
+		m.taskClaimDuration.WithLabelValues(outcome).Observe(duration.Seconds())
+	}
+}
+
+// RecordRunResult 记录 run 终态（completed/failed/cancelled）。
+func (m *Metrics) RecordRunResult(status string) {
+	if m == nil || m.runTotal == nil || status == "" {
+		return
+	}
+	m.runTotal.WithLabelValues(status).Inc()
+}
+
+// RecordBackgroundJob 记录后台作业执行结果与耗时（result: succeeded/failed/retry_wait）。
+func (m *Metrics) RecordBackgroundJob(jobType, result string, duration time.Duration) {
+	if m == nil || jobType == "" || result == "" {
+		return
+	}
+	if m.jobDuration != nil {
+		m.jobDuration.WithLabelValues(jobType, result).Observe(duration.Seconds())
+	}
+	if m.jobRetries != nil && result != "succeeded" {
+		m.jobRetries.WithLabelValues(jobType, result).Inc()
+	}
+}
+
+// preinitializeLabelDomains 预初始化已知标签组合（值 0）。
+//
+// 原则：只预初始化**标签取值封闭**（枚举/已知频道）的指标；标签是自由文本的
+// （如 path、channel 之外的业务码）不做预初始化，避免制造无意义序列。
+func (m *Metrics) preinitializeLabelDomains() {
+	// run 终态（18 §三）。
+	for _, status := range []string{"completed", "failed", "cancelled"} {
+		m.runTotal.WithLabelValues(status)
+	}
+	// 任务领取结果（24 §五 SLO）。
+	for _, outcome := range []string{"claimed", "empty", "error"} {
+		m.taskClaimTotal.WithLabelValues(outcome)
+	}
+	// 下发幂等命中与否。
+	m.taskDispatch.WithLabelValues("true")
+	m.taskDispatch.WithLabelValues("false")
+	// 质控运行终态。
+	for _, status := range []string{"completed", "failed"} {
+		m.qcRuns.WithLabelValues(status)
+	}
+	// Agent 心跳状态（14 §4.6）。
+	for _, status := range []string{"idle", "running", "offline", "draining"} {
+		m.agentHeartbeat.WithLabelValues(status)
+	}
+	// SSE 频道（24 §6.1；与 service 层常量保持一致）。
+	for _, channel := range []string{
+		"task_logs", "agent_status", "qc_run_progress", "pkg_import_progress", "batch_progress",
+	} {
+		m.sseEvents.WithLabelValues(channel)
+	}
 }

@@ -322,6 +322,11 @@ func (s *TaskService) Claim(ctx context.Context, input ClaimInput) (*entity.Task
 		leaseTTL = 5 * time.Minute
 	}
 
+	// 领取时延与结果（24 §五 SLO：领取 p95 < 10ms；空轮询同样计入，避免掩盖劣化）。
+	claimStarted := time.Now()
+	claimOutcome := "error"
+	defer func() { s.metrics.RecordTaskClaim(claimOutcome, time.Since(claimStarted)) }()
+
 	var claimed *entity.TaskQueueItem
 	err := database.WithTx(ctx, s.pool, database.TenantScope(input.Agent.TenantID), func(tx pgx.Tx) error {
 		// run 归属校验（16 §3.3：run 必须属于该 Agent）。
@@ -343,11 +348,13 @@ func (s *TaskService) Claim(ctx context.Context, input ClaimInput) (*entity.Task
 			input.CaptureBatchID, input.Agent.ID, input.WorkflowCode, leaseTTL)
 		if err != nil {
 			if errors.Is(err, repository.ErrNotFound) {
+				claimOutcome = "empty"
 				return nil // 空队列：上层返回 200 {"task": null}
 			}
 			return err
 		}
 		claimed = item
+		claimOutcome = "claimed"
 
 		// run 首次领取即进入 running。
 		if run.Status == entity.RunPending || run.Status == entity.RunAccepted {
@@ -689,6 +696,12 @@ func (s *TaskService) HandleRunLifecycle(ctx context.Context, input RunLifecycle
 	})
 	if err != nil {
 		return nil, err
+	}
+	// run 终态计数（24 §五：run 成功率/失败率可用 rpa_run_total 计算）。
+	if updated != nil && input.Action != RunAccept {
+		if updated.IsTerminal() {
+			s.metrics.RecordRunResult(updated.Status)
+		}
 	}
 	return updated, nil
 }
