@@ -313,10 +313,20 @@ Agent 心跳超时置 offline。消息**先落库再发 MQ**，MQ 不可用时�
 | 存储容错 | `src/utils/storage.ts` | localStorage 不可用（隐私模式/受限环境）时退回内存，不阻塞页面 |
 
 页面：`/login` 登录、`/dashboard` 工作台、`/batch/list` 采集批次、`/batch/:id` 批次详情、
+`/system/users` 用户管理、`/system/roles` 角色与权限、`/system/orgs` 组织机构、`/system/dicts` 字典管理、
+`/system/tenants` 租户管理（仅平台管理员）、
 `/task/monitor` 任务监控、`/agent/list` Agent 监控、
 `/qc/rules` 质控规则、`/qc/rules/:code` 规则详情（版本历史 + 变更历史）、`/qc/packages/import` 规则包导入向导、`/qc/runs` 质控运行、
 `/qc/runs/:id/result` 质控结果、`/qc/issues` 质控问题、`/system/health` 系统健康、
 `/system/task-logs` 运行日志检索、`/profile` 个人中心、`/403`、`/404`。
+
+**系统管理页**（`src/api/systemManage.ts`、`src/views/System/Users|Roles|Orgs|Dicts|Tenants.vue`、
+`src/views/System/manage.ts`，19 §五/§六 / 25 §3.6）：用户管理（关键字/启停检索、角色与机构范围展示、
+启停用户——平台管理员账号后端拒绝）；角色与权限（角色列表含权限点数与绑定用户数，
+**按 `group_code` 分组的权限点勾选授权**，保存前用 `diffPermissions` 预览新增/移除，平台级角色仅平台管理员可改）；
+组织机构（`buildOrgTree` 按 `parent_id` 还原层级，父节点缺失时保留为根，展示类型/层级/成员数）；
+字典管理（列表含条目数 + 条目明细抽屉）；租户管理（仅平台管理员，含有效成员数与绑定资产数）。
+用户创建/编辑、组织与字典编辑属后续实现（页面内有提示条）。
 
 **采集批次页**（`src/api/batch.ts`、`src/views/Batch/List.vue`、`src/views/Batch/Detail.vue`、
 `src/views/Batch/status.ts`，18 §3.2 / 25 §3.2）：列表（状态/关键词检索、任务完成率进度条、资产数、

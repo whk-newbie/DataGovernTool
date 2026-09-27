@@ -75,6 +75,61 @@ export const layoutChildren: RouteRecordRaw[] = [
     },
   },
   {
+    path: '/system/users',
+    name: 'SystemUsers',
+    component: () => import('@/views/System/Users.vue'),
+    meta: {
+      title: '用户管理',
+      icon: 'User',
+      menuGroup: 'Agent 与系统',
+      permission: 'system:user.manage',
+    },
+  },
+  {
+    path: '/system/roles',
+    name: 'SystemRoles',
+    component: () => import('@/views/System/Roles.vue'),
+    meta: {
+      title: '角色与权限',
+      icon: 'Key',
+      menuGroup: 'Agent 与系统',
+      permission: 'system:role.manage',
+    },
+  },
+  {
+    path: '/system/orgs',
+    name: 'SystemOrgs',
+    component: () => import('@/views/System/Orgs.vue'),
+    meta: {
+      title: '组织机构',
+      icon: 'OfficeBuilding',
+      menuGroup: 'Agent 与系统',
+      permission: 'org:view',
+    },
+  },
+  {
+    path: '/system/dicts',
+    name: 'SystemDicts',
+    component: () => import('@/views/System/Dicts.vue'),
+    meta: {
+      title: '字典管理',
+      icon: 'Notebook',
+      menuGroup: 'Agent 与系统',
+      permission: 'dictionary:view',
+    },
+  },
+  {
+    path: '/system/tenants',
+    name: 'SystemTenants',
+    component: () => import('@/views/System/Tenants.vue'),
+    meta: {
+      title: '租户管理',
+      icon: 'School',
+      menuGroup: 'Agent 与系统',
+      permission: 'system:tenant.manage',
+    },
+  },
+  {
     path: '/system/task-logs',
     name: 'SystemTaskLogs',
     component: () => import('@/views/System/TaskLogs.vue'),
