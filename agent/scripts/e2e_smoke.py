@@ -203,7 +203,10 @@ def main(argv: list[str]) -> int:
         check("日志可被检索（热层）", False, f"HTTP {error.code}")
 
     if DISPATCHED_RUN_ID:
-        run = admin_request(base, "GET", f"/api/v1/runs/{DISPATCHED_RUN_ID}", token)["data"]["run"]
+        # GET /api/v1/runs/{id} 直接返回 run 视图（dto.RunResponse，不在 data.run 下）——
+        # 冒烟脚本曾按 data.run 取值，实测 KeyError；同时兼容两种形态以免契约微调再次打断验收。
+        payload = admin_request(base, "GET", f"/api/v1/runs/{DISPATCHED_RUN_ID}", token)["data"]
+        run = payload.get("run") if isinstance(payload, dict) and "run" in payload else payload
         check("run 状态收敛", run["status"] in {"completed", "running", "failed"},
               f"status={run['status']} completed={run['completed_count']} failed={run['failed_count']}")
 
