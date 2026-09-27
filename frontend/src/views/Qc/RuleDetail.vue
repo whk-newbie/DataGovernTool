@@ -31,6 +31,13 @@ import {
 } from '@/api/qcConfig'
 import DiffViewer from '@/components/DiffViewer.vue'
 import StatusTag from '@/components/StatusTag.vue'
+import {
+  enumLabel,
+  RULE_CATEGORY_LABELS,
+  RULE_STATUS_LABELS,
+  RULE_TYPE_LABELS,
+  SEVERITY_LABELS,
+} from '@/utils/enums'
 import { useAuthStore } from '@/stores/auth'
 import type { ApiError } from '@/types/api'
 import { formatDateTime } from '@/utils/format'
@@ -308,7 +315,11 @@ onMounted(() => {
     <el-card v-if="selected" shadow="never" class="rule-detail__card">
       <template #header>
         <div class="rule-detail__header">
-          <span>版本 {{ selected.version }}（{{ selected.status }}）</span>
+          <span
+            >版本 {{ selected.version }}（{{
+              enumLabel(RULE_STATUS_LABELS, selected.status)
+            }}）</span
+          >
           <div class="rule-detail__actions">
             <el-button
               v-if="canEdit && actions.canEdit"
@@ -348,12 +359,18 @@ onMounted(() => {
         <el-descriptions-item label="状态"
           ><StatusTag :status="selected.status"
         /></el-descriptions-item>
-        <el-descriptions-item label="类型">{{ selected.rule_type }}</el-descriptions-item>
+        <el-descriptions-item label="类型">{{
+          enumLabel(RULE_TYPE_LABELS, selected.rule_type)
+        }}</el-descriptions-item>
         <el-descriptions-item label="目标字段">{{
           selected.target_field_code || '-'
         }}</el-descriptions-item>
-        <el-descriptions-item label="严重度">{{ selected.severity }}</el-descriptions-item>
-        <el-descriptions-item label="类别">{{ selected.category || '-' }}</el-descriptions-item>
+        <el-descriptions-item label="严重度">{{
+          enumLabel(SEVERITY_LABELS, selected.severity)
+        }}</el-descriptions-item>
+        <el-descriptions-item label="类别">{{
+          enumLabel(RULE_CATEGORY_LABELS, selected.category)
+        }}</el-descriptions-item>
         <el-descriptions-item label="扣分">{{ selected.score_deduction }}</el-descriptions-item>
         <el-descriptions-item label="补救策略">{{
           selected.remediation_strategy || '-'
@@ -400,7 +417,9 @@ onMounted(() => {
             <el-table-column label="状态" width="110">
               <template #default="{ row }"><StatusTag :status="row.status" /></template>
             </el-table-column>
-            <el-table-column prop="severity" label="严重度" width="100" />
+            <el-table-column label="严重度" width="100">
+              <template #default="{ row }">{{ enumLabel(SEVERITY_LABELS, row.severity) }}</template>
+            </el-table-column>
             <el-table-column prop="score_deduction" label="扣分" width="80" />
             <el-table-column label="发布时间" width="180">
               <template #default="{ row }">{{ formatDateTime(row.published_at) }}</template>
@@ -485,7 +504,12 @@ onMounted(() => {
         </el-form-item>
         <el-form-item label="规则类型">
           <el-select v-model="editDialog.form.ruleType" style="width: 200px">
-            <el-option v-for="type in RULE_TYPES" :key="type" :label="type" :value="type" />
+            <el-option
+              v-for="type in RULE_TYPES"
+              :key="type"
+              :label="enumLabel(RULE_TYPE_LABELS, type)"
+              :value="type"
+            />
           </el-select>
         </el-form-item>
         <el-form-item label="目标字段">
@@ -496,7 +520,7 @@ onMounted(() => {
             <el-option
               v-for="severity in RULE_SEVERITIES"
               :key="severity"
-              :label="severity"
+              :label="enumLabel(SEVERITY_LABELS, severity)"
               :value="severity"
             />
           </el-select>

@@ -11,6 +11,7 @@ import { computed, onMounted, ref } from 'vue'
 
 import { listOrgUnits, type SystemOrgUnit } from '@/api/systemManage'
 import type { ApiError } from '@/types/api'
+import { ENTITY_STATUS_LABELS, enumLabel, ORG_TYPE_LABELS } from '@/utils/enums'
 import { buildOrgTree } from '@/views/System/manage'
 
 const units = ref<SystemOrgUnit[]>([])
@@ -64,14 +65,16 @@ onMounted(load)
     >
       <el-table-column prop="name" label="机构名称" min-width="200" />
       <el-table-column prop="code" label="编码" width="140" />
-      <el-table-column prop="org_type" label="类型" width="120" />
+      <el-table-column label="类型" width="120">
+        <template #default="{ row }">{{ enumLabel(ORG_TYPE_LABELS, row.org_type) }}</template>
+      </el-table-column>
       <el-table-column prop="level" label="层级" width="80" />
       <el-table-column prop="path" label="路径" min-width="160" />
       <el-table-column prop="user_count" label="成员数" width="90" />
       <el-table-column label="状态" width="100">
         <template #default="{ row }">
           <el-tag :type="row.status === 'active' ? 'success' : 'info'" size="small" effect="plain">
-            {{ row.status }}
+            {{ enumLabel(ENTITY_STATUS_LABELS, row.status) }}
           </el-tag>
         </template>
       </el-table-column>

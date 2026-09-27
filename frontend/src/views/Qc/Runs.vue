@@ -12,6 +12,7 @@ import { useRouter } from 'vue-router'
 
 import { listRuns, type QcRunBrief } from '@/api/qc'
 import StatusTag from '@/components/StatusTag.vue'
+import { enumLabel, EXECUTION_MODE_LABELS } from '@/utils/enums'
 import { useSseChannel } from '@/composables/useSseChannel'
 import { formatDateTime, formatDuration } from '@/utils/format'
 import type { ApiError } from '@/types/api'
@@ -107,7 +108,11 @@ onMounted(load)
       <el-table-column label="状态" width="110">
         <template #default="{ row }"><StatusTag :status="row.status" /></template>
       </el-table-column>
-      <el-table-column prop="execution_mode" label="模式" width="100" />
+      <el-table-column label="模式" width="110">
+        <template #default="{ row }">{{
+          enumLabel(EXECUTION_MODE_LABELS, row.execution_mode)
+        }}</template>
+      </el-table-column>
       <el-table-column label="开始时间" width="180">
         <template #default="{ row }">{{
           formatDateTime(row.started_at ?? row.created_at)

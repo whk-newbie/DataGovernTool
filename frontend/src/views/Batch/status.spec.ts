@@ -56,8 +56,9 @@ describe('sealReadiness', () => {
       batch({ task_stats: { succeeded: 1, pending: 1, leased: 2 }, outstanding_tasks: 3 }),
     )
     expect(readiness.ready).toBe(false)
-    expect(readiness.reason).toContain('pending=1')
-    expect(readiness.reason).toContain('leased=2')
+    // 文案已中文化（用户反馈英文枚举）：待领取/已领取数字仍要在原因里可见
+    expect(readiness.reason).toContain('待领取 1')
+    expect(readiness.reason).toContain('已领取 2')
   })
 
   it('状态不符（draft/capturing/已封存）时拒绝', () => {

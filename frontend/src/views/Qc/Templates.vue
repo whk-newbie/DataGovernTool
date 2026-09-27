@@ -12,6 +12,7 @@ import { onMounted, reactive, ref } from 'vue'
 
 import { listTemplates, RULE_STATUSES, type TemplateVersion } from '@/api/qcConfig'
 import StatusTag from '@/components/StatusTag.vue'
+import { enumLabel, RULE_STATUS_LABELS } from '@/utils/enums'
 import type { ApiError } from '@/types/api'
 import { formatDateTime } from '@/utils/format'
 
@@ -63,7 +64,7 @@ onMounted(() => load())
           <el-option
             v-for="status in RULE_STATUSES"
             :key="status"
-            :label="status"
+            :label="enumLabel(RULE_STATUS_LABELS, status)"
             :value="status"
           />
         </el-select>

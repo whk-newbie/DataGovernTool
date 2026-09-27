@@ -9,6 +9,12 @@ import { onMounted, ref } from 'vue'
 
 import { fetchReadiness, ping } from '@/api/system'
 import type { ApiError, HealthReport } from '@/types/api'
+import {
+  DEPENDENCY_NAME_LABELS,
+  DEPENDENCY_STATUS_LABELS,
+  enumLabel,
+  HEALTH_STATUS_LABELS,
+} from '@/utils/enums'
 
 /** 接口联通结果。 */
 const pingText = ref('检测中…')
@@ -63,7 +69,7 @@ onMounted(refresh)
             effect="plain"
             size="small"
           >
-            {{ readiness?.status ?? '未知' }}
+            {{ enumLabel(HEALTH_STATUS_LABELS, readiness?.status) }}
           </el-tag>
         </el-descriptions-item>
       </el-descriptions>
@@ -75,8 +81,14 @@ onMounted(refresh)
         size="small"
         border
       >
-        <el-table-column prop="name" label="依赖组件" width="200" />
-        <el-table-column prop="state" label="状态" />
+        <el-table-column label="依赖组件" width="200">
+          <template #default="{ row }">{{ enumLabel(DEPENDENCY_NAME_LABELS, row.name) }}</template>
+        </el-table-column>
+        <el-table-column label="状态">
+          <template #default="{ row }">
+            {{ enumLabel(DEPENDENCY_STATUS_LABELS, row.state) }}
+          </template>
+        </el-table-column>
       </el-table>
 
       <el-alert

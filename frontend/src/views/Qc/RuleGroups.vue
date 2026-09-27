@@ -17,6 +17,12 @@ import {
   type RuleVersion,
 } from '@/api/qcConfig'
 import StatusTag from '@/components/StatusTag.vue'
+import {
+  enumLabel,
+  LOGIC_OPERATOR_LABELS,
+  RULE_STATUS_LABELS,
+  SEVERITY_LABELS,
+} from '@/utils/enums'
 import type { ApiError } from '@/types/api'
 import { formatDateTime } from '@/utils/format'
 
@@ -98,7 +104,7 @@ onMounted(() => load())
             <el-option
               v-for="status in RULE_STATUSES"
               :key="status"
-              :label="status"
+              :label="enumLabel(RULE_STATUS_LABELS, status)"
               :value="status"
             />
           </el-select>
@@ -126,7 +132,11 @@ onMounted(() => load())
         <el-table-column prop="group_code" label="组编码" min-width="180" />
         <el-table-column prop="group_name" label="组名" min-width="160" />
         <el-table-column prop="version" label="版本" width="90" />
-        <el-table-column prop="logic_operator" label="逻辑" width="90" />
+        <el-table-column label="逻辑" width="110">
+          <template #default="{ row }">{{
+            enumLabel(LOGIC_OPERATOR_LABELS, row.logic_operator)
+          }}</template>
+        </el-table-column>
         <el-table-column prop="group_score_deduction" label="组扣分" width="90" />
         <el-table-column label="状态" width="110">
           <template #default="{ row }"><StatusTag :status="row.status" /></template>
@@ -171,7 +181,9 @@ onMounted(() => load())
         <el-table-column label="状态" width="110">
           <template #default="{ row }"><StatusTag :status="row.status" /></template>
         </el-table-column>
-        <el-table-column prop="severity" label="严重度" width="100" />
+        <el-table-column label="严重度" width="100">
+          <template #default="{ row }">{{ enumLabel(SEVERITY_LABELS, row.severity) }}</template>
+        </el-table-column>
       </el-table>
     </el-drawer>
   </div>

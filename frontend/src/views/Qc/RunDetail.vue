@@ -20,6 +20,7 @@ import {
 } from '@/api/qc'
 import FieldMask from '@/components/FieldMask.vue'
 import StatusTag from '@/components/StatusTag.vue'
+import { enumLabel, ISSUE_STATUS_LABELS, SEVERITY_LABELS } from '@/utils/enums'
 import { formatDateTime, formatDuration } from '@/utils/format'
 import type { ApiError } from '@/types/api'
 
@@ -127,7 +128,9 @@ onMounted(load)
       <el-table :data="detail.summaries" stripe>
         <el-table-column prop="rule_code" label="规则" min-width="160" />
         <el-table-column prop="rule_name" label="规则名" min-width="160" />
-        <el-table-column prop="severity" label="严重度" width="100" />
+        <el-table-column label="严重度" width="100">
+          <template #default="{ row }">{{ enumLabel(SEVERITY_LABELS, row.severity) }}</template>
+        </el-table-column>
         <el-table-column prop="total_checked" label="检查数" width="100" />
         <el-table-column prop="issue_count" label="问题数" width="100" />
         <el-table-column label="通过率" width="110">
@@ -154,7 +157,7 @@ onMounted(load)
               <el-option
                 v-for="status in QC_ISSUE_STATUSES"
                 :key="status"
-                :label="status"
+                :label="enumLabel(ISSUE_STATUS_LABELS, status)"
                 :value="status"
               />
             </el-select>
@@ -169,7 +172,7 @@ onMounted(load)
               <el-option
                 v-for="severity in QC_SEVERITIES"
                 :key="severity"
-                :label="severity"
+                :label="enumLabel(SEVERITY_LABELS, severity)"
                 :value="severity"
               />
             </el-select>
@@ -187,7 +190,9 @@ onMounted(load)
           /></template>
         </el-table-column>
         <el-table-column prop="error_message" label="错误信息" min-width="200" />
-        <el-table-column prop="severity" label="严重度" width="100" />
+        <el-table-column label="严重度" width="100">
+          <template #default="{ row }">{{ enumLabel(SEVERITY_LABELS, row.severity) }}</template>
+        </el-table-column>
         <el-table-column label="状态" width="110">
           <template #default="{ row }"><StatusTag :status="row.status" /></template>
         </el-table-column>

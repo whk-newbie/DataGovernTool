@@ -6,11 +6,36 @@ import { onMounted, ref } from 'vue'
 
 import { fetchLiveness, fetchReadiness } from '@/api/system'
 import type { HealthReport } from '@/types/api'
+import {
+  DEPENDENCY_NAME_LABELS,
+  DEPENDENCY_STATUS_LABELS,
+  enumLabel,
+  HEALTH_STATUS_LABELS,
+} from '@/utils/enums'
 
 /** 存活探针结果。 */
 const liveness = ref<Record<string, string>>({})
 /** 就绪探针结果。 */
 const readiness = ref<HealthReport | null>(null)
+/**
+ * 探针字段名中文化（`postgres` → `PostgreSQL`）；未登记键回退原文。
+ *
+ * 为什么不用后端返回的中文：/healthz、/readyz 的键是**机器可读契约**（供编排与告警消费），
+ * 中文只在展示层做。
+ */
+function probeKeyLabel(key: string | number): string {
+  return enumLabel(DEPENDENCY_NAME_LABELS, String(key))
+}
+
+/** 探针取值中文化：依赖状态用 up/down 表，其余（如版本号）原样显示。 */
+function probeValueLabel(key: string | number, value: unknown): string {
+  const text = String(value ?? '')
+  if (String(key) === 'status') {
+    return enumLabel(HEALTH_STATUS_LABELS, text)
+  }
+  return enumLabel(DEPENDENCY_STATUS_LABELS, text)
+}
+
 /** 加载态。 */
 const loading = ref(false)
 
@@ -46,21 +71,25 @@ onMounted(refresh)
       </template>
 
       <el-descriptions title="存活探针 /healthz" :column="2" border>
-        <el-descriptions-item v-for="(value, key) in liveness" :key="key" :label="String(key)">
-          {{ value }}
+        <el-descriptions-item
+          v-for="(value, key) in liveness"
+          :key="key"
+          :label="probeKeyLabel(key)"
+        >
+          {{ probeValueLabel(key, value) }}
         </el-descriptions-item>
       </el-descriptions>
 
       <el-descriptions class="health__section" title="就绪探针 /readyz" :column="2" border>
         <el-descriptions-item label="整体状态">{{
-          readiness?.status ?? '未知'
+          enumLabel(HEALTH_STATUS_LABELS, readiness?.status)
         }}</el-descriptions-item>
         <el-descriptions-item
           v-for="(value, key) in readiness?.details ?? {}"
           :key="key"
-          :label="String(key)"
+          :label="probeKeyLabel(key)"
         >
-          {{ value }}
+          {{ probeValueLabel(key, value) }}
         </el-descriptions-item>
       </el-descriptions>
     </el-card>

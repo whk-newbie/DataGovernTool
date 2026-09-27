@@ -60,7 +60,7 @@ export function sealReadiness(batch: CaptureBatch | null | undefined): SealReadi
   if (outstanding > 0) {
     return {
       ready: false,
-      reason: `批次未排空（pending=${summary.pending}, leased=${summary.leased}）`,
+      reason: `批次未排空（待领取 ${summary.pending} 个、已领取 ${summary.leased} 个）`,
     }
   }
   return { ready: true, reason: '' }

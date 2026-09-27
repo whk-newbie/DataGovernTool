@@ -76,10 +76,17 @@ export function unsealBatch(batchId: number, reason: string): Promise<CaptureBat
   return api.post<CaptureBatch>(`/batches/${batchId}/unseal`, { reason })
 }
 
-/** 批次状态枚举（000002 迁移注释：draft, capturing, capture_completed, sealing, sealed, failed）。 */
+/**
+ * 批次状态枚举（与后端 `internal/domain/entity/agent.go` 的 Batch* 常量逐一对齐）。
+ *
+ * 实现期修正：原值写成 `capturing`（后端实际是 `in_progress`）且漏了 `pending`——
+ * 筛选下拉既选不出真实数据（`capturing` 永远匹配 0 行），也过滤不了待开始的批次。
+ * 封存态由 `POST seal/unseal` 写入 `status`（sealing → sealed），故一并列出。
+ */
 export const BATCH_STATUSES = [
   'draft',
-  'capturing',
+  'pending',
+  'in_progress',
   'capture_completed',
   'sealing',
   'sealed',

@@ -21,6 +21,7 @@ import {
   type ImportRecheckResult,
 } from '@/api/qcPackage'
 import StatusTag from '@/components/StatusTag.vue'
+import { enumLabel, FIELD_CHECK_LABELS, IMPORT_STATUS_LABELS } from '@/utils/enums'
 import { useAuthStore } from '@/stores/auth'
 import type { ApiError } from '@/types/api'
 import { formatDateTime } from '@/utils/format'
@@ -131,7 +132,7 @@ onMounted(load)
           ><StatusTag :status="batch.apply_status"
         /></el-descriptions-item>
         <el-descriptions-item label="静态校验">{{
-          batch.static_check_status
+          enumLabel(IMPORT_STATUS_LABELS, batch.static_check_status)
         }}</el-descriptions-item>
         <el-descriptions-item label="字段核验">
           <el-tag
@@ -139,7 +140,7 @@ onMounted(load)
             size="small"
             effect="plain"
           >
-            {{ batch.field_check_status }}
+            {{ enumLabel(FIELD_CHECK_LABELS, batch.field_check_status) }}
           </el-tag>
         </el-descriptions-item>
         <el-descriptions-item label="引用资产">

@@ -14,6 +14,7 @@ import { useRouter } from 'vue-router'
 import { listIssues, QC_ISSUE_STATUSES, QC_SEVERITIES, type QcIssueBrief } from '@/api/qc'
 import FieldMask from '@/components/FieldMask.vue'
 import StatusTag from '@/components/StatusTag.vue'
+import { enumLabel, ISSUE_STATUS_LABELS, SEVERITY_LABELS } from '@/utils/enums'
 import { formatDateTime } from '@/utils/format'
 import type { ApiError } from '@/types/api'
 
@@ -97,7 +98,7 @@ onMounted(() => load())
           <el-option
             v-for="status in QC_ISSUE_STATUSES"
             :key="status"
-            :label="status"
+            :label="enumLabel(ISSUE_STATUS_LABELS, status)"
             :value="status"
           />
         </el-select>
@@ -107,7 +108,7 @@ onMounted(() => load())
           <el-option
             v-for="severity in QC_SEVERITIES"
             :key="severity"
-            :label="severity"
+            :label="enumLabel(SEVERITY_LABELS, severity)"
             :value="severity"
           />
         </el-select>
@@ -130,7 +131,9 @@ onMounted(() => load())
         /></template>
       </el-table-column>
       <el-table-column prop="error_message" label="错误信息" min-width="220" />
-      <el-table-column prop="severity" label="严重度" width="100" />
+      <el-table-column label="严重度" width="100">
+        <template #default="{ row }">{{ enumLabel(SEVERITY_LABELS, row.severity) }}</template>
+      </el-table-column>
       <el-table-column label="状态" width="110">
         <template #default="{ row }"><StatusTag :status="row.status" /></template>
       </el-table-column>

@@ -17,6 +17,7 @@ import { listTaskLogs, TASK_LOG_EXPORT_PATH, type TaskLogEntry } from '@/api/tas
 import LogTimeline from '@/components/LogTimeline.vue'
 import { useSseChannel } from '@/composables/useSseChannel'
 import { useAuthStore } from '@/stores/auth'
+import { enumLabel, LOG_LEVEL_LABELS, LOG_TASK_TYPE_LABELS } from '@/utils/enums'
 import type { ApiError } from '@/types/api'
 import { downloadFile } from '@/utils/download'
 
@@ -190,7 +191,12 @@ onBeforeUnmount(() => live.close())
       <el-form :inline="true" :model="query" label-width="80px" @submit.prevent="search()">
         <el-form-item label="任务类型">
           <el-select v-model="query.taskType" clearable placeholder="全部" style="width: 150px">
-            <el-option v-for="type in TASK_TYPES" :key="type" :label="type" :value="type" />
+            <el-option
+              v-for="type in TASK_TYPES"
+              :key="type"
+              :label="enumLabel(LOG_TASK_TYPE_LABELS, type)"
+              :value="type"
+            />
           </el-select>
         </el-form-item>
         <el-form-item label="任务 ID">
@@ -214,7 +220,12 @@ onBeforeUnmount(() => live.close())
         </el-form-item>
         <el-form-item label="级别">
           <el-select v-model="query.level" clearable placeholder="全部" style="width: 120px">
-            <el-option v-for="level in LEVELS" :key="level" :label="level" :value="level" />
+            <el-option
+              v-for="level in LEVELS"
+              :key="level"
+              :label="enumLabel(LOG_LEVEL_LABELS, level)"
+              :value="level"
+            />
           </el-select>
         </el-form-item>
         <el-form-item label="关键字">

@@ -29,6 +29,13 @@ import {
   type PackageConflict,
 } from '@/api/qcPackage'
 import StatusTag from '@/components/StatusTag.vue'
+import {
+  CONFLICT_LABELS,
+  enumLabel,
+  FIELD_CHECK_LABELS,
+  IMPORT_STATUS_LABELS,
+  OBJECT_TYPE_LABELS,
+} from '@/utils/enums'
 import { useSseChannel } from '@/composables/useSseChannel'
 import { useAuthStore } from '@/stores/auth'
 import type { ApiError } from '@/types/api'
@@ -420,13 +427,13 @@ onBeforeUnmount(() => progress.close())
               <el-descriptions-item label="静态校验">
                 <StatusTag
                   :status="preview.static_check_status === 'passed' ? 'succeeded' : 'failed'"
-                  :label="preview.static_check_status"
+                  :label="enumLabel(IMPORT_STATUS_LABELS, preview.static_check_status)"
                 />
               </el-descriptions-item>
               <el-descriptions-item label="字段核验">
                 <StatusTag
                   :status="preview.field_check_status === 'verified' ? 'succeeded' : 'warning'"
-                  :label="preview.field_check_status"
+                  :label="enumLabel(FIELD_CHECK_LABELS, preview.field_check_status)"
                 />
               </el-descriptions-item>
               <el-descriptions-item label="执行状态">
@@ -466,12 +473,16 @@ onBeforeUnmount(() => progress.close())
             </div>
 
             <el-table v-if="conflicts.length > 0" :data="conflicts" size="small" max-height="240">
-              <el-table-column prop="object_type" label="类型" width="110" />
+              <el-table-column label="类型" width="130">
+                <template #default="{ row }">{{
+                  enumLabel(OBJECT_TYPE_LABELS, row.object_type)
+                }}</template>
+              </el-table-column>
               <el-table-column prop="object_code" label="对象" min-width="160" />
               <el-table-column label="结论" width="110">
                 <template #default="{ row }">
                   <el-tag :type="conflictType(row.status)" size="small" effect="plain">{{
-                    row.status
+                    enumLabel(CONFLICT_LABELS, row.status)
                   }}</el-tag>
                 </template>
               </el-table-column>

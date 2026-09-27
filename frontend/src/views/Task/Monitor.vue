@@ -22,6 +22,7 @@ import {
 } from '@/api/monitor'
 import LogTimeline from '@/components/LogTimeline.vue'
 import StatusTag from '@/components/StatusTag.vue'
+import { enumLabel, RUN_STATUS_LABELS } from '@/utils/enums'
 import { useSseChannel } from '@/composables/useSseChannel'
 import { useAuthStore } from '@/stores/auth'
 import type { ApiError } from '@/types/api'
@@ -242,7 +243,7 @@ onBeforeUnmount(() => {
               <el-option
                 v-for="status in RUN_STATUSES"
                 :key="status"
-                :label="status"
+                :label="enumLabel(RUN_STATUS_LABELS, status)"
                 :value="status"
               />
             </el-select>

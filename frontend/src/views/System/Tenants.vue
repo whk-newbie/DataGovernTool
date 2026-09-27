@@ -10,6 +10,7 @@ import { onMounted, ref } from 'vue'
 
 import { listTenants, type SystemTenant } from '@/api/systemManage'
 import type { ApiError } from '@/types/api'
+import { ENTITY_STATUS_LABELS, enumLabel } from '@/utils/enums'
 import { formatDateTime } from '@/utils/format'
 
 const tenants = ref<SystemTenant[]>([])
@@ -59,7 +60,7 @@ onMounted(load)
       <el-table-column label="状态" width="110">
         <template #default="{ row }">
           <el-tag :type="row.status === 'active' ? 'success' : 'info'" size="small" effect="plain">
-            {{ row.status }}
+            {{ enumLabel(ENTITY_STATUS_LABELS, row.status) }}
           </el-tag>
         </template>
       </el-table-column>

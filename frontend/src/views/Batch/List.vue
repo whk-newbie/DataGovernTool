@@ -12,6 +12,7 @@ import { useRouter } from 'vue-router'
 
 import { BATCH_STATUSES, listBatches, sealBatch, unsealBatch, type CaptureBatch } from '@/api/batch'
 import StatusTag from '@/components/StatusTag.vue'
+import { BATCH_STATUS_LABELS, enumLabel } from '@/utils/enums'
 import { useSseChannel } from '@/composables/useSseChannel'
 import { useAuthStore } from '@/stores/auth'
 import type { ApiError } from '@/types/api'
@@ -168,7 +169,7 @@ onBeforeUnmount(() => live.close())
           <el-option
             v-for="status in BATCH_STATUSES"
             :key="status"
-            :label="status"
+            :label="enumLabel(BATCH_STATUS_LABELS, status)"
             :value="status"
           />
         </el-select>
