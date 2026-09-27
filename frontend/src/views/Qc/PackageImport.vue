@@ -153,9 +153,9 @@ async function handleApply(): Promise<void> {
       ElMessage.success(`已入队执行（作业 #${result.job_id}），进度实时推送中`)
       void pollJob(result.job_id)
     } else {
-      Object.assign(applyStats, result.stats)
+      Object.assign(applyStats, result.apply_stats ?? {})
       applied.value = true
-      applyStatus.value = 'applied'
+      applyStatus.value = result.apply_status || 'applied'
       jobStatus.value = 'succeeded'
       ElMessage.success('导入执行完成')
     }

@@ -73,10 +73,16 @@ export interface ImportBatch {
   created_at: string
 }
 
-/** 执行结果（service.ApplyImportResult）。 */
+/**
+ * 同步执行结果（service.ApplyImportResult）。
+ *
+ * 注意字段名是 `apply_stats`（与批次详情的 `apply_stats` 一致），不是 `stats`——
+ * 实测（容器环境）确认过该形状，前端按此解析。
+ */
 export interface ApplyImportResult {
   import_batch_id: number
-  stats: Record<string, number>
+  apply_status: string
+  apply_stats: Record<string, number>
 }
 
 /** 异步执行响应（apply?async=true）。 */

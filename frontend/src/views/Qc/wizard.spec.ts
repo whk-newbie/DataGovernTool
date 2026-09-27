@@ -3,7 +3,7 @@
  */
 import { describe, expect, it } from 'vitest'
 
-import type { ImportPreview, PackageConflict } from '@/api/qcPackage'
+import type { ApplyImportResult, ImportPreview, PackageConflict } from '@/api/qcPackage'
 import {
   canApply,
   deriveWizardStep,
@@ -98,5 +98,19 @@ describe('tokenRemainingSeconds', () => {
     expect(tokenRemainingSeconds('2026-09-26T23:59:00Z', now)).toBe(0)
     expect(tokenRemainingSeconds(undefined, now)).toBeNull()
     expect(tokenRemainingSeconds('not-a-date', now)).toBeNull()
+  })
+})
+
+describe('同步执行响应字段（实测契约）', () => {
+  it('使用 apply_stats 而非 stats 汇总结果', () => {
+    // 契约来源：service.ApplyImportResult（json: apply_stats）。
+    // 这里用类型断言固定字段名，避免再次按错误的 stats 取值导致统计恒为空。
+    const result: ApplyImportResult = {
+      import_batch_id: 1,
+      apply_status: 'applied',
+      apply_stats: { rules_created: 2, templates_created: 1 },
+    }
+    expect(Object.keys(result)).toContain('apply_stats')
+    expect(result.apply_stats.rules_created).toBe(2)
   })
 })

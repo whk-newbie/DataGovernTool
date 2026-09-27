@@ -207,6 +207,24 @@ Agent 心跳超时置 offline。消息**先落库再发 MQ**，MQ 不可用时�
 `pkg_import_progress`、`batch_progress`（Redis Pub/Sub，租户隔离频道 `sse:{tenant}:{channel}`）。
 服务端心跳 15s、空闲 60s 回收；`/metrics` 输出业务指标（质控运行/问题、任务下发、Agent 心跳、日志归档、SSE 连接与事件）。
 
+## 已实现接口（M7：QC 配置读取）
+
+| 方法 | 路径 | 权限 | 说明 |
+| --- | --- | --- | --- |
+| GET | `/api/v1/qc/rules?status=&severity=&category=&rule_type=&rule_code=&keyword=&page=` | `qc_rule:view` | 规则版本列表（含 `status_stats` 状态统计） |
+| GET | `/api/v1/qc/rules/{rule_version_id}` | `qc_rule:view` | 规则版本详情（含 `sql_template` 与生命周期审计列） |
+| GET | `/api/v1/qc/rule-codes/{rule_code}/versions` | `qc_rule:view` | 同一编码的版本历史（新→旧，供变更历史时间线） |
+| GET | `/api/v1/qc/templates?status=&category=&keyword=&page=` | `qc_template:view` | 模板版本列表（含绑定规则数 `rule_count` 与 `asset_codes`） |
+
+**变更历史**（11 §4.5）：查询 `GET /api/v1/audit/objects?obj_type=qc_rule|qc_template&obj_code=`（`audit:view`），
+返回 before/after 快照 + 字段级 `diff` + `import_batch_id`（可反查来源批次）。导入落草稿（`qc_rule.import_draft` /
+`qc_template.import_draft`）与模板发布（`qc_template.publish`）现在都会写 `object_change_logs`
+（此前该表只有 `data_contract` 条目，规则变更历史无数据源，属实现缺口，已补齐）。
+
+> 路由注意：gin 同一路径位置不允许不同名通配符，故"按编码查版本"使用独立前缀
+> `/qc/rule-codes/:rule_code/versions`；`router_test.go` 会在单测阶段构建完整路由，防止此类注册冲突
+> 只在容器启动时才暴露（会 panic 导致反复重启）。
+
 ## 已实现接口（M6：后台作业）
 
 | 方法 | 路径 | 权限 | 说明 |
