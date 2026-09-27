@@ -1,0 +1,34 @@
+# 非敏感配置（24 §十二 配置注入、§十四 密钥管理）
+#
+# 口径：镜像内 `configs/config.yaml` 只作为基线，**所有**叶子字段可用 `DGP_` 前缀环境变量覆盖
+#（嵌套用 `_` 连接，如 `server.port` → `DGP_SERVER_PORT`，见 internal/config/env.go）。
+# 本 ConfigMap 只放非敏感项；口令/连接串/密钥一律走 Secret（外置创建，见 deploy/k8s/external/README.md）。
+#
+# 校验：`make k8s-check` 会用 config.EnvNames() 交叉核对每个键是否真实存在——
+# 拼错的变量名不会报错，只会静默失效（用默认值跑生产）。
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dgp-backend-config
+  labels:
+    app.kubernetes.io/name: dgp-backend
+    app.kubernetes.io/component: config
+data:
+  # ---- 运行模式与日志（24 §三）----
+  DGP_SERVER_MODE: "release"
+  DGP_LOGGER_FORMAT: "json"
+  DGP_LOGGER_LEVEL: "info"
+  # ---- 数据层地址（口令在 Secret 中拼接为 DSN/URI）----
+  DGP_REDIS_ADDR: "dgp-redis:6379"
+  DGP_MONGO_DATABASE: "rpa_logs"
+  # ---- 后台调度与收敛（10 §五 租约回收、18 §三 崩溃收敛）----
+  # 多副本安全：任务领取是租约抢占语义（UPDATE ... WHERE lease_expired），
+  # 不需要 leader election，每个副本都可跑调度器。
+  DGP_SCHEDULER_ENABLED: "true"
+  # ---- 对象存储（M5 明示产物未接对象存储，接入后此处生效；凭据走 secret/*_ref）----
+  DGP_STORAGE_ENDPOINT: "dgp-minio:9000"
+  DGP_STORAGE_BUCKET: "rpa-artifacts"
+  # ---- 指标（24 §五；/metrics 不经 Web 入口暴露，仅集群内抓取）----
+  DGP_METRICS_ENABLED: "true"
+  # ---- 合规（20 §4.1：secret 级字段禁止导出明文）----
+  DGP_COMPLIANCE_SECRET_DENY_EXPORT: "true"

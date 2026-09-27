@@ -1,8 +1,10 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -130,5 +132,55 @@ func TestLoadWithoutEnvKeepsFileValues(t *testing.T) {
 	}
 	if cfg.Server.Port != 8080 || cfg.Database.MaxOpenConns != 20 {
 		t.Errorf("配置文件取值被意外修改: port=%d max_open=%d", cfg.Server.Port, cfg.Database.MaxOpenConns)
+	}
+}
+
+// TestEnvNames 覆盖环境变量名枚举：与 bindEnv 的递归规则一致，且包含关键配置项。
+func TestEnvNames(t *testing.T) {
+	names := EnvNames()
+	index := map[string]struct{}{}
+	for _, name := range names {
+		if !strings.HasPrefix(name, EnvPrefix) {
+			t.Errorf("环境变量名缺少前缀：%s", name)
+		}
+		if _, duplicated := index[name]; duplicated {
+			t.Errorf("环境变量名重复：%s", name)
+		}
+		index[name] = struct{}{}
+	}
+	for _, want := range []string{
+		"DGP_SERVER_PORT",             // 平铺字段
+		"DGP_DATABASE_DSN",            // 嵌套两级
+		"DGP_AUTH_JWT_SECRET_REF",     // 嵌套三级 + 缩写段（JWT 不拆）
+		"DGP_AUTH_AGENT_MTLS_ENABLED", // 缩写后接单词：MTLS_ENABLED（旧拼写 MTLSENABLED 仍兼容）
+		"DGP_ALERTS_CPU_WARN",
+		"DGP_SCHEDULER_ENABLED",
+		"DGP_MONGO_DATABASE",
+		"DGP_STORAGE_ENDPOINT",
+		"DGP_LOGGER_FORMAT",
+		"DGP_COMPLIANCE_SECRET_DENY_EXPORT",
+	} {
+		if _, ok := index[want]; !ok {
+			t.Errorf("缺少环境变量名：%s", want)
+		}
+	}
+}
+
+// TestEnvLegacySpellingCompat 验证修正 envKey 后旧拼写仍然生效（不破坏既有部署）。
+func TestEnvLegacySpellingCompat(t *testing.T) {
+	for name, want := range map[string]int{
+		"DGP_ALERTS_CPU_WARN":         77, // 新（规范）拼写
+		"DGP_ALERTS_CPUWARN":          78, // 旧拼写
+		"DGP_AUTH_AGENT_MTLS_ENABLED": 0,
+		"DGP_AUTH_AGENT_MTLSENABLED":  0,
+	} {
+		t.Setenv(name, fmt.Sprint(want))
+	}
+	cfg, err := Load(writeConfig(t))
+	if err != nil {
+		t.Fatalf("加载配置失败: %v", err)
+	}
+	if cfg.Alerts.CPUWarn != 77 {
+		t.Errorf("规范拼写未生效：CPUWarn=%v", cfg.Alerts.CPUWarn)
 	}
 }

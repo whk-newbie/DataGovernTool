@@ -19,6 +19,8 @@
 | 依赖故障降级演练 | `make drill-degradation` → `scripts/degradation-drill.sh` | 24 §七、§十-7 |
 | 单元 / 集成测试 | `make test` / `make test-integration` | 27 号 |
 | 镜像构建与推送 | `make docker-build` / `make docker-push REGISTRY=…` | 24 §十三 第 1 步 |
+| K8s 清单静态校验（无需集群） | `make k8s-check` → `scripts/check-k8s.sh` | 24 §12.1 |
+| K8s 清单渲染 | `make k8s-build`（需 kustomize/kubectl） | 24 §12.1 |
 
 演练脚本产物（不入库，均在 `.cache/` 下）：备份 `<repo>/.cache/backups/`、演练日志 `<repo>/.cache/drills/`。
 
@@ -152,9 +154,45 @@ run 取消、审计写入延迟），并配套 4 条新告警（积压龄 > 5min
 | WAL 连续归档 / PITR | 本地已具备：物理基础备份 + `pg_verifybackup` 全量校验 + **PITR 演练 11/11 通过（RTO 1s）**；dev 容器 `archive_mode=off`，演练用一次性容器自行开启 | 生产接 S3 WAL 归档（异地）+ `pgBackRest`/Patroni 自动化，按 §三 口径压到 RPO ≤5min；归档到对象存储后把 `--wal-directory` 指向下载的归档做校验 |
 | RabbitMQ 降级演练 | dev 栈默认不含 MQ（`make dev-up-full` 需外网镜像）；已由 outbox 落库路径覆盖代码语义 | 内网镜像就绪后纳入 `drill-degradation` 第 4 格（停机 → outbox 积压 → relay 补发） |
 | S3/MinIO 单元格 | M5 明示产物未接对象存储（`artifacts.storage_uri` 为 `pending://` 占位） | 接入后补上传拒绝/产物重试断言的演练格 |
-| K8s 清单 | 交付形态为单机 compose（含 `monitoring` profile） | 按 24 §12.1 落 manifests（监控配置已就绪，可直接复用） |
-| 监控栈镜像未实测启动 | 配置已就绪并通过交叉校验，但受限环境拉不到 prometheus/grafana 镜像 | 内网镜像就绪后 `make docker-up-monitoring` 冒烟一次（抓取/告警/看板） |
+| K8s 清单 | **已落地** `deploy/k8s/`（base + staging/prod 叠加 + monitoring + external 登记），`make k8s-check` 9/9 通过（环境变量/探针/Service/Ingress/镜像/kustomization/Secret 与代码交叉核对）；本机无 kubectl/kustomize，**未在真实集群 apply 验证** | 首次部署时 `kubectl apply -k --dry-run=server` 后再落集群（见 `deploy/k8s/README.md` §四/§五） |
+| 监控栈镜像未实测启动 | 配置已就绪并通过交叉校验，但受限环境拉不到 prometheus/grafana/alertmanager 镜像（compose 与 K8s 两套清单同一缺口） | 内网镜像就绪后 `make docker-up-monitoring` 冒烟一次（抓取/告警/看板） |
 | 生产容量基线 | 已给出单机容器栈实测基线（见「容量与性能基线」节）；未做多副本/生产规模压测 | 生产环境按同一命令复测并与单机基线比对 |
+
+## 四之二之三、K8s 集群交付（24 §12.1）
+
+单机 compose 与集群清单**共用同一批镜像、同一份前端反代配置、同一套监控配置**，差别只在编排：
+
+```bash
+make k8s-check     # 静态交叉核对（无需集群）：9 项，含"每个 DGP_* 变量都存在于代码侧"
+make k8s-build     # 渲染 overlays/prod（需 kustomize 或 kubectl；本机未安装时给出提示）
+kubectl apply -k deploy/k8s/base          # 应用层（首次 apply 会创建迁移 Job）
+kubectl -n dgp wait --for=condition=complete job/dgp-migrate --timeout=15m
+kubectl apply -k deploy/k8s/monitoring    # 监控栈（可选）
+```
+
+**实测（静态）**：`make k8s-check` **9/9 通过**——34 个对象可解析；7 个工作负载的探针路径与代码一致
+（后端 `/healthz`/`/readyz` 在 router 中注册、前端 `/nginx-health` 在 nginx location 中定义）；
+5 个 Service 的 selector/targetPort 有效；Ingress 未暴露 `/agent` 与 `/metrics`；7 个容器镜像命名与 compose 一致且无 `latest`；
+4 份 kustomization 引用文件齐全；清单引用的 5 个 Secret 全部在 `external/secret.example.yaml` 登记且示例值全为占位。
+
+**校验过程中发现并修复的真实缺陷（值得记录）**：
+
+1. **`DGP_RABBITMQ_URL` 拼写错误 → 静默失效**：`config.RabbitMQ` 按 CamelCase→SNAKE 规则生成的是
+   `DGP_RABBIT_MQ_URL`，而 `docker-compose.prod.yml` 一直写 `DGP_RABBITMQ_URL`——该覆盖从未生效，
+   容器内 MQ 一直用配置文件里的 `localhost:5672`（因 MQ 可选、下发会退回 outbox，故一直未被发现）。
+   已修 compose 与 K8s 清单，并把该检查固化为 `make k8s-check` 的第 2 项；
+2. **缩写词环境变量拼写**：`envKey` 原实现把 `CPUWarn` 拼成 `CPUWARN`、`MTLSEnabled` 拼成 `MTLSENABLED`——
+   运维按直觉写 `DGP_ALERTS_CPU_WARN` 不会报错、只会静默失效。已修正规则（缩写后重新开始单词则插下划线），
+   并保留**旧拼写兼容**（`legacyEnvKey` 回退），既有部署不失效；
+3. 监控栈三个容器原先只有就绪探针、Agent 只有存活探针 → 已补齐（否则容器僵死时不会被重启/摘流）；
+4. **后端 `preStop` 命令参数写错**：`server -health-check` 的取值是 **URL**（`cmd/server/main.go`），
+   原先写成 `-health-check -config /app/configs/config.yaml`，实测 `docker exec` 报
+   `Get "-config": unsupported protocol scheme ""` —— 探测必然失败、preStop 静默失效、Pod 收到 SIGTERM 直接退出。
+   已改为 `-health-check http://127.0.0.1:8080/readyz`（容器内实测 exit=0），并把该校验固化为
+   `k8scheck` 的生命周期命令检查（含反例单测）。
+
+**边界（未验证）**：本机无 kubectl/kustomize，清单**未在真实集群 apply**；NetworkPolicy 需支持它的 CNI
+（kind/minikube 默认不生效，此时第一道拦阻是前端 nginx 的 `/agent/v1` 404）；Agent 镜像与 mTLS 仍是缺口（见 `deploy/k8s/README.md` §五）。
 
 ## 四之三、容量与性能基线（24 §五 SLO、§十七 容量规划）
 

@@ -1,0 +1,21 @@
+# prod 叠加层（24 §12.3：真实数据 + RLS/合规）
+#
+# 差异：副本数按 24 §12.1（后端 2-3、前端 2）；镜像 tag 由发布流水线写入（此处示例 0.9.3）。
+# 注意：**不要**在此放明文口令——Secret 由 Vault/External Secrets 外置创建（§十四）。
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: dgp
+resources:
+  - ../../base
+images:
+  - name: dgp-backend
+    newTag: "0.9.3"
+  - name: dgp-frontend
+    newTag: "0.9.3"
+  - name: dgp-agent
+    newTag: "0.9.3"
+replicas:
+  - name: dgp-backend
+    count: 3
+  - name: dgp-frontend
+    count: 2

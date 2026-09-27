@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -55,6 +56,16 @@ func bindEnv(value reflect.Value, prefix string) error {
 			return err
 		}
 		if !ok {
+			// 兼容旧拼写（如 DGP_AUTH_AGENT_MTLSENABLED）：既保证既有部署不失效，
+			// 也让文档只宣传规范拼写。新旧同时存在时以新拼写为准。
+			if legacy := prefix + legacyEnvKey(field.Name); legacy != name {
+				raw, ok, err = lookupEnv(legacy)
+				if err != nil {
+					return err
+				}
+			}
+		}
+		if !ok {
 			continue
 		}
 		if err := assign(fieldValue, raw, name); err != nil {
@@ -65,9 +76,35 @@ func bindEnv(value reflect.Value, prefix string) error {
 }
 
 // envKey 把 Go 字段名转换为环境变量片段，遵循 CamelCase → CAMEL_CASE：
-// 仅在小写/数字之后遇到大写字母时插入下划线，因此 DSN、JWT、SSE 等缩写不会被拆开
-// （DSN → DSN、MaxOpenConns → MAX_OPEN_CONNS、CPUWarn → CPU_WARN）。
+//
+//	MaxOpenConns   → MAX_OPEN_CONNS   （小写→大写边界插下划线）
+//	DSN / JWT / SSE → DSN / JWT / SSE （整段缩写不拆）
+//	CPUWarn        → CPU_WARN         （缩写后重新开始单词：在最后一个大写字母前插下划线）
+//	MTLSEnabled    → MTLS_ENABLED
+//
+// 第三条规则是**修正**（实现期补正）：旧实现只在下一位是小写时回看，`CPUWarn` 会被拼成 `CPUWARN`、
+// `MTLSEnabled` 拼成 `MTLSENABLED`——运维按直觉写 `DGP_ALERTS_CPU_WARN` 不会报错，只会**静默失效**。
+// 为不破坏既有部署，`bindEnv` 仍接受旧拼写（见 legacyEnvKey），新拼写为文档口径。
 func envKey(name string) string {
+	runes := []rune(name)
+	var b strings.Builder
+	for i, r := range runes {
+		if i > 0 && r >= 'A' && r <= 'Z' {
+			prev := runes[i-1]
+			nextIsLower := i+1 < len(runes) && runes[i+1] >= 'a' && runes[i+1] <= 'z'
+			startsNewWord := (prev >= 'a' && prev <= 'z') || (prev >= '0' && prev <= '9') ||
+				(prev >= 'A' && prev <= 'Z' && nextIsLower)
+			if startsNewWord {
+				b.WriteByte('_')
+			}
+		}
+		b.WriteRune(r)
+	}
+	return strings.ToUpper(b.String())
+}
+
+// legacyEnvKey 是修正前的拼写规则（仅小写/数字之后插下划线），只用于兼容既有部署的旧变量名。
+func legacyEnvKey(name string) string {
 	var b strings.Builder
 	var prev rune
 	for i, r := range name {
@@ -163,4 +200,32 @@ func parseStringIntMap(raw string) (map[string]int, error) {
 		result[strings.TrimSpace(key)] = parsed
 	}
 	return result, nil
+}
+
+// EnvNames 返回所有可被环境变量覆盖的配置项名（含 DGP_ 前缀，不含 *_FILE 变体）。
+//
+// 用途：部署编排（K8s manifests / compose）里出现的每个 DGP_* 变量都必须能在本集合中找到，
+// 否则就是拼错的变量名——它不会报错，只会**静默失效**（用默认值跑生产）。
+// 该检查由 tools/k8scheck 在 CI/本地执行（见 scripts/check-k8s.sh）。
+func EnvNames() []string {
+	names := make([]string, 0, 64)
+	collectEnvNames(reflect.ValueOf(Config{}), EnvPrefix, &names)
+	sort.Strings(names)
+	return names
+}
+
+// collectEnvNames 递归收集叶子字段的环境变量名（与 bindEnv 的遍历规则保持一致）。
+func collectEnvNames(value reflect.Value, prefix string, names *[]string) {
+	typ := value.Type()
+	for i := 0; i < typ.NumField(); i++ {
+		field := typ.Field(i)
+		if !field.IsExported() {
+			continue
+		}
+		if field.Type.Kind() == reflect.Struct && field.Type != reflect.TypeOf(time.Duration(0)) {
+			collectEnvNames(value.Field(i), prefix+envKey(field.Name)+"_", names)
+			continue
+		}
+		*names = append(*names, prefix+envKey(field.Name))
+	}
 }

@@ -124,6 +124,7 @@ docker-up-monitoring: ## 随容器栈启动 prometheus/alertmanager/grafana（�
 
 # ---------- M8：Python Agent 运行时（标准库，无外部依赖） ----------
 AGENT_DIR := agent
+K8S_DIR ?= deploy/k8s
 
 .PHONY: agent-test
 agent-test: ## Agent 运行时离线单测（假后端，20 用例）
@@ -141,6 +142,16 @@ agent-smoke: ## Agent 冒烟验收（打真实后端；AGENT_BASE 可指定，�
 .PHONY: backup
 backup: ## PostgreSQL 逻辑全量备份（24 §十五）
 	scripts/backup-pg.sh
+
+.PHONY: k8s-check
+k8s-check: ## 校验 deploy/k8s 清单（环境变量/探针/Service/Ingress/镜像/kustomization 交叉核对）
+	scripts/check-k8s.sh $(K8S_DIR)
+
+.PHONY: k8s-build
+k8s-build: ## 生成 K8s 清单（需要 kustomize 或 kubectl；本机未安装时给出提示）
+	@command -v kustomize >/dev/null 2>&1 && kustomize build deploy/k8s/overlays/prod \
+		|| (command -v kubectl >/dev/null 2>&1 && kubectl kustomize deploy/k8s/overlays/prod) \
+		|| echo "· 本机未安装 kustomize/kubectl：清单已通过 make k8s-check 静态交叉核对，渲染请在有工具的环境执行"
 
 .PHONY: backup-basebackup
 backup-basebackup: ## PostgreSQL 基础备份（物理，PITR 起点；24 §十五）

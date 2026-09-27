@@ -1,0 +1,38 @@
+# 监控栈（24 §12.1 / §五 / §十六）
+#
+# 与 compose 的 `--profile monitoring` 完全同源：Prometheus 抓取配置、16 条告警规则、
+# Alertmanager 路由、Grafana 数据源与看板全部**直接引用 deploy/monitoring/ 下的既有文件**
+# （configMapGenerator 从文件生成），不复制、不改写——确保单机与集群两套部署的监控口径一致。
+#
+# 部署位置：与后端同命名空间（dgp），因此 prometheus.yml 里的抓取目标 `backend:8080`
+# 无需改动即可解析（Service 名即 `backend`）。
+#
+# 部署方式：`kubectl apply -k deploy/k8s/monitoring`；
+# Alertmanager 的邮件/Webhook 凭据走 Secret `dgp-alertmanager-secrets`（见 external/README.md）。
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: dgp
+
+resources:
+  - prometheus.yaml
+  - alertmanager.yaml
+  - grafana.yaml
+
+configMapGenerator:
+  - name: dgp-prometheus-config
+    files:
+      - prometheus.yml=../../monitoring/prometheus.yml
+      - alerts.yml=../../monitoring/alerts.yml
+  - name: dgp-alertmanager-config
+    files:
+      - alertmanager.yml=../../monitoring/alertmanager.yml
+  - name: dgp-grafana-provisioning
+    files:
+      - datasources.yml=../../monitoring/grafana/provisioning/datasources/prometheus.yml
+      - dashboards.yml=../../monitoring/grafana/provisioning/dashboards/dgp.yml
+  - name: dgp-grafana-dashboards
+    files:
+      - dgp-overview.json=../../monitoring/grafana/dashboards/dgp-overview.json
+
+generatorOptions:
+  disableNameSuffixHash: true

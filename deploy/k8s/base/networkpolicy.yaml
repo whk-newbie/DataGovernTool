@@ -1,0 +1,167 @@
+# 网络策略（24 §12.1 网络：agent 与 backend 同内网、端口不映射公网；16 §五 机器面不暴露）
+#
+# 模型：命名空间内**默认拒绝**出入站，再按最小必要放行：
+#   1) 前端 ← Ingress Controller（80）
+#   2) 后端 ← 前端（8080，反代 /api /ws /sse）与 监控（8080，抓 /metrics）
+#   3) 后端 → 数据层（PG 5432 / Redis 6379 / Mongo 27017 / RabbitMQ 5672 / MinIO 9000），
+#      数据层以 `dgp.io/data-tier: "true"` 标签跨命名空间选择
+#   4) Agent → 后端 8080（机器面 /agent/v1），且 **Agent 不接受任何入站**
+#   5) 全部 Pod → DNS（kube-system）
+#
+# 注意：NetworkPolicy 需要支持它的 CNI（Calico/Cilium 等）；kind/minikube 默认 CNI 不生效，
+# 因此这层是"纵深防御"，Web 入口层的 /agent/v1 404（frontend nginx）才是第一道且始终生效的拦阻。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+  labels:
+    app.kubernetes.io/part-of: dgp
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress", "Egress"]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns-egress
+  labels:
+    app.kubernetes.io/part-of: dgp
+spec:
+  podSelector: {}
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-frontend-ingress
+  labels:
+    app.kubernetes.io/part-of: dgp
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: dgp-frontend
+  policyTypes: ["Ingress"]
+  ingress:
+    # Ingress Controller（ingress-nginx 命名空间）；如用其它控制器请改标签
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+      ports:
+        - protocol: TCP
+          port: 80
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-backend-ingress
+  labels:
+    app.kubernetes.io/part-of: dgp
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: dgp-backend
+  policyTypes: ["Ingress"]
+  ingress:
+    # 前端反代（/api、/ws、/sse）
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: dgp-frontend
+      ports:
+        - protocol: TCP
+          port: 8080
+    # Agent 机器面（/agent/v1/*，16 §五：只允许集群内 Agent 直连）
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: dgp-agent
+      ports:
+        - protocol: TCP
+          port: 8080
+    # 监控抓取（/metrics，24 §五）：Prometheus 与后端同命名空间（见 deploy/k8s/monitoring/）
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: dgp-prometheus
+      ports:
+        - protocol: TCP
+          port: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-backend-egress-data-tier
+  labels:
+    app.kubernetes.io/part-of: dgp
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: dgp-backend
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              dgp.io/data-tier: "true"
+      ports:
+        - protocol: TCP
+          port: 5432 # PostgreSQL
+        - protocol: TCP
+          port: 6379 # Redis
+        - protocol: TCP
+          port: 27017 # MongoDB
+        - protocol: TCP
+          port: 5672 # RabbitMQ
+        - protocol: TCP
+          port: 9000 # MinIO/S3
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-agent-egress-backend
+  labels:
+    app.kubernetes.io/part-of: dgp
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: dgp-agent
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: dgp-backend
+      ports:
+        - protocol: TCP
+          port: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-frontend-egress-backend
+  labels:
+    app.kubernetes.io/part-of: dgp
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: dgp-frontend
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: dgp-backend
+      ports:
+        - protocol: TCP
+          port: 8080

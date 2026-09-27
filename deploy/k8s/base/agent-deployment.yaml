@@ -1,0 +1,117 @@
+# Python Agent 池（24 §12.1：按域 Agent 池 Deployment/StatefulSet per agent_name；16 机器面安全）
+#
+# 形态取舍：
+#   - **一域一 Deployment**（`agent_name` 即域）：任务队列是 `agent.{agent_name}`（14 §R-3），
+#     一域一池才能独立扩缩容与故障隔离；
+#   - Agent 只**出站**调用后端机器面 `/agent/v1/*`（16 §五），不监听端口，因此不需要 Service/Ingress；
+#   - `strategy: Recreate`：Agent 带本地 spool（23 §十一 日志兜底），不做滚动双跑，避免同域双写；
+#   - 环境变量名与 agent/dgp_agent/config.py 完全一致（写错不会报错、只会用默认值跑，故 `make k8s-check` 会交叉核对）。
+#
+# 已知缺口（诚实登记，见 deploy/k8s/README.md）：
+#   1. 仓库内尚无 Agent 镜像 Dockerfile，需先把 `agent/` 打成 `dgp-agent:<tag>` 才能调度；
+#   2. Agent 侧 mTLS（16 §4.x）尚未接入，当前用 API Key 鉴权 + 集群内网/NetworkPolicy 兜底，
+#      接入后改为挂载 cert-manager 签发的客户端证书；
+#   3. spool 目前用 emptyDir（Pod 重建即丢本地缓冲），生产应按 11 §十二 配额改为 PVC。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dgp-agent-resident-archive
+  labels:
+    app.kubernetes.io/name: dgp-agent
+    app.kubernetes.io/component: agent
+    app.kubernetes.io/part-of: dgp
+    dgp.io/agent-name: resident-archive
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: dgp-agent
+      dgp.io/agent-name: resident-archive
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: dgp-agent
+        app.kubernetes.io/component: agent
+        dgp.io/agent-name: resident-archive
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: agent
+          image: dgp-agent:dev
+          imagePullPolicy: IfNotPresent
+          command: ["python3", "-m", "dgp_agent", "run"]
+          envFrom:
+            - configMapRef:
+                name: dgp-agent-config
+          env:
+            - name: DGP_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: dgp-agent-credentials
+                  key: DGP_API_KEY
+          # Agent 无 HTTP 端口，探针用命令式自检（doctor 校验配置/凭证/心跳体/spool）
+          livenessProbe:
+            exec:
+              command: ["python3", "-m", "dgp_agent", "doctor"]
+            initialDelaySeconds: 15
+            periodSeconds: 60
+            timeoutSeconds: 20
+            failureThreshold: 3
+          readinessProbe:
+            exec:
+              command: ["python3", "-m", "dgp_agent", "doctor"]
+            initialDelaySeconds: 10
+            periodSeconds: 30
+            timeoutSeconds: 20
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: "200m"
+              memory: "256Mi"
+            limits:
+              cpu: "1"
+              memory: "1Gi"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: spool
+              mountPath: /var/log/agent/spool
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: spool
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dgp-agent-config
+  labels:
+    app.kubernetes.io/name: dgp-agent
+    app.kubernetes.io/component: config
+data:
+  # 键名与 agent/dgp_agent/config.py 的 os.environ 读取一致
+  DGP_BACKEND_URL: "http://backend.dgp.svc.cluster.local:8080"
+  DGP_AGENT_NAME: "resident-archive"
+  DGP_AGENT_DISPLAY_NAME: "居民档案采集 Agent"
+  DGP_IMAGE_VERSION: "dgp-agent-0.1.0"
+  DGP_TENANT_ID: "1"
+  DGP_HEARTBEAT_INTERVAL: "30"
+  DGP_POLL_INTERVAL: "2"
+  DGP_SPOOL_DIR: "/var/log/agent/spool"
+  DGP_SPOOL_MAX_BATCHES: "200"
+  DGP_HTTP_TIMEOUT: "15"

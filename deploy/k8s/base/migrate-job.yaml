@@ -1,0 +1,85 @@
+# 迁移任务（24 §十三 发布 SOP 第 2 步：迁移先行、forward-only）
+#
+# 用法（两种都支持）：
+#   1. 手工：`kubectl -n dgp delete job dgp-migrate --ignore-not-found && kubectl apply -f migrate-job.yaml`
+#      然后等 `kubectl -n dgp wait --for=condition=complete job/dgp-migrate --timeout=10m` 再滚动后端；
+#   2. GitOps（Argo CD）：把本文件放到后端 Deployment **之前**的 Sync Wave
+#      （`argocd.argoproj.io/sync-wave: "-1"`，已注解），并由 Argo 负责 PreSync 钩子语义。
+#
+# 迁移失败即中止发布：`backoffLimit: 2` + 非零退出码，编排层不会继续放量。
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: dgp-migrate
+  labels:
+    app.kubernetes.io/name: dgp-migrate
+    app.kubernetes.io/component: migration
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+    # 迁移是"每次发布重跑"的一次性任务，不参与 Helm/Argo 的漂移校正
+    argocd.argoproj.io/hook: PreSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+spec:
+  backoffLimit: 2
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: dgp-migrate
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          image: dgp-backend:dev
+          imagePullPolicy: IfNotPresent
+          command: ["/app/bin/migrate"]
+          args: ["-config", "/app/configs/config.yaml", "up"]
+          envFrom:
+            - configMapRef:
+                name: dgp-backend-config
+          env:
+            - name: DGP_DATABASE_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: dgp-backend-secrets
+                  key: DGP_DATABASE_DSN
+            - name: DGP_REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: dgp-backend-secrets
+                  key: DGP_REDIS_PASSWORD
+            - name: DGP_MONGO_URI
+              valueFrom:
+                secretKeyRef:
+                  name: dgp-backend-secrets
+                  key: DGP_MONGO_URI
+            - name: DGP_JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: dgp-backend-secrets
+                  key: DGP_JWT_SECRET
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "1"
+              memory: "512Mi"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
