@@ -247,7 +247,13 @@ Agent 心跳超时置 offline。消息**先落库再发 MQ**，MQ 不可用时�
 | 状态色板 | `src/components/StatusTag.vue` | 任务/批次/run/契约/版本/作业/Agent/问题状态统一色板，未登记状态回落中性色 |
 | 存储容错 | `src/utils/storage.ts` | localStorage 不可用（隐私模式/受限环境）时退回内存，不阻塞页面 |
 
-页面：`/login` 登录、`/dashboard` 工作台、`/system/health` 系统健康、`/system/task-logs` 运行日志检索、`/profile` 个人中心、`/403`、`/404`。
+页面：`/login` 登录、`/dashboard` 工作台、`/qc/runs` 质控运行、`/qc/runs/:id/result` 质控结果、
+`/qc/issues` 质控问题、`/system/health` 系统健康、`/system/task-logs` 运行日志检索、`/profile` 个人中心、`/403`、`/404`。
+
+**质控结果与问题**（`src/api/qc.ts`、`src/views/Qc/*`，02 §5 / 25 §3.5）：运行列表（状态色板、耗时计算、
+跳转结果页、`qc_run_progress` 实时订阅提示）→ 结果页（运行概要 + 规则汇总：检查数/问题数/通过率/扣分/耗时
++ 该运行的问题列表，可按状态与严重度过滤）→ 问题管理（按运行/资产/状态/严重度检索）；
+`field_value` 等敏感值经 `FieldMask` **默认掩码**、点击揭示并提示读取审计（20 §三）。
 
 **SSE 客户端**（`src/api/sse.ts`、`src/composables/useSseChannel.ts`，24 §6.1 / 23）：
 不使用原生 `EventSource`，而是 fetch + ReadableStream 自行解析 SSE 帧，因为网关要求
