@@ -75,6 +75,39 @@ export const layoutChildren: RouteRecordRaw[] = [
     },
   },
   {
+    path: '/qc/runs',
+    name: 'QcRuns',
+    component: () => import('@/views/Qc/Runs.vue'),
+    meta: {
+      title: '质控运行',
+      icon: 'DataAnalysis',
+      menuGroup: '质控运行与结果',
+      permission: 'qc_run:view',
+    },
+  },
+  {
+    path: '/qc/runs/:id/result',
+    name: 'QcRunResult',
+    component: () => import('@/views/Qc/RunDetail.vue'),
+    meta: {
+      title: '质控结果',
+      menuGroup: '质控运行与结果',
+      hidden: true,
+      permission: 'qc_run:view',
+    },
+  },
+  {
+    path: '/qc/issues',
+    name: 'QcIssues',
+    component: () => import('@/views/Qc/Issues.vue'),
+    meta: {
+      title: '质控问题',
+      icon: 'WarnTriangleFilled',
+      menuGroup: '质控运行与结果',
+      permission: 'qc_issue:view',
+    },
+  },
+  {
     path: '/profile',
     name: 'Profile',
     component: () => import('@/views/Profile/index.vue'),
