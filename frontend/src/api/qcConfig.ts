@@ -101,43 +101,13 @@ export function listTemplates(
   return api.get<PageResult<TemplateVersion>>('/qc/templates', { ...query })
 }
 
-/** 对象变更记录（repository.ObjectChangeRecord，11 §4.5）。 */
-export interface ObjectChange {
-  id: number
-  username: string
-  obj_type: string
-  obj_code: string
-  obj_version_id?: number
-  obj_version?: string
-  obj_name?: string
-  action: string
-  action_result: string
-  error_message?: string
-  before_snapshot?: Record<string, unknown>
-  after_snapshot?: Record<string, unknown>
-  diff?: Array<Record<string, unknown>> | null
-  change_reason?: string
-  source?: string
-  import_batch_id?: number
-  trace_id?: string
-  created_at: string
-}
-
 /**
- * GET /api/v1/audit/objects（需 audit:view）——对象变更历史（含字段级 diff）。
+ * 对象变更历史（审计模块的 `@/api/audit` 统一维护）。
  *
- * 规则编辑器的"变更历史"Tab 即读此接口（11 §4.5 diff 时间线）。
+ * 这里 re-export 是为了保持既有导入路径可用（规则编辑器与既有联调用例），
+ * 新代码请直接从 `@/api/audit` 引入。
  */
-export function listObjectChanges(query: {
-  obj_type?: string
-  obj_code?: string
-  action?: string
-  username?: string
-  page?: number
-  page_size?: number
-}): Promise<PageResult<ObjectChange>> {
-  return api.get<PageResult<ObjectChange>>('/audit/objects', { ...query })
-}
+export { listObjectChanges, type ObjectChange, type ObjectChangeQuery } from '@/api/audit'
 
 /** 规则状态枚举（21 §二）。 */
 export const RULE_STATUSES = ['draft', 'published', 'deprecated'] as const

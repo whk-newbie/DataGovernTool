@@ -221,6 +221,12 @@ func (r *AuditRepository) SearchObjectChanges(ctx context.Context, tx pgx.Tx, qu
 	return records, total, rows.Err()
 }
 
+// escapeLike 转义 LIKE 通配符（用户输入里的 % 与 _ 按字面匹配）。
+func escapeLike(value string) string {
+	replacer := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return replacer.Replace(value)
+}
+
 // buildAuditFilters 组装 WHERE 子句与参数（参数从 $1 开始）。
 func buildAuditFilters(query AuditQuery) (string, []any) {
 	conditions := make([]string, 0, 6)
@@ -231,7 +237,16 @@ func buildAuditFilters(query AuditQuery) (string, []any) {
 		conditions = append(conditions, fmt.Sprintf(template, len(args)))
 	}
 	if query.Action != "" {
-		add("action = $%d", query.Action)
+		// 20 §4.2 的"谁查过敏感数据"要求按 `data.read.*` 前缀过滤（动作族），
+		// 故约定：动作值以 `*` 结尾时按前缀匹配（LIKE 元字符转义，避免通配注入）。
+		switch prefix, isPrefix := strings.CutSuffix(query.Action, "*"); {
+		case isPrefix && prefix == "":
+			// 单独一个 `*` 表示"全部动作"（等价于不过滤）。
+		case isPrefix:
+			add(`action LIKE $%d ESCAPE '\'`, escapeLike(prefix)+"%")
+		default:
+			add("action = $%d", query.Action)
+		}
 	}
 	if query.Username != "" {
 		add("username = $%d", query.Username)

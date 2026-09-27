@@ -10,6 +10,7 @@
 import { Key, Refresh, TrendCharts, Warning } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { useRouter } from 'vue-router'
 
 import { createEnrollment, revokeAgent, type EnrollmentResult } from '@/api/agent'
 import {
@@ -26,6 +27,7 @@ import type { ApiError } from '@/types/api'
 import { formatAgeSeconds, formatDateTime, percentOf } from '@/utils/format'
 
 const authStore = useAuthStore()
+const router = useRouter()
 const canRegister = computed(() => authStore.hasPermission('agent:register'))
 const canRevoke = computed(() => authStore.hasPermission('agent:revoke'))
 
@@ -64,6 +66,11 @@ const metricsLoading = ref(false)
 const cpuSeries = computed(() => points.value.map((point) => point.CPUUsagePercent))
 const memorySeries = computed(() => points.value.map((point) => point.MemoryUsageMB))
 const workerSeries = computed(() => points.value.map((point) => point.WorkerCount))
+
+/** 进入 Agent 详情页（25 §三 `/agent/:id`：状态 + 资源曲线 + 吊销动作）。 */
+function openDetail(agent: AgentOverview): void {
+  void router.push({ name: 'AgentDetail', params: { id: String(agent.agent_id) } })
+}
 
 /** 打开资源曲线。 */
 async function openMetrics(agent: AgentOverview): Promise<void> {
@@ -234,8 +241,9 @@ onBeforeUnmount(() => live.close())
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="160" fixed="right">
+        <el-table-column label="操作" width="230" fixed="right">
           <template #default="{ row }">
+            <el-button link type="primary" size="small" @click="openDetail(row)">详情</el-button>
             <el-button
               link
               type="primary"

@@ -6,7 +6,7 @@
  * 后端不可达时自动跳过。
  */
 import { createPinia, setActivePinia } from 'pinia'
-import { beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { http } from '@/api/client'
 import { listAgentMetrics, listAgentOverview } from '@/api/monitor'
@@ -91,5 +91,64 @@ describe('Agent 监控联调', () => {
     )
     expect(outcome).toBe(403)
     clearTokens()
+  })
+})
+
+/**
+ * Agent 详情页数据源联调（25 §三 `/agent/:id`）。
+ *
+ * 详情页复用监控视图（按 id 取行）+ 指标历史接口，因此这里验证：
+ *   ① 监控视图能按 agent_id 定位到 Agent（含状态与资源字段）；
+ *   ② 指标历史返回升序采样点且字段为 PascalCase（前端 `normalizeMetrics` 依赖）；
+ *   ③ hours 参数被接受（24/168）且越界值不报错（后端夹取到 1~168）。
+ */
+describe('Agent 详情页数据源', () => {
+  // 该 describe 与上一个用例块相互独立：自带登录/清理，避免依赖执行顺序。
+  beforeAll(async () => {
+    if (!reachable) {
+      return
+    }
+    http.defaults.adapter = 'http'
+    http.defaults.baseURL = API_BASE
+    setActivePinia(createPinia())
+    await useAuthStore().login('admin', 'Admin@12345')
+  })
+
+  afterAll(() => {
+    clearTokens()
+  })
+
+  it('监控视图 + 指标历史（详情页两处数据来源）', async () => {
+    if (!reachable) {
+      console.warn(`跳过：后端不可达（${API_BASE}）`)
+      return
+    }
+    const overview = await listAgentOverview()
+    const first = overview.items?.[0]
+    expect(first).toBeTruthy()
+    if (!first) {
+      return
+    }
+    // 详情页按 id 定位（前端 find 语义）。
+    const found = (overview.items ?? []).find((item) => item.agent_id === first.agent_id)
+    expect(found?.agent_name).toBe(first.agent_name)
+    expect(typeof found?.heartbeat_age_seconds).toBe('number')
+
+    // 指标历史：升序 + PascalCase 字段。
+    const metrics = await listAgentMetrics(first.agent_id, 6)
+    expect(metrics.agent_id).toBe(first.agent_id)
+    const points = metrics.points ?? []
+    if (points.length > 1) {
+      const times = points.map((point) => new Date(point.MetricTime).getTime())
+      for (let index = 1; index < times.length; index += 1) {
+        expect(times[index - 1]).toBeLessThanOrEqual(times[index])
+      }
+    }
+
+    // hours 越界（0 与 999）后端夹取而非报错。
+    const zero = await listAgentMetrics(first.agent_id, 0)
+    expect(zero.agent_id).toBe(first.agent_id)
+    const huge = await listAgentMetrics(first.agent_id, 999)
+    expect(huge.agent_id).toBe(first.agent_id)
   })
 })

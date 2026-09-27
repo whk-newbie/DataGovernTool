@@ -19,6 +19,7 @@ import (
 	"context"
 	"log/slog"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -459,4 +460,77 @@ func envOr(key, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+// TestAuditActionPrefixFilter 覆盖 20 §4.2 的"谁查过敏感数据"过滤语义：
+// 动作值以 `*` 结尾按前缀匹配（LIKE，元字符转义），单独 `*` 等价于不过滤，其余按精确匹配。
+func TestAuditActionPrefixFilter(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+
+	// 造三种动作族的审计记录（直接经审计服务写，避免依赖具体业务路径）。
+	for _, action := range []string{"data.read", "data.read.person_name", "qc.run.execute"} {
+		if err := env.audit.Record(ctx, repository.AuditEntry{
+			Username: tenantAdminUser, Action: action, ActionResult: "success",
+		}); err != nil {
+			t.Fatalf("写审计失败（%s）: %v", action, err)
+		}
+	}
+	env.waitAuditCount(ctx, t, "data.read.person_name", 1, 2*time.Second)
+
+	prefix, total, err := env.audit.SearchAuditLogs(ctx, database.PlatformScope(), repository.AuditQuery{
+		Action: "data.read*", Page: 1, PageSize: 50,
+	})
+	if err != nil {
+		t.Fatalf("前缀检索失败: %v", err)
+	}
+	if total < 2 {
+		t.Fatalf("data.read* 应命中 data.read 与 data.read.person_name，实际 total=%d", total)
+	}
+	for _, record := range prefix {
+		if !strings.HasPrefix(record.Action, "data.read") {
+			t.Fatalf("前缀过滤返回了不匹配的动作: %s", record.Action)
+		}
+	}
+
+	// 单独 `*`：等价于不过滤。
+	all, allTotal, err := env.audit.SearchAuditLogs(ctx, database.PlatformScope(), repository.AuditQuery{
+		Action: "*", Page: 1, PageSize: 1,
+	})
+	if err != nil || len(all) == 0 {
+		t.Fatalf("`*` 应等价于不过滤: %v", err)
+	}
+	_, noFilterTotal, err := env.audit.SearchAuditLogs(ctx, database.PlatformScope(), repository.AuditQuery{
+		Page: 1, PageSize: 1,
+	})
+	if err != nil {
+		t.Fatalf("不过滤检索失败: %v", err)
+	}
+	if allTotal != noFilterTotal {
+		t.Fatalf("`*` 与不过滤总数应一致：%d vs %d", allTotal, noFilterTotal)
+	}
+
+	// 精确匹配仍然生效（前缀语义只在有 `*` 时启用）。
+	exact, exactTotal, err := env.audit.SearchAuditLogs(ctx, database.PlatformScope(), repository.AuditQuery{
+		Action: "qc.run.execute", Page: 1, PageSize: 50,
+	})
+	if err != nil || exactTotal == 0 {
+		t.Fatalf("精确匹配应生效: total=%d err=%v", exactTotal, err)
+	}
+	for _, record := range exact {
+		if record.Action != "qc.run.execute" {
+			t.Fatalf("精确过滤返回了其它动作: %s", record.Action)
+		}
+	}
+
+	// LIKE 元字符按字面匹配：`data.read%` 不应命中 data.read 系列（% 需被转义）。
+	literal, literalTotal, err := env.audit.SearchAuditLogs(ctx, database.PlatformScope(), repository.AuditQuery{
+		Action: "data.read%", Page: 1, PageSize: 50,
+	})
+	if err != nil {
+		t.Fatalf("含百分号检索失败: %v", err)
+	}
+	if literalTotal != 0 || len(literal) != 0 {
+		t.Fatalf("未带 * 的百分号应按字面匹配（应为 0 条），实际 %d", literalTotal)
+	}
 }

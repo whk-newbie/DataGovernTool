@@ -64,6 +64,17 @@ export const layoutChildren: RouteRecordRaw[] = [
     },
   },
   {
+    path: '/system/audit',
+    name: 'SystemAudit',
+    component: () => import('@/views/System/Audit.vue'),
+    meta: {
+      title: '审计检索',
+      icon: 'Document',
+      menuGroup: 'Agent 与系统',
+      permission: 'audit:view',
+    },
+  },
+  {
     path: '/agent/list',
     name: 'AgentList',
     component: () => import('@/views/Agent/List.vue'),
@@ -138,6 +149,17 @@ export const layoutChildren: RouteRecordRaw[] = [
       icon: 'Tickets',
       menuGroup: 'Agent 与系统',
       permission: 'task_log:view',
+    },
+  },
+  {
+    path: '/agent/:id',
+    name: 'AgentDetail',
+    component: () => import('@/views/Agent/Detail.vue'),
+    meta: {
+      title: 'Agent 详情',
+      menuGroup: 'Agent 与系统',
+      hidden: true,
+      permission: 'agent:view',
     },
   },
   {
