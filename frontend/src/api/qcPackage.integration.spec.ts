@@ -1,0 +1,116 @@
+/**
+ * 规则包导入向导端到端联调（打真实后端）。
+ *
+ * 全链路（与页面点击等价，仅少一层 DOM）：
+ *   导出已发布包（拿到可再次导入的 YAML）→ 上传预览（静态校验/冲突/预览令牌）
+ *   → 异步确认执行（返回 job_id）→ 轮询作业终态 → 回读批次 apply_status。
+ * 后端不可达时自动跳过。
+ */
+import { createPinia, setActivePinia } from 'pinia'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+
+import { http } from '@/api/client'
+import {
+  applyImport,
+  exportPackage,
+  getImportBatch,
+  getJob,
+  isAsyncApply,
+  previewImport,
+} from '@/api/qcPackage'
+import { useAuthStore } from '@/stores/auth'
+import { clearTokens } from '@/utils/token'
+
+const API_BASE = process.env.VITE_E2E_API_BASE ?? 'http://127.0.0.1:8080/api/v1'
+const ROOT_BASE = API_BASE.replace(/\/api\/v1\/?$/, '')
+
+let reachable = false
+
+/** 轮询作业直到终态。 */
+async function waitJob(jobId: number, timeoutMs = 60_000): Promise<string> {
+  const started = Date.now()
+  for (;;) {
+    const job = await getJob(jobId)
+    if (job.status === 'succeeded') {
+      return 'succeeded'
+    }
+    if (job.status === 'failed') {
+      return `failed:${job.error_message ?? ''}`
+    }
+    if (Date.now() - started > timeoutMs) {
+      return `timeout:${job.status}`
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1000))
+  }
+}
+
+describe('规则包导入向导联调', () => {
+  beforeAll(async () => {
+    try {
+      reachable = (await fetch(`${ROOT_BASE}/healthz`)).ok
+    } catch {
+      reachable = false
+    }
+    if (!reachable) {
+      return
+    }
+    http.defaults.adapter = 'http'
+    http.defaults.baseURL = API_BASE
+    setActivePinia(createPinia())
+    await useAuthStore().login('admin', 'Admin@12345')
+  })
+
+  afterAll(() => {
+    clearTokens()
+  })
+
+  it('导出 → 预览 → 异步执行 → 守护作业终态 → 批次 applied', async () => {
+    if (!reachable) {
+      console.warn(`跳过：后端不可达（${API_BASE}）`)
+      return
+    }
+    const exported = await exportPackage({ include_dicts: false })
+    expect(exported.content).toContain('format_version')
+
+    // 自动化路径走原始包体（application/yaml）；浏览器路径（File → multipart）由容器 curl 用例覆盖。
+    const preview = await previewImport(exported.content, { strictFieldCheck: false })
+    expect(preview.static_check_status).toBe('passed')
+    expect(preview.preview_token).toBeTruthy()
+    expect(preview.import_batch_id).toBeGreaterThan(0)
+
+    const applied = await applyImport(preview.import_batch_id, exported.content, {
+      previewToken: preview.preview_token as string,
+      async: true,
+    })
+    expect(isAsyncApply(applied)).toBe(true)
+    if (!isAsyncApply(applied)) {
+      return
+    }
+    expect(applied.job_id).toBeGreaterThan(0)
+    expect(applied.progress_channel).toBe('pkg_import_progress')
+
+    const outcome = await waitJob(applied.job_id)
+    expect(outcome).toBe('succeeded')
+
+    const batch = await getImportBatch(preview.import_batch_id)
+    expect(batch.apply_status).toBe('applied')
+    expect(batch.background_job_id).toBe(applied.job_id)
+  })
+
+  it('预览令牌不匹配时拒绝执行（12 §5.5 令牌校验）', async () => {
+    if (!reachable) {
+      return
+    }
+    const exported = await exportPackage({ include_dicts: false })
+    const preview = await previewImport(exported.content, { strictFieldCheck: false })
+
+    const outcome = await applyImport(preview.import_batch_id, exported.content, {
+      previewToken: 'not-the-token',
+      async: true,
+    }).then(
+      () => 'ok',
+      (error: { code?: string; status?: number }) => error.code ?? error.status,
+    )
+    expect(['PERMISSION_DENIED', 403]).toContain(outcome)
+  })
+})

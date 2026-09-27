@@ -97,6 +97,17 @@ export const layoutChildren: RouteRecordRaw[] = [
     },
   },
   {
+    path: '/qc/packages/import',
+    name: 'QcPackageImport',
+    component: () => import('@/views/Qc/PackageImport.vue'),
+    meta: {
+      title: '规则包导入',
+      icon: 'UploadFilled',
+      menuGroup: '质控配置',
+      permission: 'qc_package:import',
+    },
+  },
+  {
     path: '/qc/runs',
     name: 'QcRuns',
     component: () => import('@/views/Qc/Runs.vue'),

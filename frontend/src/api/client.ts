@@ -135,7 +135,8 @@ async function request<T>(config: AxiosRequestConfig): Promise<T> {
 export const api = {
   get: <T>(url: string, params?: Record<string, unknown>) =>
     request<T>({ method: 'GET', url, params }),
-  post: <T>(url: string, data?: unknown) => request<T>({ method: 'POST', url, data }),
+  post: <T>(url: string, data?: unknown, headers?: Record<string, string>) =>
+    request<T>({ method: 'POST', url, data, headers }),
   put: <T>(url: string, data?: unknown) => request<T>({ method: 'PUT', url, data }),
   patch: <T>(url: string, data?: unknown) => request<T>({ method: 'PATCH', url, data }),
   delete: <T>(url: string, params?: Record<string, unknown>) =>
