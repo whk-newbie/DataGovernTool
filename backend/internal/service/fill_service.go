@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/whk-newbie/data-governance-platform/backend/internal/domain/contract"
@@ -117,10 +118,25 @@ func (s *FillService) CreateBatch(ctx context.Context, input CreateBatchInput) (
 		result.BatchID = batchID
 
 		for _, issue := range issues {
+			// 问题行缺少资产编码时无法定位采集表（历史数据/异常写入），
+			// 直接给出数据异常提示，而不是拿空编码拼出一个不存在的表名。
+			if strings.TrimSpace(issue.AssetCode) == "" {
+				return apperr.Newf(apperr.CodeCommonConflict,
+					"质控问题 #%d 缺少资产编码，无法定位采集表（数据异常，请联系管理员核对该问题记录）",
+					issue.IssueID)
+			}
 			table := contract.CaptureTableName(strings.ToLower(issue.AssetCode))
 			snapshot, snapErr := s.fill.FindCaptureRow(ctx, tx, table, issue.RecordID)
 			if snapErr != nil && !errors.Is(snapErr, repository.ErrNotFound) {
-				return err
+				// 实现期补正：这里原写作 `return err`，把真实错误吞掉（`err` 此刻为 nil），
+				// 结果是事务在半途提交/回滚语义不清、接口报"内部错误"却查不到原因。
+				// 采集表不存在（42P01）是常见情况（资产还没采集过数据），给出可操作提示。
+				if isUndefinedTable(snapErr) {
+					return apperr.Newf(apperr.CodeCommonConflict,
+						"资产 %s 的采集表 %s 尚不存在（该资产还没有采集数据），无法生成补救项",
+						issue.AssetCode, table)
+				}
+				return apperr.Wrap(apperr.CodeCommonInternal, "读取采集行快照失败", snapErr)
 			}
 
 			item := repository.RemediationItemRow{
@@ -363,6 +379,18 @@ type RecheckResult struct {
 	ResolvedCount  int    `json:"resolved_issue_count"`
 	RemainingCount int    `json:"remaining_issue_count"`
 	RecheckQcRunID int64  `json:"recheck_qc_run_id"`
+}
+
+// isUndefinedTable 判断是否为"表不存在"（PG SQLSTATE 42P01）。
+//
+// 用途：补救批次生成时若资产尚未产生采集数据，其采集表可能还不存在——
+// 这属于业务前置条件不满足，应给出可操作提示而不是笼统的"内部错误"。
+func isUndefinedTable(err error) bool {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return pgErr.Code == "42P01"
+	}
+	return false
 }
 
 // Recheck 复检：重跑原模板质控 → 对比问题身份 → 结算已解决/剩余（03 §6.4）。

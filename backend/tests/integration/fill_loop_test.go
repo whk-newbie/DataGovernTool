@@ -10,6 +10,7 @@ package integration
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -307,4 +308,42 @@ func parseInt64Value(value string) (int64, error) {
 	var parsed int64
 	_, err := fmt.Sscanf(value, "%d", &parsed)
 	return parsed, err
+}
+
+// TestCreateFillBatchMissingCaptureTable 覆盖"资产尚无采集表"的可操作报错（实现期补正）。
+//
+// 背景：`CreateBatch` 循环里原写作 `return err`（此时 err 为 nil），把 FindCaptureRow 的真实错误吞掉，
+// 接口表现为 500「内部错误」，日志里也查不到原因。现在应返回明确提示（资产还没采集数据）。
+//
+// 注意（测试卫生）：**不能**删表来构造该场景——采集表是多个用例共享的状态，
+// 删表会让其它用例以"表不存在"失败（实测踩到）。这里改为克隆一个问题行、把它的 asset_code
+// 指向一个**从未建表**的资产编码，非破坏性地构造同一条件。
+func TestCreateFillBatchMissingCaptureTable(t *testing.T) {
+	env := newFillEnv(t)
+	ctx := context.Background()
+
+	runID, _, _, _ := env.setupQcRunForFill(t, 1)
+	missingAsset := uniqueAssetCode(t, "fill_missing_table")
+	if _, err := env.pool.Exec(ctx, `
+		INSERT INTO qc_issues (tenant_id, org_unit_id, qc_run_id, issue_no, asset_code, record_id,
+		                       natural_key_value, rule_version_id, field_code, field_value, severity,
+		                       error_message, remediation_strategy, status)
+		SELECT tenant_id, org_unit_id, qc_run_id, issue_no || '-missing-table', $2, record_id,
+		       natural_key_value, rule_version_id, field_code, field_value, severity,
+		       error_message, 'manual_review', 'open'
+		FROM qc_issues WHERE qc_run_id = $1 LIMIT 1`, runID, missingAsset); err != nil {
+		t.Fatalf("构造缺表问题行失败: %v", err)
+	}
+
+	_, err := env.fill.CreateBatch(ctx, service.CreateBatchInput{
+		QcRunID: runID, Name: "缺表用例", Actor: testActor(),
+	})
+	if err == nil {
+		t.Fatal("采集表不存在时应报错而不是静默成功")
+	}
+	// 断言：报错可操作（含资产编码与"采集表"字样），而不是笼统的内部错误。
+	message := err.Error()
+	if !strings.Contains(message, "采集表") || !strings.Contains(message, missingAsset) {
+		t.Fatalf("报错应说明采集表缺失并带资产编码 %s，实际: %s", missingAsset, message)
+	}
 }
