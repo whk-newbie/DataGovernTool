@@ -102,6 +102,21 @@ IMAGE_TAG    ?= dev
 DOCKER_CONFIG ?= $(CURDIR)/.cache/docker
 export DOCKER_CONFIG
 
+# ---------- M8：Python Agent 运行时（标准库，无外部依赖） ----------
+AGENT_DIR := agent
+
+.PHONY: agent-test
+agent-test: ## Agent 运行时离线单测（假后端，20 用例）
+	cd $(AGENT_DIR) && python3 -m unittest discover -s tests
+
+.PHONY: agent-doctor
+agent-doctor: ## Agent 自检（配置/凭证/心跳体/处理器/spool）
+	cd $(AGENT_DIR) && python3 -m dgp_agent doctor
+
+.PHONY: agent-smoke
+agent-smoke: ## Agent 冒烟验收（打真实后端；AGENT_BASE 可指定，默认本机 8080）
+	cd $(AGENT_DIR) && python3 scripts/e2e_smoke.py $${AGENT_BASE:-http://127.0.0.1:8080}
+
 # ---------- 运维 SOP（24 §十五 备份恢复、§七 降级演练） ----------
 .PHONY: backup
 backup: ## PostgreSQL 逻辑全量备份（24 §十五）

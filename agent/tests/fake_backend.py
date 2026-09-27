@@ -1,0 +1,123 @@
+"""最小假后端（http.server）：用于离线验证 Agent 客户端/运行时逻辑。
+
+只实现机器面被用到的端点，并把收到的请求记录下来供断言：
+    POST /agent/v1/register
+    POST /agent/v1/heartbeat
+    POST /agent/v1/tasks:claim
+    POST /agent/v1/capture-results
+    POST /agent/v1/logs
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+
+
+class FakeBackend:
+    """可编排的假后端。"""
+
+    def __init__(self) -> None:
+        self.requests: list[dict[str, Any]] = []
+        # 编排点：领取返回的任务（None 表示空队列）、是否要求鉴权、日志端点是否失败。
+        self.task: dict[str, Any] | None = None
+        self.require_auth = True
+        self.logs_fail = False
+        self.register_status = 200
+        self.last_api_key = "agentak_test_key"
+        self._server: ThreadingHTTPServer | None = None
+        self._thread: threading.Thread | None = None
+
+    # ---------- 生命周期 ----------
+
+    def start(self) -> str:
+        backend = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args: Any) -> None:  # 静默访问日志
+                return
+
+            def do_POST(self) -> None:  # noqa: N802（http.server 约定）
+                length = int(self.headers.get("Content-Length", "0"))
+                raw = self.rfile.read(length).decode("utf-8") if length else ""
+                try:
+                    payload = json.loads(raw) if raw else {}
+                except json.JSONDecodeError:
+                    payload = {"_raw": raw}
+                auth = self.headers.get("Authorization", "")
+                backend.requests.append({"path": self.path, "payload": payload, "auth": auth})
+
+                status, body = backend.handle(self.path, payload, auth)
+                encoded = json.dumps(body).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(encoded)))
+                self.end_headers()
+                self.wfile.write(encoded)
+
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+        host, port = self._server.server_address[:2]
+        return f"http://{host}:{port}"
+
+    def stop(self) -> None:
+        if self._server is not None:
+            self._server.shutdown()
+            self._server.server_close()
+            self._server = None
+
+    # ---------- 路由 ----------
+
+    def handle(self, path: str, payload: dict[str, Any], auth: str) -> tuple[int, dict[str, Any]]:
+        if path == "/agent/v1/register":
+            if self.register_status != 200:
+                return self.register_status, {"code": "AGENT_ENROLLMENT_INVALID", "message": "注册码无效"}
+            return 200, {
+                "code": "OK",
+                "message": "success",
+                "data": {
+                    "agent_id": 1,
+                    "tenant_id": 1,
+                    "agent_name": payload.get("agent_name", ""),
+                    "auth_type": "api_key",
+                    "api_key": self.last_api_key,
+                    "expires_at": "2027-01-01T00:00:00Z",
+                },
+            }
+
+        if self.require_auth and not auth.startswith("Bearer "):
+            return 401, {"code": "AUTH_UNAUTHORIZED", "message": "缺少凭证"}
+        if self.require_auth and auth != f"Bearer {self.last_api_key}":
+            return 401, {"code": "AUTH_UNAUTHORIZED", "message": "凭证无效"}
+
+        if path == "/agent/v1/heartbeat":
+            return 200, {"code": "OK", "message": "success", "data": {"status": "ok"}}
+        if path == "/agent/v1/tasks:claim":
+            return 200, {"code": "OK", "message": "success", "data": {"task": self.task}}
+        if path == "/agent/v1/capture-results":
+            return 200, {
+                "code": "OK",
+                "message": "success",
+                "data": {"task_result_id": 1, "accepted": True, "is_final": True},
+            }
+        if path == "/agent/v1/logs":
+            if self.logs_fail:
+                return 503, {"code": "COMMON_UNAVAILABLE", "message": "日志服务不可用"}
+            return 200, {"code": "OK", "message": "success", "data": {"accepted": len(payload.get("entries", []))}}
+        return 404, {"code": "COMMON_NOT_FOUND", "message": f"未知路径 {path}"}
+
+    # ---------- 断言辅助 ----------
+
+    def paths(self) -> list[str]:
+        return [item["path"] for item in self.requests]
+
+    def last(self, path: str) -> dict[str, Any] | None:
+        for item in reversed(self.requests):
+            if item["path"] == path:
+                return item
+        return None

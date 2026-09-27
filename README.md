@@ -303,6 +303,27 @@ Agent 心跳超时置 offline。消息**先落库再发 MQ**，MQ 不可用时�
 置 `offline` 并联动 run 收敛，告警写 `audit_logs`、计数 `rpa_alerts_total{type}` 并经 SSE
 `agent_status` 频道推送。
 
+## Python Agent 运行时（M8）
+
+标准库实现（无 pip 依赖），跑通「注册 → 心跳 → 领取 → 执行 → 回传结果 → 上报日志」闭环：
+
+```bash
+make agent-test                     # 离线单测（假后端，20 用例）
+make agent-doctor                   # 自检：配置/凭证/心跳体/处理器/spool
+AGENT_BASE=http://127.0.0.1:8080 make agent-smoke   # 真实后端冒烟（13 项断言）
+```
+
+能力：一次性注册码换取 per-agent API Key（身份以凭证为准）、心跳（含 CPU/内存/磁盘资源）、
+按 `run_id + capture_batch_id + workflow_code` 领取任务（租约 + attempt）、处理器按工作流分派（默认 echo）、
+结果回传（`succeeded`/`failed`，租约校验 + 后端幂等）、日志上报失败**落本地 spool** 并在恢复后补报、
+SIGTERM/SIGINT 排空退出（退出前补报 + run 收尾回调）。
+注意：`/agent/v1/*` 由 Nginx 显式 404（16 §五），Agent 必须与后端**同网络**部署；详见 `agent/README.md`。
+
+```bash
+DGP_BACKEND_URL=http://127.0.0.1:8080 DGP_AGENT_NAME=browser-pool-01 \
+DGP_ENROLLMENT_TOKEN=<注册码> python3 -m dgp_agent register   # 打印 API Key（仅一次）
+```
+
 ## 前端基座（M7，25-frontend-page-map.md §二/§三）
 
 | 能力 | 落点 | 说明 |

@@ -235,6 +235,7 @@ func New(opts Options) *gin.Engine {
 	if opts.TaskHandler != nil && opts.Auth != nil {
 		taskGroup := apiV1.Group("", middleware.AuthMiddleware(opts.Auth))
 		taskGroup.POST("/tasks/dispatch", middleware.RequirePermission("task:dispatch"), opts.TaskHandler.Dispatch)
+		taskGroup.GET("/workflows", middleware.RequirePermission("workflow:view"), opts.TaskHandler.ListWorkflows)
 		taskGroup.GET("/runs", middleware.RequirePermission("task:view"), opts.TaskHandler.ListRuns)
 		taskGroup.GET("/runs/:run_id", middleware.RequirePermission("task:view"), opts.TaskHandler.GetRun)
 		taskGroup.POST("/runs/:run_id/cancel", middleware.RequirePermission("task:cancel"), opts.TaskHandler.CancelRun)

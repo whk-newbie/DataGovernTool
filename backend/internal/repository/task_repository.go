@@ -711,3 +711,53 @@ func (r *TaskRepository) Ping(ctx context.Context, tx pgx.Tx) error {
 	var one int
 	return tx.QueryRow(ctx, `SELECT 1`).Scan(&one)
 }
+
+// WorkflowVersionView 是工作流版本读取视图（14 §4.1 下发前选择工作流；25 §3.2 下发页数据源）。
+type WorkflowVersionView struct {
+	WorkflowCode  string
+	WorkflowName  string
+	Version       string
+	Status        string
+	ExecutionMode string
+	PublishedAt   *time.Time
+}
+
+// ListWorkflowVersions 列出工作流版本（可按状态/关键字过滤）。
+//
+// 说明：下发任务需要「已发布的工作流版本」，此前没有任何读取入口——Agent/前端都只能靠约定写死
+// 编码（实测：M8 冒烟下发时只能猜 `capture_basic@1.0.0`，直接 404）。此处补齐只读查询。
+func (r *TaskRepository) ListWorkflowVersions(ctx context.Context, tx pgx.Tx, status, keyword string,
+	page, pageSize int) ([]WorkflowVersionView, int64, error) {
+	const where = `
+		WHERE ($1 = '' OR wv.status = $1)
+		  AND ($2 = '' OR wd.code ILIKE '%' || $2 || '%' OR wd.name ILIKE '%' || $2 || '%')`
+
+	var total int64
+	if err := tx.QueryRow(ctx, `
+		SELECT COUNT(*) FROM workflow_versions wv
+		JOIN workflow_definitions wd ON wd.id = wv.workflow_definition_id`+where,
+		status, keyword).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("统计工作流版本失败: %w", err)
+	}
+
+	rows, err := tx.Query(ctx, `
+		SELECT wd.code, wd.name, wv.version, wv.status, COALESCE(wv.execution_mode, ''), wv.published_at
+		FROM workflow_versions wv
+		JOIN workflow_definitions wd ON wd.id = wv.workflow_definition_id`+where+`
+		ORDER BY wv.id DESC LIMIT $3 OFFSET $4`, status, keyword, pageSize, (page-1)*pageSize)
+	if err != nil {
+		return nil, 0, fmt.Errorf("查询工作流版本失败: %w", err)
+	}
+	defer rows.Close()
+
+	versions := make([]WorkflowVersionView, 0, pageSize)
+	for rows.Next() {
+		var version WorkflowVersionView
+		if err := rows.Scan(&version.WorkflowCode, &version.WorkflowName, &version.Version,
+			&version.Status, &version.ExecutionMode, &version.PublishedAt); err != nil {
+			return nil, 0, fmt.Errorf("扫描工作流版本失败: %w", err)
+		}
+		versions = append(versions, version)
+	}
+	return versions, total, rows.Err()
+}

@@ -742,6 +742,27 @@ func (s *TaskService) CancelRun(ctx context.Context, runID int64, reason string,
 	return updated, nil
 }
 
+// ListWorkflows 列出工作流版本（下发页/Agent 选择工作流；14 §4.1）。
+func (s *TaskService) ListWorkflows(ctx context.Context, scope database.Scope, status, keyword string,
+	page, pageSize int) ([]repository.WorkflowVersionView, int64, error) {
+	normalizePaging(&page, &pageSize)
+	var (
+		versions []repository.WorkflowVersionView
+		total    int64
+	)
+	if err := database.WithTx(ctx, s.pool, database.TenantScope(scope.TenantID), func(tx pgx.Tx) error {
+		list, count, err := s.tasks.ListWorkflowVersions(ctx, tx, status, keyword, page, pageSize)
+		if err != nil {
+			return err
+		}
+		versions, total = list, count
+		return nil
+	}); err != nil {
+		return nil, 0, apperr.Wrap(apperr.CodeCommonInternal, "查询工作流版本失败", err)
+	}
+	return versions, total, nil
+}
+
 // ListRuns 列出 run（前端监控）。
 func (s *TaskService) ListRuns(ctx context.Context, scope database.Scope, status string, page, pageSize int) ([]entity.TaskRun, int64, error) {
 	normalizePaging(&page, &pageSize)
@@ -862,7 +883,7 @@ func (s *TaskService) persistCapture(
 		if err != nil {
 			return nil, err
 		}
-		recordID, err := insertCaptureRow(ctx, tx, asset.AssetCode, fields, captureRow{
+		recordID, err := s.insertCaptureRow(ctx, tx, asset.AssetCode, fields, captureRow{
 			TenantID:        item.TenantID,
 			CaptureBatchID:  item.CaptureBatchID,
 			SourceSystem:    sourceSystem,
@@ -986,7 +1007,7 @@ var captureGovernanceColumns = []string{
 //
 // 安全：表名与列名均来自「已发布契约」与已校验资产码（建表时已通过标识符白名单），
 // 此处再做一次正则校验（防御纵深），业务值一律走参数绑定。
-func insertCaptureRow(ctx context.Context, tx pgx.Tx, assetCode string, fields []contract.Field, row captureRow) (int64, error) {
+func (s *TaskService) insertCaptureRow(ctx context.Context, tx pgx.Tx, assetCode string, fields []contract.Field, row captureRow) (int64, error) {
 	if err := contract.ValidateAssetCode(assetCode); err != nil {
 		return 0, apperr.Wrap(apperr.CodeCommonInternal, "资产码非法", err)
 	}
@@ -1027,18 +1048,34 @@ func insertCaptureRow(ctx context.Context, tx pgx.Tx, assetCode string, fields [
 		quoted = append(quoted, `"`+column+`"`)
 	}
 
+	// SET 子句必须由这里统一拼装：buildUpdateAssignments 在没有业务列时返回空串，
+	// 若调用方再固定追加 ", updated_at = NOW()"，就会出现
+	// `SET updated_at = NOW(), updated_at = NOW()` —— PostgreSQL 直接报
+	// "multiple assignments to same column"（SQLSTATE 42601，实测缺陷：
+	// 任何"仅治理列"的结果回传都会 500，被 M3 用例里"总有命中字段"的载荷掩盖）。
+	setClause := "updated_at = NOW()"
+	if assignments := buildUpdateAssignments(columns, len(captureGovernanceColumns)); assignments != "" {
+		setClause = assignments + ", updated_at = NOW()"
+	}
 	query := fmt.Sprintf(`
 		INSERT INTO %s (%s)
 		VALUES (%s)
 		ON CONFLICT (tenant_id, capture_batch_id, source_system, source_record_id)
-		DO UPDATE SET %s, updated_at = NOW()
+		DO UPDATE SET %s
 		RETURNING id`,
-		table, strings.Join(quoted, ", "), strings.Join(placeholders, ", "),
-		buildUpdateAssignments(columns, len(captureGovernanceColumns)))
+		table, strings.Join(quoted, ", "), strings.Join(placeholders, ", "), setClause)
 
 	var id int64
 	if err := tx.QueryRow(ctx, query, values...).Scan(&id); err != nil {
-		return 0, apperr.Wrap(apperr.CodeCommonInternal, "写入采集数据失败", err)
+		// 带上资产码与物理表名：一次结果回传可能涉及多个资产，没有这两项无法定位是哪张表/哪条约束
+		//（实测：批量绑定数百资产的批次里，单张表缺唯一索引会让整次提交 500，而原错误信息无从下手）。
+		// 明细错误（SQLSTATE 等）必须进服务端日志：仅靠响应 message 无法定位约束/分区问题，
+		// 而把底层错误直接回给 Agent 又会泄漏库结构细节（实测教训）。
+		s.log.Error("写入采集数据失败",
+			slog.String("asset_code", assetCode), slog.String("table", table),
+			slog.String("columns", strings.Join(columns, ",")), slog.Any("error", err))
+		return 0, apperr.Wrap(apperr.CodeCommonInternal,
+			fmt.Sprintf("写入采集数据失败（asset=%s table=%s）", assetCode, table), err)
 	}
 	return id, nil
 }
@@ -1055,8 +1092,9 @@ func buildUpdateAssignments(columns []string, governanceCount int) string {
 		}
 		assignments = append(assignments, fmt.Sprintf(`"%s" = EXCLUDED."%s"`, column, column))
 	}
-	if len(assignments) == 0 {
-		return "updated_at = NOW()"
-	}
+	// 无业务列时返回空串，由调用方统一追加 `updated_at = NOW()`：
+	// 本函数**不能**自己兜底返回 updated_at，否则调用方再拼一次就变成
+	// `SET updated_at = NOW(), updated_at = NOW()` —— SQLSTATE 42601
+	// （实测缺陷：仅治理列的采集结果回传全量 500）。
 	return strings.Join(assignments, ", ")
 }

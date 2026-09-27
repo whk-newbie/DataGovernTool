@@ -245,3 +245,13 @@ func ToTaskSpecViews(requests []TaskSpecRequest) []TaskSpecView {
 	}
 	return specs
 }
+
+// WorkflowVersionResponse 是工作流版本视图（GET /api/v1/workflows）。
+type WorkflowVersionResponse struct {
+	WorkflowCode  string     `json:"workflow_code"`
+	WorkflowName  string     `json:"workflow_name,omitempty"`
+	Version       string     `json:"version"`
+	Status        string     `json:"status"`
+	ExecutionMode string     `json:"execution_mode,omitempty"`
+	PublishedAt   *time.Time `json:"published_at,omitempty"`
+}

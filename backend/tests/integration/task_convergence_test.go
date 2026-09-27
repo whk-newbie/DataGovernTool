@@ -593,6 +593,101 @@ func TestCaptureResultPersistsRowWithDerivedKeys(t *testing.T) {
 
 // TestLeaseRecoveryAndOrphanConvergence 覆盖 18 §八 用例 1/7：
 // 过期租约按 attempt 回收、心跳超时与孤儿 run 收敛、批次收尾。
+// TestCaptureResultWithoutBusinessFields 覆盖"仅治理列"的结果回传（实测缺陷回归）。
+//
+// 背景：insertCaptureRow 在没有业务列命中时会拼出
+// `ON CONFLICT ... DO UPDATE SET updated_at = NOW(), updated_at = NOW()`，
+// PostgreSQL 报 SQLSTATE 42601，导致**任何载荷不含契约字段的结果提交都 500**
+// （M3 既有用例的载荷总能命中 person_name/id_card，因此长期未暴露；M8 Agent 冒烟用
+// echo 处理器回显 payload 时立刻踩到）。修复后应正常落库（只写治理列）。
+func TestCaptureResultWithoutBusinessFields(t *testing.T) {
+	env := newM3Env(t)
+	ctx := context.Background()
+	assetEnv := newAssetEnv(t, true)
+
+	assetCode := uniqueCode("it_capture_gov")
+	if _, err := assetEnv.service.SubmitContract(ctx, service.SubmitContractInput{
+		AssetCode: assetCode,
+		AssetName: "仅治理列采集用例",
+		Fields: []contract.Field{
+			{FieldCode: "person_name", FieldType: contract.TypeString, IsNullable: true, IsQCEnabled: true, IsExportable: true},
+		},
+		Actor: testActor(),
+	}); err != nil {
+		t.Fatalf("发布契约失败: %v", err)
+	}
+
+	workflowCode := uniqueCode("wf_capture_gov")
+	env.prepareWorkflow(ctx, t, workflowCode, "1.0")
+	agent, _ := env.registerAgent(ctx, t, 1, uniqueCode("agent_capture_gov"))
+
+	result, err := env.tasks.Dispatch(ctx, service.DispatchInput{
+		IdempotencyKey:       uniqueCode("idem_capture_gov"),
+		WorkflowCode:         workflowCode,
+		WorkflowVersion:      "1.0",
+		AgentID:              agent.ID,
+		BusinessBatchName:    "仅治理列用例",
+		CaptureBatchName:     "仅治理列用例",
+		AgentExecutionConfig: task.AgentExecutionConfig{ProcessCount: 1, TaskTimeoutSeconds: 300},
+		DataSource: service.DataSource{
+			Type: "query_by_range", SourceSystem: "his_system",
+			// 两条任务用同一 record_id：第二条结果提交会命中唯一键，走 ON CONFLICT 更新分支
+			//（与插入分支共用同一条 SQL，因此都必须不报 42601）。
+			Items: []service.TaskSpec{
+				{Payload: map[string]any{"echo": map[string]any{"record_id": "G-1"}}},
+				{Payload: map[string]any{"echo": map[string]any{"record_id": "G-1"}}},
+			},
+		},
+		Actor: testActor(),
+	})
+	if err != nil {
+		t.Fatalf("下发失败: %v", err)
+	}
+
+	claimed := mustClaim(t, env, ctx, agent, result, workflowCode)
+	response, err := env.tasks.SubmitResult(ctx, service.SubmitResultInput{
+		Agent: agent, QueueItemID: claimed.ID, AttemptNo: claimed.AttemptCount,
+		LeaseToken: derefString(claimed.LeaseToken), Outcome: task.OutcomeSucceeded,
+		SourceSystem:   "agent-echo",
+		SourceRecordID: "G-1",
+		// 关键：载荷不含任何契约字段（仅回显），只能写治理列。
+		SourceData: map[string]any{"echo": map[string]any{"record_id": "G-1"}},
+	})
+	if err != nil {
+		t.Fatalf("仅治理列的结果提交不应失败: %v", err)
+	}
+	if !response.Accepted {
+		t.Fatalf("结果应被接受: %+v", response)
+	}
+
+	// 治理列已落库，业务列为空。
+	table := "capture_" + assetCode
+	var sourceSystem, sourceRecordID string
+	var personName *string
+	if err := env.pool.QueryRow(ctx, fmt.Sprintf(
+		`SELECT source_system, source_record_id, person_name FROM %s WHERE capture_batch_id = $1`, table),
+		result.CaptureBatchID).Scan(&sourceSystem, &sourceRecordID, &personName); err != nil {
+		t.Fatalf("查询 capture 行失败（仅治理列写入应成功）: %v", err)
+	}
+	if sourceSystem != "agent-echo" || sourceRecordID != "G-1" {
+		t.Fatalf("治理列不符: system=%s record=%s", sourceSystem, sourceRecordID)
+	}
+	if personName != nil && *personName != "" {
+		t.Fatalf("未命中契约字段时业务列应为空，实际 %q", *personName)
+	}
+
+	// 同一去重键再次提交：走 ON CONFLICT 更新路径（同一语句，同样不能报 42601）。
+	second := mustClaim(t, env, ctx, agent, result, workflowCode)
+	if _, err := env.tasks.SubmitResult(ctx, service.SubmitResultInput{
+		Agent: agent, QueueItemID: second.ID, AttemptNo: second.AttemptCount,
+		LeaseToken: derefString(second.LeaseToken), Outcome: task.OutcomeSucceeded,
+		SourceSystem: "agent-echo", SourceRecordID: "G-1",
+		SourceData: map[string]any{"echo": map[string]any{"record_id": "G-1"}},
+	}); err != nil {
+		t.Fatalf("重复去重键的提交应走 upsert 且不报错: %v", err)
+	}
+}
+
 func TestLeaseRecoveryAndOrphanConvergence(t *testing.T) {
 	env := newM3Env(t)
 	ctx := context.Background()

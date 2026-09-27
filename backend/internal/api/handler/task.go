@@ -213,3 +213,32 @@ func toServiceTaskSpecs(requests []dto.TaskSpecRequest) []service.TaskSpec {
 	}
 	return specs
 }
+
+// ListWorkflows 处理 GET /api/v1/workflows（需 workflow:view）。
+//
+// 用途：下发前选择「已发布的工作流版本」；Agent 侧自检也可据此确认编码是否可用
+// （此前无读取入口，只能靠约定写死编码，M8 冒烟实测因此 404）。
+func (h *TaskHandler) ListWorkflows(c *gin.Context) {
+	scope, ok := scopeFromContext(c)
+	if !ok {
+		dto.FailWithCode(c, apperr.CodeAuthUnauthorized, "未登录")
+		return
+	}
+	page := parseIntDefault(c.Query("page"), 1)
+	pageSize := parseIntDefault(c.Query("page_size"), 20)
+	versions, total, err := h.tasks.ListWorkflows(c.Request.Context(), scope,
+		c.Query("status"), c.Query("keyword"), page, pageSize)
+	if err != nil {
+		dto.Fail(c, err)
+		return
+	}
+	items := make([]dto.WorkflowVersionResponse, 0, len(versions))
+	for _, version := range versions {
+		items = append(items, dto.WorkflowVersionResponse{
+			WorkflowCode: version.WorkflowCode, WorkflowName: version.WorkflowName,
+			Version: version.Version, Status: version.Status,
+			ExecutionMode: version.ExecutionMode, PublishedAt: version.PublishedAt,
+		})
+	}
+	dto.OK(c, dto.PageResult{Items: items, Total: total, Page: page, PageSize: pageSize})
+}
