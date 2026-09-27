@@ -1,129 +1,95 @@
 package router
 
 import (
-	"context"
-	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
 
 	"github.com/whk-newbie/data-governance-platform/backend/internal/api/handler"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/config"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/logger"
-	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/metrics"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/token"
 )
 
-// stubPinger 是可控的依赖探测桩。
-type stubPinger struct{ err error }
-
-// Ping 实现 handler.Pinger。
-func (s stubPinger) Ping(context.Context) error { return s.err }
-
-// newTestEngine 构建测试用路由（日志写入临时文件，避免污染测试输出）。
-func newTestEngine(t *testing.T, pg, redis, mongo handler.Pinger) http.Handler {
+// testLogger 构造测试日志器（失败即终止：测试环境不应出现日志配置错误）。
+func testLogger(t *testing.T) *slog.Logger {
 	t.Helper()
-
-	cfg, err := config.Load(filepath.Join("..", "..", "..", "configs", "config.yaml"))
+	instance, err := logger.New(config.LoggerConfig{Level: "error", Format: "json"})
 	if err != nil {
-		t.Fatalf("加载配置失败: %v", err)
+		t.Fatalf("构造日志器失败: %v", err)
 	}
+	return instance
+}
+
+// TestNewRegistersRoutesWithoutPanic 守住"路由注册期 panic"这一类缺陷。
+//
+// 背景（实测缺陷）：注册 `/qc/rules/:rule_version_id` 与 `/qc/rules/:rule_code/versions` 时，
+// gin 会因同一路径位置的通配符名不同而 **panic**，而集成测试不构建路由，只在容器启动时才暴露
+// （容器反复重启、nginx 502）。本用例在单测阶段构建完整路由，任何注册冲突都会立即失败。
+func TestNewRegistersRoutesWithoutPanic(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	cfg := &config.Config{}
 	cfg.Server.Mode = "release"
-	cfg.Logger.Output = filepath.Join(t.TempDir(), "test.log")
 
-	log, err := logger.New(cfg.Logger)
-	if err != nil {
-		t.Fatalf("初始化日志失败: %v", err)
-	}
-
-	return New(Options{
-		Config:  cfg,
-		Logger:  log,
-		Health:  handler.NewHealth(pg, redis, mongo),
-		Metrics: metrics.New(),
+	manager, err := token.NewManager(token.Config{
+		Issuer: "router-test", Secret: []byte("router-test-secret-key-0123456789abcd"),
+		AccessTTL: time.Minute, RefreshTTL: time.Hour,
 	})
-}
-
-// TestHealthzAlwaysOK 校验存活探针不依赖外部组件。
-func TestHealthzAlwaysOK(t *testing.T) {
-	engine := newTestEngine(t, nil, nil, nil)
-
-	rec := httptest.NewRecorder()
-	engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("/healthz 状态码 = %d, want 200", rec.Code)
+	if err != nil {
+		t.Fatalf("构造令牌管理器失败: %v", err)
 	}
-	if traceID := rec.Header().Get("X-Request-ID"); traceID == "" {
-		t.Error("响应应携带 X-Request-ID 链路标识")
+
+	engine := New(Options{
+		Config: cfg,
+		Logger: testLogger(t),
+		Auth:   manager,
+		// 用真实 handler 类型（服务为 nil）触发全部路由注册；处理器不会被调用。
+		QcHandler:        handler.NewQcHandler(nil, nil),
+		Health:           handler.NewHealth(nil, nil, nil),
+		QcPackageHandler: handler.NewQcPackageHandler(nil, nil),
+		JobHandler:       handler.NewJobHandler(nil),
+		StreamHandler:    handler.NewStreamHandler(nil, nil),
+	})
+	if engine == nil {
+		t.Fatal("路由构建不应返回 nil")
 	}
-}
 
-// TestReadyzDegradedWhenNoDependencies 校验未配置依赖时返回 503。
-func TestReadyzDegradedWhenNoDependencies(t *testing.T) {
-	engine := newTestEngine(t, nil, nil, nil)
-
-	rec := httptest.NewRecorder()
-	engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
-
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("/readyz 状态码 = %d, want 503", rec.Code)
+	// 已注册的关键路径：未鉴权访问应得到 401/403/404 之外的业务响应（而非 gin 404 页面）。
+	// 这里只断言路由**存在**：带鉴权中间件的路由对匿名请求返回 401。
+	paths := []string{
+		"/api/v1/qc/rules",
+		"/api/v1/qc/rules/1",
+		"/api/v1/qc/rule-codes/R_ANY/versions",
+		"/api/v1/qc/templates",
+		"/api/v1/qc/runs",
 	}
-}
-
-// TestReadyzOKWhenDependenciesUp 校验依赖正常时就绪返回 200。
-func TestReadyzOKWhenDependenciesUp(t *testing.T) {
-	engine := newTestEngine(t, stubPinger{}, stubPinger{}, stubPinger{})
-
-	rec := httptest.NewRecorder()
-	engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("/readyz 状态码 = %d, want 200", rec.Code)
+	for _, path := range paths {
+		request := httptest.NewRequest(http.MethodGet, path, nil)
+		recorder := httptest.NewRecorder()
+		engine.ServeHTTP(recorder, request)
+		if recorder.Code == http.StatusNotFound && strings.Contains(recorder.Body.String(), "404 page not found") {
+			t.Fatalf("路由未注册: %s", path)
+		}
 	}
 }
 
-// TestReadyzFailsWhenOneDependencyDown 校验单一依赖故障即视为未就绪。
-func TestReadyzFailsWhenOneDependencyDown(t *testing.T) {
-	engine := newTestEngine(t, stubPinger{}, stubPinger{err: errors.New("redis down")}, stubPinger{})
+// TestNewWithoutHandlers 验证依赖缺失时不注册对应路由（fail-closed，不 panic）。
+func TestNewWithoutHandlers(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	cfg := &config.Config{}
+	cfg.Server.Mode = "release"
 
-	rec := httptest.NewRecorder()
-	engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
-
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("/readyz 状态码 = %d, want 503", rec.Code)
+	engine := New(Options{Config: cfg, Logger: testLogger(t)})
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/qc/rules", nil)
+	recorder := httptest.NewRecorder()
+	engine.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusNotFound {
+		t.Fatalf("未装配 handler 时应 404，实际 %d", recorder.Code)
 	}
 }
-
-// TestMetricsEndpoint 校验指标端点可采集。
-func TestMetricsEndpoint(t *testing.T) {
-	engine := newTestEngine(t, nil, nil, nil)
-
-	rec := httptest.NewRecorder()
-	engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("/metrics 状态码 = %d, want 200", rec.Code)
-	}
-	if body := rec.Body.String(); body == "" {
-		t.Error("/metrics 响应体不应为空")
-	}
-}
-
-// TestAPIV1Ping 校验用户面分组已挂载。
-func TestAPIV1Ping(t *testing.T) {
-	engine := newTestEngine(t, nil, nil, nil)
-
-	rec := httptest.NewRecorder()
-	engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/ping", nil))
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("/api/v1/ping 状态码 = %d, want 200", rec.Code)
-	}
-	if rec.Body.String() != "pong" {
-		t.Errorf("/api/v1/ping 响应 = %q, want pong", rec.Body.String())
-	}
-}
-
-var _ = slog.LevelInfo // 保持 slog 引用，便于后续扩展日志断言

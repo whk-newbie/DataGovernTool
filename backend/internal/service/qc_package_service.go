@@ -31,6 +31,8 @@ type QcPackageService struct {
 	repo   *repository.QcPackageRepository
 	assets *repository.AssetRepository
 	audit  *AuditService
+	// config 用于写 QC 配置对象变更日志（11 §4.5）。
+	config *QcConfigService
 	log    *slog.Logger
 }
 
@@ -40,9 +42,10 @@ func NewQcPackageService(
 	repo *repository.QcPackageRepository,
 	assets *repository.AssetRepository,
 	audit *AuditService,
+	config *QcConfigService,
 	log *slog.Logger,
 ) *QcPackageService {
-	return &QcPackageService{pool: pool, repo: repo, assets: assets, audit: audit, log: log}
+	return &QcPackageService{pool: pool, repo: repo, assets: assets, audit: audit, config: config, log: log}
 }
 
 // ImportPreviewInput 是导入预览输入。
@@ -351,8 +354,9 @@ func (s *QcPackageService) ApplyImport(ctx context.Context, input ApplyImportInp
 
 		ruleIDs := map[string]int64{}
 		groupIDs := map[string]int64{}
+		batchID := input.ImportBatchID
 
-		// 1) 规则草稿。
+		// 1) 规则草稿（并写对象变更日志：11 §4.5 规则变更历史的数据源）。
 		for _, rule := range pkg.Rules {
 			version, err := s.repo.NextRuleVersion(ctx, tx, input.TenantID, rule.RuleCode)
 			if err != nil {
@@ -364,6 +368,7 @@ func (s *QcPackageService) ApplyImport(ctx context.Context, input ApplyImportInp
 			}
 			ruleIDs[rule.Ref] = id
 			result.Stats["rules_created"]++
+			s.writeRuleChange(ctx, tx, input, id, rule, version, &batchID)
 		}
 
 		// 2) 规则组草稿（成员按 ref 解析）。
@@ -378,6 +383,8 @@ func (s *QcPackageService) ApplyImport(ctx context.Context, input ApplyImportInp
 			}
 			groupIDs[group.Ref] = id
 			result.Stats["rule_groups_created"]++
+			s.writeRuleGroupChange(ctx, tx, input.TenantID, id, group.GroupCode,
+				ruleGroupName(group), version, &batchID)
 		}
 
 		// 3) 模板草稿（资产绑定 + 成员）。
@@ -386,11 +393,14 @@ func (s *QcPackageService) ApplyImport(ctx context.Context, input ApplyImportInp
 			if err != nil {
 				return err
 			}
-			if _, err := s.repo.InsertDraftTemplate(ctx, tx, input.TenantID, template, version,
-				input.Actor.Username, ruleIDs, groupIDs); err != nil {
+			templateID, err := s.repo.InsertDraftTemplate(ctx, tx, input.TenantID, template, version,
+				input.Actor.Username, ruleIDs, groupIDs)
+			if err != nil {
 				return err
 			}
 			result.Stats["templates_created"]++
+			s.writeTemplateChange(ctx, tx, input.TenantID, templateID, template.TemplateCode,
+				template.TemplateName, version, &batchID)
 		}
 
 		result.ApplyStatus = "applied"
@@ -410,6 +420,64 @@ func (s *QcPackageService) ApplyImport(ctx context.Context, input ApplyImportInp
 		slog.Int("rules", result.Stats["rules_created"]),
 		slog.Int("templates", result.Stats["templates_created"]))
 	return result, nil
+}
+
+// writeRuleChange 写规则草稿的对象变更日志（obj_type=qc_rule，11 §4.5）。
+func (s *QcPackageService) writeRuleChange(ctx context.Context, tx pgx.Tx, input ApplyImportInput,
+	versionID int64, rule rulespkg.RuleExport, version string, batchID *int64) {
+	view := repository.RuleVersionView{
+		ID: versionID, TenantID: input.TenantID, RuleCode: rule.RuleCode, RuleName: rule.RuleName,
+		Version: version, RuleType: rule.RuleType, TargetFieldCode: rule.TargetFieldCode,
+		Severity: rule.Severity, Category: rule.Category, ScoreDeduction: rule.ScoreDeduction,
+		RemediationStrategy: rule.RemediationStrategy, Status: "draft",
+	}
+	diff := RuleDraftDiff(view)
+	if err := s.config.WriteQcObjectChange(ctx, tx, QcChangeEntry{
+		TenantID: input.TenantID, ObjType: "qc_rule", ObjCode: rule.RuleCode, ObjVersionID: versionID,
+		ObjVersion: version, ObjName: rule.RuleName, Action: "qc_rule.import_draft",
+		AfterSnapshot: view, Diff: diff, Source: "import", ImportBatchID: batchID,
+		ChangeReason: "规则包导入", Actor: input.Actor,
+	}); err != nil {
+		s.log.Warn("写规则变更日志失败", slog.String("rule_code", rule.RuleCode), slog.Any("error", err))
+	}
+}
+
+// writeRuleGroupChange 写规则组草稿的变更日志。
+func (s *QcPackageService) writeRuleGroupChange(ctx context.Context, tx pgx.Tx, tenantID, versionID int64,
+	groupCode, groupName, version string, batchID *int64) {
+	if err := s.config.WriteQcObjectChange(ctx, tx, QcChangeEntry{
+		TenantID: tenantID, ObjType: "qc_rule_group", ObjCode: groupCode, ObjVersionID: versionID,
+		ObjVersion: version, ObjName: groupName, Action: "qc_rule_group.import_draft",
+		AfterSnapshot: map[string]any{"group_code": groupCode, "group_name": groupName,
+			"version": version, "status": "draft"},
+		Diff:   []FieldDiff{{Field: "group_code", After: groupCode}, {Field: "version", After: version}},
+		Source: "import", ImportBatchID: batchID, ChangeReason: "规则包导入",
+	}); err != nil {
+		s.log.Warn("写规则组变更日志失败", slog.String("group_code", groupCode), slog.Any("error", err))
+	}
+}
+
+// writeTemplateChange 写模板草稿的变更日志（obj_type=qc_template）。
+func (s *QcPackageService) writeTemplateChange(ctx context.Context, tx pgx.Tx, tenantID, versionID int64,
+	templateCode, templateName, version string, batchID *int64) {
+	if err := s.config.WriteQcObjectChange(ctx, tx, QcChangeEntry{
+		TenantID: tenantID, ObjType: "qc_template", ObjCode: templateCode, ObjVersionID: versionID,
+		ObjVersion: version, ObjName: templateName, Action: "qc_template.import_draft",
+		AfterSnapshot: map[string]any{"template_code": templateCode, "template_name": templateName,
+			"version": version, "status": "draft"},
+		Diff:   []FieldDiff{{Field: "template_code", After: templateCode}, {Field: "version", After: version}},
+		Source: "import", ImportBatchID: batchID, ChangeReason: "规则包导入",
+	}); err != nil {
+		s.log.Warn("写模板变更日志失败", slog.String("template_code", templateCode), slog.Any("error", err))
+	}
+}
+
+// ruleGroupName 取规则组名（缺省用编码）。
+func ruleGroupName(group rulespkg.RuleGroupExport) string {
+	if strings.TrimSpace(group.GroupName) != "" {
+		return group.GroupName
+	}
+	return group.GroupCode
 }
 
 // ValidateApplyInput 是「确认执行」前置校验输入（12 §5.5）。

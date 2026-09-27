@@ -173,8 +173,10 @@ type ObjectChangeRecord struct {
 	Diff           []map[string]any `json:"diff,omitempty"`
 	ChangeReason   string           `json:"change_reason,omitempty"`
 	Source         string           `json:"source,omitempty"`
-	TraceID        string           `json:"trace_id,omitempty"`
-	CreatedAt      time.Time        `json:"created_at"`
+	// ImportBatchID 记录该变更来源于哪次规则包导入（12 §11.1：导入批次可反查变更）。
+	ImportBatchID *int64    `json:"import_batch_id,omitempty"`
+	TraceID       string    `json:"trace_id,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
 }
 
 // SearchObjectChanges 按对象检索变更历史（时间倒序）。
@@ -190,7 +192,8 @@ func (r *AuditRepository) SearchObjectChanges(ctx context.Context, tx pgx.Tx, qu
 		SELECT id, tenant_id, user_id, username, obj_type, obj_code, obj_version_id,
 		       COALESCE(obj_version, ''), COALESCE(obj_name, ''), action, action_result,
 		       COALESCE(error_message, ''), before_snapshot, after_snapshot, diff,
-		       COALESCE(change_reason, ''), source, COALESCE(trace_id, ''), created_at
+		       COALESCE(change_reason, ''), source, import_batch_id,
+		       COALESCE(trace_id, ''), created_at
 		FROM object_change_logs ` + where + `
 		ORDER BY created_at DESC, id DESC
 		LIMIT $` + fmt.Sprintf("%d", len(args)+1) + ` OFFSET $` + fmt.Sprintf("%d", len(args)+2)
@@ -209,7 +212,7 @@ func (r *AuditRepository) SearchObjectChanges(ctx context.Context, tx pgx.Tx, qu
 			&rec.ID, &rec.TenantID, &rec.UserID, &rec.Username, &rec.ObjType, &rec.ObjCode,
 			&rec.ObjVersionID, &rec.ObjVersion, &rec.ObjName, &rec.Action, &rec.ActionResult,
 			&rec.ErrorMessage, &rec.BeforeSnapshot, &rec.AfterSnapshot, &rec.Diff,
-			&rec.ChangeReason, &rec.Source, &rec.TraceID, &rec.CreatedAt,
+			&rec.ChangeReason, &rec.Source, &rec.ImportBatchID, &rec.TraceID, &rec.CreatedAt,
 		); err != nil {
 			return nil, 0, fmt.Errorf("扫描变更日志失败: %w", err)
 		}

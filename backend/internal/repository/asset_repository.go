@@ -352,20 +352,20 @@ func (r *AssetRepository) InsertObjectChangeLog(ctx context.Context, tx pgx.Tx, 
 			obj_type, obj_code, obj_version_id, obj_version, obj_name,
 			action, action_result, error_message,
 			before_snapshot, after_snapshot, diff, change_reason,
-			source, trace_id
+			source, trace_id, import_batch_id
 		) VALUES (
 			$1, $2, $3, NULLIF($4, ''), NULLIF($5, ''),
 			$6, $7, $8, NULLIF($9, ''), NULLIF($10, ''),
 			$11, $12, NULLIF($13, ''),
 			$14, $15, $16, NULLIF($17, ''),
-			$18, NULLIF($19, '')
+			$18, NULLIF($19, ''), $20
 		)`
 	if _, err := tx.Exec(ctx, query,
 		entry.TenantID, entry.UserID, entry.Username, entry.UserAgent, entry.RequestIP,
 		entry.ObjType, entry.ObjCode, entry.ObjVersionID, entry.ObjVersion, entry.ObjName,
 		entry.Action, entry.ActionResult, entry.ErrorMessage,
 		entry.BeforeSnapshot, entry.AfterSnapshot, entry.Diff, entry.ChangeReason,
-		entry.Source, entry.TraceID,
+		entry.Source, entry.TraceID, entry.ImportBatchID,
 	); err != nil {
 		return fmt.Errorf("写入对象变更日志失败: %w", err)
 	}
@@ -392,7 +392,9 @@ type ObjectChangeEntry struct {
 	Diff           any
 	ChangeReason   string
 	Source         string
-	TraceID        string
+	// ImportBatchID 记录变更来源的导入批次（12 §11.1 幂等守卫：同一批次的变更可反查）。
+	ImportBatchID *int64
+	TraceID       string
 }
 
 // scanAsset 扫描资产行。

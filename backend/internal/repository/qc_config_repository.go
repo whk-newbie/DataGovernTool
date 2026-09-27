@@ -1,0 +1,273 @@
+package repository
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// QcConfigRepository 读取 QC 配置对象（规则/规则组/模板的版本视图；21 §二/§四）。
+//
+// 说明：M4/M5 已落库规则与模板版本（导入/发布路径），本仓储提供**只读**查询，
+// 供前端配置页（25 §3.4）与变更历史（11 §4.5）使用；草稿编辑/发布/废弃的写路径
+// 属 21 号后续实现，不在本次范围。
+//
+// 读取视图独立于 domain 实体（与 ImportBatch/ObjectChangeRecord 同风格）：
+// 列表/详情需要 deprecated/updated 等审计列，而运行时实体只保留执行必需字段。
+type QcConfigRepository struct{}
+
+// NewQcConfigRepository 构造仓储。
+func NewQcConfigRepository() *QcConfigRepository { return &QcConfigRepository{} }
+
+// RuleVersionView 是规则版本读取视图（含生命周期审计列）。
+type RuleVersionView struct {
+	ID                   int64
+	TenantID             int64
+	RuleCode             string
+	RuleName             string
+	Version              string
+	RuleType             string
+	TargetFieldCode      string
+	RuleConfig           map[string]any
+	ErrorMessageTemplate string
+	Severity             string
+	Category             string
+	ScoreDeduction       float64
+	RemediationStrategy  string
+	Status               string
+	PublishedAt          *time.Time
+	PublishedBy          string
+	DeprecatedAt         *time.Time
+	DeprecatedBy         string
+	NeedsVerify          bool
+	CreatedAt            time.Time
+	UpdatedAt            time.Time
+	UpdatedBy            string
+}
+
+// SQLTemplate 从 rule_config 取 SQL 模板（custom_sql 规则）。
+func (v RuleVersionView) SQLTemplate() string {
+	if v.RuleConfig == nil {
+		return ""
+	}
+	if text, ok := v.RuleConfig["sql_template"].(string); ok {
+		return text
+	}
+	return ""
+}
+
+// RuleVersionFilter 是规则版本列表过滤条件。
+type RuleVersionFilter struct {
+	Status   string
+	Severity string
+	Category string
+	RuleType string
+	// RuleCode 为精确匹配（前端"查看某编码版本历史"复用列表接口）。
+	RuleCode string
+	// Keyword 匹配 rule_code 或 rule_name（包含匹配）。
+	Keyword  string
+	Page     int
+	PageSize int
+}
+
+// ruleVersionColumns 是规则版本查询列（保证列表/详情/历史三处一致）。
+const ruleVersionColumns = `
+	id, tenant_id, rule_code, rule_name, version, rule_type, COALESCE(target_field_code, ''),
+	rule_config, COALESCE(error_message_template, ''), severity, COALESCE(category, ''),
+	COALESCE(score_deduction, 0), COALESCE(remediation_strategy, ''), status,
+	published_at, COALESCE(published_by, ''), deprecated_at, COALESCE(deprecated_by, ''),
+	COALESCE(needs_verify, FALSE), created_at, updated_at, COALESCE(updated_by, '')`
+
+// ListRuleVersions 分页查询规则版本（按 id 倒序，最新在前）。
+func (r *QcConfigRepository) ListRuleVersions(ctx context.Context, tx pgx.Tx, tenantID int64, filter RuleVersionFilter) ([]RuleVersionView, int64, error) {
+	const where = `
+		WHERE tenant_id = $1
+		  AND ($2 = '' OR status = $2)
+		  AND ($3 = '' OR severity = $3)
+		  AND ($4 = '' OR category = $4)
+		  AND ($5 = '' OR rule_type = $5)
+		  AND ($6 = '' OR rule_code = $6)
+		  AND ($7 = '' OR rule_code ILIKE '%' || $7 || '%' OR rule_name ILIKE '%' || $7 || '%')`
+
+	var total int64
+	if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM qc_rule_versions`+where,
+		tenantID, filter.Status, filter.Severity, filter.Category, filter.RuleType,
+		filter.RuleCode, filter.Keyword).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("统计规则版本失败: %w", err)
+	}
+
+	rows, err := tx.Query(ctx, `SELECT `+ruleVersionColumns+` FROM qc_rule_versions`+where+`
+		ORDER BY id DESC LIMIT $8 OFFSET $9`,
+		tenantID, filter.Status, filter.Severity, filter.Category, filter.RuleType,
+		filter.RuleCode, filter.Keyword, filter.PageSize, (filter.Page-1)*filter.PageSize)
+	if err != nil {
+		return nil, 0, fmt.Errorf("查询规则版本失败: %w", err)
+	}
+	defer rows.Close()
+
+	versions := make([]RuleVersionView, 0, filter.PageSize)
+	for rows.Next() {
+		version, err := scanRuleVersionView(rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		versions = append(versions, version)
+	}
+	return versions, total, rows.Err()
+}
+
+// FindRuleVersion 读取单个规则版本（含租户校验）。
+func (r *QcConfigRepository) FindRuleVersion(ctx context.Context, tx pgx.Tx, tenantID, versionID int64) (*RuleVersionView, error) {
+	version, err := scanRuleVersionView(tx.QueryRow(ctx,
+		`SELECT `+ruleVersionColumns+` FROM qc_rule_versions WHERE tenant_id = $1 AND id = $2`, tenantID, versionID))
+	if err != nil {
+		return nil, err
+	}
+	return &version, nil
+}
+
+// ListRuleVersionsByCode 读取同一 rule_code 的版本历史（新→旧，用于变更历史时间线）。
+func (r *QcConfigRepository) ListRuleVersionsByCode(ctx context.Context, tx pgx.Tx, tenantID int64, ruleCode string) ([]RuleVersionView, error) {
+	rows, err := tx.Query(ctx, `SELECT `+ruleVersionColumns+` FROM qc_rule_versions
+		WHERE tenant_id = $1 AND rule_code = $2 ORDER BY id DESC`, tenantID, ruleCode)
+	if err != nil {
+		return nil, fmt.Errorf("查询规则版本历史失败: %w", err)
+	}
+	defer rows.Close()
+
+	versions := make([]RuleVersionView, 0, 8)
+	for rows.Next() {
+		version, err := scanRuleVersionView(rows)
+		if err != nil {
+			return nil, err
+		}
+		versions = append(versions, version)
+	}
+	return versions, rows.Err()
+}
+
+// RuleVersionStats 是规则版本状态统计。
+type RuleVersionStats struct {
+	Status string
+	Count  int64
+}
+
+// CountRuleVersionsByStatus 统计各状态的规则版本数量（配置页概览）。
+func (r *QcConfigRepository) CountRuleVersionsByStatus(ctx context.Context, tx pgx.Tx, tenantID int64) ([]RuleVersionStats, error) {
+	rows, err := tx.Query(ctx, `SELECT status, COUNT(*) FROM qc_rule_versions
+		WHERE tenant_id = $1 GROUP BY status ORDER BY status`, tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("统计规则状态失败: %w", err)
+	}
+	defer rows.Close()
+
+	stats := make([]RuleVersionStats, 0, 4)
+	for rows.Next() {
+		var item RuleVersionStats
+		if err := rows.Scan(&item.Status, &item.Count); err != nil {
+			return nil, fmt.Errorf("扫描规则状态统计失败: %w", err)
+		}
+		stats = append(stats, item)
+	}
+	return stats, rows.Err()
+}
+
+// TemplateVersionView 是模板版本读取视图。
+type TemplateVersionView struct {
+	ID           int64
+	TenantID     int64
+	TemplateCode string
+	TemplateName string
+	Version      string
+	Category     string
+	Status       string
+	PublishedAt  *time.Time
+	PublishedBy  string
+	DeprecatedAt *time.Time
+	DeprecatedBy string
+	NeedsVerify  bool
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+	UpdatedBy    string
+	// RuleCount 是模板绑定的规则数（列表页展示，避免 N+1 查询）。
+	RuleCount int
+	// AssetCodes 是模板绑定的资产编码。
+	AssetCodes []string
+}
+
+// TemplateVersionFilter 是模板版本列表过滤条件。
+type TemplateVersionFilter struct {
+	Status   string
+	Category string
+	Keyword  string
+	Page     int
+	PageSize int
+}
+
+// ListTemplateVersions 分页查询模板版本（含绑定规则数与资产，按 id 倒序）。
+func (r *QcConfigRepository) ListTemplateVersions(ctx context.Context, tx pgx.Tx, tenantID int64, filter TemplateVersionFilter) ([]TemplateVersionView, int64, error) {
+	const where = `
+		WHERE tenant_id = $1
+		  AND ($2 = '' OR status = $2)
+		  AND ($3 = '' OR category = $3)
+		  AND ($4 = '' OR template_code ILIKE '%' || $4 || '%' OR template_name ILIKE '%' || $4 || '%')`
+
+	var total int64
+	if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM qc_template_versions`+where,
+		tenantID, filter.Status, filter.Category, filter.Keyword).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("统计模板版本失败: %w", err)
+	}
+
+	// 绑定关系用聚合子查询一次取回，避免逐行查询。
+	const query = `
+		SELECT t.id, t.tenant_id, t.template_code, t.template_name, t.version, COALESCE(t.category, ''),
+		       t.status, t.published_at, COALESCE(t.published_by, ''), t.deprecated_at,
+		       COALESCE(t.deprecated_by, ''), COALESCE(t.needs_verify, FALSE),
+		       t.created_at, t.updated_at, COALESCE(t.updated_by, ''),
+		       (SELECT COUNT(*) FROM qc_template_rules tr WHERE tr.template_version_id = t.id),
+		       COALESCE((
+		           SELECT array_agg(ab.asset_code ORDER BY ab.asset_code)
+		           FROM qc_template_asset_bindings ab
+		           WHERE ab.template_version_id = t.id
+		       ), ARRAY[]::varchar[])
+		FROM qc_template_versions t` + where + `
+		ORDER BY t.id DESC LIMIT $5 OFFSET $6`
+	rows, err := tx.Query(ctx, query, tenantID, filter.Status, filter.Category, filter.Keyword,
+		filter.PageSize, (filter.Page-1)*filter.PageSize)
+	if err != nil {
+		return nil, 0, fmt.Errorf("查询模板版本失败: %w", err)
+	}
+	defer rows.Close()
+
+	versions := make([]TemplateVersionView, 0, filter.PageSize)
+	for rows.Next() {
+		var version TemplateVersionView
+		if err := rows.Scan(&version.ID, &version.TenantID, &version.TemplateCode, &version.TemplateName,
+			&version.Version, &version.Category, &version.Status, &version.PublishedAt, &version.PublishedBy,
+			&version.DeprecatedAt, &version.DeprecatedBy, &version.NeedsVerify, &version.CreatedAt,
+			&version.UpdatedAt, &version.UpdatedBy, &version.RuleCount, &version.AssetCodes); err != nil {
+			return nil, 0, fmt.Errorf("扫描模板版本失败: %w", err)
+		}
+		versions = append(versions, version)
+	}
+	return versions, total, rows.Err()
+}
+
+// scanRuleVersionView 统一扫描规则版本行。
+func scanRuleVersionView(row pgx.Row) (RuleVersionView, error) {
+	var version RuleVersionView
+	err := row.Scan(&version.ID, &version.TenantID, &version.RuleCode, &version.RuleName, &version.Version,
+		&version.RuleType, &version.TargetFieldCode, &version.RuleConfig, &version.ErrorMessageTemplate,
+		&version.Severity, &version.Category, &version.ScoreDeduction, &version.RemediationStrategy,
+		&version.Status, &version.PublishedAt, &version.PublishedBy, &version.DeprecatedAt,
+		&version.DeprecatedBy, &version.NeedsVerify, &version.CreatedAt, &version.UpdatedAt, &version.UpdatedBy)
+	if err == pgx.ErrNoRows {
+		return RuleVersionView{}, ErrNotFound
+	}
+	if err != nil {
+		return RuleVersionView{}, fmt.Errorf("查询规则版本失败: %w", err)
+	}
+	return version, nil
+}

@@ -140,6 +140,14 @@ func New(opts Options) *gin.Engine {
 		qcGroup.GET("/qc/runs", middleware.RequirePermission("qc_run:view"), opts.QcHandler.ListRuns)
 		qcGroup.GET("/qc/runs/:run_id", middleware.RequirePermission("qc_run:view"), opts.QcHandler.GetRun)
 		qcGroup.GET("/qc/issues", middleware.RequirePermission("qc_issue:view"), opts.QcHandler.ListIssues)
+		// 21 §二：QC 配置读取（规则/模板版本与状态统计；变更历史走 /audit/objects）。
+		// 注意：gin 的同一路径位置只允许**同名通配符**，故"按编码查版本"用独立前缀
+		// /qc/rule-codes/:rule_code/versions，而不是 /qc/rules/:rule_code/versions
+		//（与 /qc/rules/:rule_version_id 的通配符名冲突会直接 panic）。
+		qcGroup.GET("/qc/rules", middleware.RequirePermission("qc_rule:view"), opts.QcHandler.ListRules)
+		qcGroup.GET("/qc/rules/:rule_version_id", middleware.RequirePermission("qc_rule:view"), opts.QcHandler.GetRule)
+		qcGroup.GET("/qc/rule-codes/:rule_code/versions", middleware.RequirePermission("qc_rule:view"), opts.QcHandler.ListRuleVersions)
+		qcGroup.GET("/qc/templates", middleware.RequirePermission("qc_template:view"), opts.QcHandler.ListTemplates)
 		qcGroup.POST("/qc/templates/:template_version_id/publish",
 			middleware.RequirePermission("qc_template:publish"), opts.QcHandler.PublishTemplate)
 	}

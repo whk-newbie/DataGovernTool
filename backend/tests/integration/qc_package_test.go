@@ -47,7 +47,8 @@ func newPkgEnv(t *testing.T) *pkgEnv {
 	audit := service.NewAuditService(pool, repository.NewAuditRepository(), testLogger())
 	t.Cleanup(audit.Close)
 
-	svc := service.NewQcPackageService(pool, repository.NewQcPackageRepository(), assetRepo, audit, testLogger())
+	configSvc := service.NewQcConfigService(pool, repository.NewQcConfigRepository())
+	svc := service.NewQcPackageService(pool, repository.NewQcPackageRepository(), assetRepo, audit, configSvc, testLogger())
 	return &pkgEnv{pool: pool, svc: svc, assetE: newAssetEnv(t, true)}
 }
 

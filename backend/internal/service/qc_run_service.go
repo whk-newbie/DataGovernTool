@@ -33,7 +33,9 @@ type QcRunService struct {
 	compiler *compiler.Compiler
 	metrics  *metrics.Metrics
 	cfg      config.QcConfig
-	log      *slog.Logger
+	// config 用于写 QC 配置对象变更日志（11 §4.5）。
+	config *QcConfigService
+	log    *slog.Logger
 }
 
 // NewQcRunService 构造质控执行服务。
@@ -46,8 +48,11 @@ func NewQcRunService(
 	cfg config.QcConfig,
 	log *slog.Logger,
 ) *QcRunService {
-	return &QcRunService{pool: pool, qc: qc, assets: assets, audit: audit,
+	svc := &QcRunService{pool: pool, qc: qc, assets: assets, audit: audit,
 		compiler: compiler.NewCompiler(), metrics: metricsInstance, cfg: cfg, log: log}
+	// 变更日志写入器（11 §4.5）：与运行服务同生命周期，避免调用方额外装配。
+	svc.config = NewQcConfigService(pool, repository.NewQcConfigRepository())
+	return svc
 }
 
 // RunQcInput 是质控运行输入。
@@ -591,7 +596,15 @@ func (s *QcRunService) PublishTemplate(ctx context.Context, templateVersionID in
 		if !report.Passed {
 			return nil
 		}
-		return s.qc.PublishTemplateVersion(ctx, tx, templateVersionID, actor.Username)
+		if err := s.qc.PublishTemplateVersion(ctx, tx, templateVersionID, actor.Username); err != nil {
+			return err
+		}
+		// 11 §4.5：模板发布同样要留对象变更历史（谁在何时把哪个版本发布出去）。
+		if err := s.writeTemplatePublishChange(ctx, tx, target, actor); err != nil {
+			s.log.Warn("写模板发布变更日志失败", slog.Int64("template_version_id", templateVersionID),
+				slog.Any("error", err))
+		}
+		return nil
 	})
 	if err != nil {
 		if errors.Is(err, repository.ErrNotFound) {
@@ -603,6 +616,28 @@ func (s *QcRunService) PublishTemplate(ctx context.Context, templateVersionID in
 		return nil, apperr.Wrap(apperr.CodeCommonInternal, "发布模板失败", err)
 	}
 	return report, nil
+}
+
+// writeTemplatePublishChange 写模板发布的对象变更日志（obj_type=qc_template，action=qc_template.publish）。
+func (s *QcRunService) writeTemplatePublishChange(ctx context.Context, tx pgx.Tx,
+	target lifecycle.ObjectRef, actor Actor) error {
+	if s.config == nil {
+		return nil
+	}
+	tenantID := actor.TenantID
+	payload := map[string]any{
+		"template_code": target.Code,
+		"template_name": target.Name,
+		"status":        "published",
+	}
+	return s.config.WriteQcObjectChange(ctx, tx, QcChangeEntry{
+		TenantID: tenantID, ObjType: "qc_template", ObjCode: target.Code,
+		ObjVersionID: target.ID, ObjVersion: target.Version,
+		ObjName: target.Name, Action: "qc_template.publish",
+		AfterSnapshot: payload,
+		Diff:          []FieldDiff{{Field: "status", Before: "draft", After: "published"}},
+		Source:        "ui", ChangeReason: "模板发布", Actor: actor,
+	})
 }
 
 // ListRuns 列出质控运行。

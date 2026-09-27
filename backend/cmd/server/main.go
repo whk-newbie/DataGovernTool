@@ -303,7 +303,9 @@ func buildAuthStack(
 	fillService := service.NewFillService(postgres.Pool, repository.NewFillRepository(), assetRepo, qcRepo, auditService, log)
 
 	// M5：规则包导入导出。
-	packageService := service.NewQcPackageService(postgres.Pool, repository.NewQcPackageRepository(), assetRepo, auditService, log)
+	qcConfigService := service.NewQcConfigService(postgres.Pool, repository.NewQcConfigRepository())
+	packageService := service.NewQcPackageService(postgres.Pool, repository.NewQcPackageRepository(), assetRepo,
+		auditService, qcConfigService, log)
 
 	// M5：任务运行日志（热层 Redis Stream + 冷层 MongoDB）。
 	var mongoDatabase *mongo.Database
@@ -332,7 +334,7 @@ func buildAuthStack(
 		handler.NewAssetHandler(assetService),
 		handler.NewTaskHandler(taskService, agentAuthService),
 		handler.NewAgentHandler(agentAuthService, taskService, monitorService),
-		handler.NewQcHandler(qcService),
+		handler.NewQcHandler(qcService, qcConfigService),
 		handler.NewTaskLogHandler(taskLogService),
 		handler.NewFillHandler(fillService, qcService),
 		handler.NewQcPackageHandler(packageService, jobService),
