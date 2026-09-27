@@ -61,6 +61,19 @@ func Fail(c *gin.Context, err error) {
 	})
 }
 
+// FailWithDetails 以指定错误码返回失败响应，并附带结构化明细。
+//
+// 用途：发布闸口等"业务拒绝但需要逐项原因"的场景（21 §3.1 逐对象错误清单），
+// 前端据 details 渲染失败项清单。
+func FailWithDetails(c *gin.Context, code apperr.Code, message string, details any) {
+	c.JSON(apperr.HTTPStatus(code), Response{
+		Code:    string(code),
+		Message: message,
+		TraceID: logger.TraceID(c.Request.Context()),
+		Details: details,
+	})
+}
+
 // FailWithCode 直接以指定错误码返回失败响应（用于参数绑定等场景）。
 func FailWithCode(c *gin.Context, code apperr.Code, message string) {
 	c.JSON(apperr.HTTPStatus(code), Response{

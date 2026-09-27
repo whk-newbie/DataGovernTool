@@ -156,11 +156,13 @@ func (h *QcHandler) PublishRule(c *gin.Context) {
 		dto.Fail(c, err)
 		return
 	}
-	// 闸口未通过返回 409（冲突语义）并带逐项明细，前端据此展示错误清单（21 §3.1）。
+	// 闸口未通过：返回 409（状态冲突语义）并带逐项明细，前端据此渲染失败清单（21 §3.1）。
+	//
+	// 注意：这里**只能写一次响应**——早期实现先 FailWithCode 再 OK，导致响应体双写
+	// （gin 记录 headers already written，客户端拿到的是第一个响应）。
 	if !result.Passed {
-		dto.FailWithCode(c, apperr.CodeCommonConflict, "发布闸口未通过")
-		c.Set("gate_items", result.Items)
-		dto.OK(c, dto.NewPublishRuleReport(*result))
+		report := dto.NewPublishRuleReport(*result)
+		dto.FailWithDetails(c, apperr.CodeCommonConflict, "发布闸口未通过", report)
 		return
 	}
 	dto.OK(c, dto.NewPublishRuleReport(*result))

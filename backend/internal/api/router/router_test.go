@@ -112,3 +112,39 @@ func contains(items []string, target string) bool {
 	}
 	return false
 }
+
+// TestQcRuleWriteRoutesRegistered 覆盖 21 §二写路径的路由注册（含方法约束）。
+func TestQcRuleWriteRoutesRegistered(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	cfg := &config.Config{}
+	cfg.Server.Mode = "release"
+	manager, err := token.NewManager(token.Config{
+		Issuer: "router-test", Secret: []byte("router-test-secret-key-0123456789abcd"),
+		AccessTTL: time.Minute, RefreshTTL: time.Hour,
+	})
+	if err != nil {
+		t.Fatalf("构造令牌管理器失败: %v", err)
+	}
+	engine := New(Options{
+		Config: cfg, Logger: testLogger(t), Auth: manager,
+		QcHandler: handler.NewQcHandler(nil, nil, nil),
+	})
+
+	expected := map[string]string{
+		"PUT /api/v1/qc/rules/:rule_version_id/draft":      "PUT",
+		"POST /api/v1/qc/rules/:rule_version_id/publish":   "POST",
+		"POST /api/v1/qc/rules/:rule_version_id/deprecate": "POST",
+	}
+	found := make(map[string]bool, len(expected))
+	for _, route := range engine.Routes() {
+		key := route.Method + " " + route.Path
+		if _, ok := expected[key]; ok {
+			found[key] = true
+		}
+	}
+	for key := range expected {
+		if !found[key] {
+			t.Fatalf("写路径路由未注册: %s", key)
+		}
+	}
+}
