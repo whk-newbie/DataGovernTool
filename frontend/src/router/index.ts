@@ -174,6 +174,28 @@ export const layoutChildren: RouteRecordRaw[] = [
     },
   },
   {
+    path: '/task/dispatch',
+    name: 'TaskDispatch',
+    component: () => import('@/views/Task/Dispatch.vue'),
+    meta: {
+      title: '任务下发',
+      icon: 'Promotion',
+      menuGroup: '任务与批次',
+      permission: 'task:dispatch',
+    },
+  },
+  {
+    path: '/task/templates',
+    name: 'TaskTemplates',
+    component: () => import('@/views/Task/Templates.vue'),
+    meta: {
+      title: '下发模板',
+      icon: 'Files',
+      menuGroup: '任务与批次',
+      permission: 'task:dispatch',
+    },
+  },
+  {
     path: '/task/monitor',
     name: 'TaskMonitor',
     component: () => import('@/views/Task/Monitor.vue'),

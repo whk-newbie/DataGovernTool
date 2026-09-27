@@ -60,6 +60,8 @@ func TestNewRegistersRoutesWithoutPanic(t *testing.T) {
 		StreamHandler:    handler.NewStreamHandler(nil, nil),
 		// 资产与契约路由同样按"处理器非空才注册"fail-closed 装配，这里显式提供以覆盖注册断言。
 		AssetHandler: handler.NewAssetHandler(nil),
+		// 下发模板 CRUD（08 §六）
+		DispatchTemplateHandler: handler.NewDispatchTemplateHandler(nil),
 	})
 	if engine == nil {
 		t.Fatal("路由构建不应返回 nil")
@@ -98,6 +100,8 @@ func TestNewRegistersRoutesWithoutPanic(t *testing.T) {
 		"/api/v1/agents/1/revoke",
 	}
 	paths = append(paths, agentPaths...)
+	// 下发模板 CRUD（08 §六）
+	paths = append(paths, "/api/v1/dispatch-templates", "/api/v1/dispatch-templates/1")
 	// 写路径路由（21 §二/§三）：同样只断言"已注册"（匿名请求得到 401 而非 gin 404）。
 	paths = append(paths,
 		"/api/v1/qc/rules/1/draft",

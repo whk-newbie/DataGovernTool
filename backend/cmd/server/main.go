@@ -109,27 +109,35 @@ func run(configPath string) error {
 		auditRecorder = auditService
 	}
 
+	// 下发模板 CRUD（08 §六）：依赖 Postgres；不可用时 handler 保持 nil，对应路由不注册（fail-closed）。
+	var dispatchTemplateHandler *handler.DispatchTemplateHandler
+	if postgres != nil && postgres.Pool != nil {
+		dispatchTemplateHandler = handler.NewDispatchTemplateHandler(service.NewDispatchTemplateService(
+			postgres.Pool, repository.NewDispatchTemplateRepository(), auditService, log))
+	}
+
 	engine := router.New(router.Options{
-		Config:           cfg,
-		Logger:           log,
-		Health:           handler.NewHealth(pingerOrNil(postgres, pgErr), pingerOrNil(redisClient, redisErr), pingerOrNil(mongoClient, mongoErr)),
-		Metrics:          metricsInstance,
-		Auth:             tokenManager,
-		AuthHandler:      authHandler,
-		AuditHandler:     auditHandler,
-		AssetHandler:     assetHandler,
-		TaskHandler:      taskHandler,
-		AgentHandler:     agentHandler,
-		AgentAuth:        agentAuth,
-		QcHandler:        qcHandler,
-		TaskLogHandler:   taskLogHandler,
-		FillHandler:      fillHandler,
-		QcPackageHandler: packageHandler,
-		StreamHandler:    streamHandler,
-		JobHandler:       jobHandler,
-		BatchHandler:     batchHandler,
-		SystemHandler:    systemHandler,
-		Audit:            auditRecorder,
+		Config:                  cfg,
+		Logger:                  log,
+		Health:                  handler.NewHealth(pingerOrNil(postgres, pgErr), pingerOrNil(redisClient, redisErr), pingerOrNil(mongoClient, mongoErr)),
+		Metrics:                 metricsInstance,
+		Auth:                    tokenManager,
+		AuthHandler:             authHandler,
+		AuditHandler:            auditHandler,
+		AssetHandler:            assetHandler,
+		TaskHandler:             taskHandler,
+		DispatchTemplateHandler: dispatchTemplateHandler,
+		AgentHandler:            agentHandler,
+		AgentAuth:               agentAuth,
+		QcHandler:               qcHandler,
+		TaskLogHandler:          taskLogHandler,
+		FillHandler:             fillHandler,
+		QcPackageHandler:        packageHandler,
+		StreamHandler:           streamHandler,
+		JobHandler:              jobHandler,
+		BatchHandler:            batchHandler,
+		SystemHandler:           systemHandler,
+		Audit:                   auditRecorder,
 	})
 
 	// M3：收敛执行器与周期调度（18 §三；多实例以 advisory lock 保证互斥）。

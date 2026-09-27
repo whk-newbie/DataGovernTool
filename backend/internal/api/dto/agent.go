@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/whk-newbie/data-governance-platform/backend/internal/domain/entity"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/repository"
 )
 
 // AgentRegisterRequest 是 POST /agent/v1/register 请求体（16 §3.1）。
@@ -237,6 +238,40 @@ type RevokeAgentRequest struct {
 type RotateCredentialRequest struct {
 	TenantID int64  `json:"tenant_id" binding:"required"`
 	Reason   string `json:"reason" binding:"max=500"`
+}
+
+// DispatchTemplateRequest 是下发模板创建/更新请求体（08 §六）。
+//
+// 字段与 `task_dispatch_templates` 一一对应；执行配置沿用 14 §4.1 R-4 的统一执行配置。
+type DispatchTemplateRequest struct {
+	TemplateName          string                      `json:"template_name" binding:"required,max=200"`
+	WorkflowCode          string                      `json:"workflow_code" binding:"required,max=100"`
+	AgentExecutionConfig  AgentExecutionConfigRequest `json:"agent_execution_config" binding:"required"`
+	WorkflowRuntimeConfig map[string]any              `json:"workflow_runtime_config"`
+	DataSourceType        string                      `json:"data_source_type" binding:"max=50"`
+}
+
+// DispatchTemplateResponse 是下发模板视图。
+type DispatchTemplateResponse struct {
+	TemplateID            int64          `json:"template_id"`
+	TemplateName          string         `json:"template_name"`
+	WorkflowCode          string         `json:"workflow_code"`
+	AgentExecutionConfig  map[string]any `json:"agent_execution_config"`
+	WorkflowRuntimeConfig map[string]any `json:"workflow_runtime_config"`
+	DataSourceType        string         `json:"data_source_type,omitempty"`
+	CreatedBy             string         `json:"created_by,omitempty"`
+	CreatedAt             time.Time      `json:"created_at"`
+	UpdatedAt             time.Time      `json:"updated_at"`
+}
+
+// NewDispatchTemplateResponse 转换模板视图。
+func NewDispatchTemplateResponse(item repository.DispatchTemplate) DispatchTemplateResponse {
+	return DispatchTemplateResponse{
+		TemplateID: item.ID, TemplateName: item.TemplateName, WorkflowCode: item.WorkflowCode,
+		AgentExecutionConfig: item.AgentExecutionConfig, WorkflowRuntimeConfig: item.WorkflowRuntimeConfig,
+		DataSourceType: item.DataSourceType, CreatedBy: item.CreatedBy,
+		CreatedAt: item.CreatedAt, UpdatedAt: item.UpdatedAt,
+	}
 }
 
 // TaskSpecView 是任务规格的 DTO 形态（与 service.TaskSpec 结构一致，由 handler 转换）。
