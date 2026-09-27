@@ -10,16 +10,23 @@
  *
  * 只读说明：草稿编辑/试跑/发布/废弃属 21 号写路径，页面顶部以提示条说明当前为只读视图。
  */
-import { Refresh } from '@element-plus/icons-vue'
+import { CircleClose, Edit, Promotion, Refresh } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import {
+  deprecateRule,
+  gateReportFromError,
   getRule,
   listObjectChanges,
   listRuleVersionsByCode,
+  publishRule,
+  saveRuleDraft,
   type ObjectChange,
+  RULE_SEVERITIES,
+  RULE_TYPES,
+  type PublishRuleReport,
   type RuleVersion,
 } from '@/api/qcConfig'
 import DiffViewer from '@/components/DiffViewer.vue'
@@ -28,6 +35,7 @@ import { useAuthStore } from '@/stores/auth'
 import type { ApiError } from '@/types/api'
 import { formatDateTime } from '@/utils/format'
 import { hasMeaningfulChange, normalizeDiff } from '@/utils/diff'
+import { availableActions, describeGateItem, summarizeGate } from '@/views/Qc/gate'
 
 const route = useRoute()
 const router = useRouter()
@@ -45,6 +53,176 @@ const changes = ref<ObjectChange[]>([])
 const changeTotal = ref(0)
 const changePage = reactive({ page: 1, pageSize: 10 })
 const changeLoading = ref(false)
+
+// ---- 写操作（21 §二 状态机 / §三 发布闸口） ----
+const canEdit = computed(() => authStore.hasPermission('qc_rule:edit'))
+const canPublish = computed(() => authStore.hasPermission('qc_rule:publish'))
+const canDeprecate = computed(() => authStore.hasPermission('qc_rule:deprecate'))
+
+/** 当前版本允许的动作（与后端状态机一致）。 */
+const actions = computed(() => availableActions(selected.value?.status ?? ''))
+
+const editDialog = reactive({
+  visible: false,
+  submitting: false,
+  form: {
+    ruleName: '',
+    ruleType: 'custom_sql',
+    targetFieldCode: '',
+    severity: 'error',
+    category: '',
+    scoreDeduction: 0,
+    remediationStrategy: '',
+    errorMessageTemplate: '',
+    sqlTemplate: '',
+  },
+})
+
+const publishDialog = reactive({
+  visible: false,
+  submitting: false,
+  reason: '',
+  report: null as PublishRuleReport | null,
+  errorMessage: '',
+})
+
+const deprecateDialog = reactive({ visible: false, submitting: false, reason: '' })
+
+/** 打开编辑对话框（以当前版本内容预填；SQL 从 rule_config.sql_template 取）。 */
+function openEdit(): void {
+  const version = selected.value
+  if (!version) {
+    return
+  }
+  const config = (version.rule_config ?? {}) as Record<string, unknown>
+  editDialog.form = {
+    ruleName: version.rule_name,
+    ruleType: version.rule_type,
+    targetFieldCode: version.target_field_code ?? '',
+    severity: version.severity,
+    category: version.category ?? '',
+    scoreDeduction: version.score_deduction,
+    remediationStrategy: version.remediation_strategy ?? '',
+    errorMessageTemplate: version.error_message_template ?? '',
+    sqlTemplate: String(config.sql_template ?? version.sql_template ?? ''),
+  }
+  editDialog.visible = true
+}
+
+/** 保存草稿：仅 draft 可编辑（后端会再次校验）。 */
+async function submitEdit(): Promise<void> {
+  const version = selected.value
+  if (!version) {
+    return
+  }
+  if (!editDialog.form.ruleName.trim()) {
+    ElMessage.warning('规则名必填')
+    return
+  }
+  editDialog.submitting = true
+  try {
+    const updated = await saveRuleDraft(version.rule_version_id, {
+      rule_name: editDialog.form.ruleName.trim(),
+      rule_type: editDialog.form.ruleType,
+      target_field_code: editDialog.form.targetFieldCode || undefined,
+      severity: editDialog.form.severity,
+      category: editDialog.form.category || undefined,
+      score_deduction: editDialog.form.scoreDeduction,
+      remediation_strategy: editDialog.form.remediationStrategy || undefined,
+      error_message_template: editDialog.form.errorMessageTemplate || undefined,
+      rule_config: { ...(version.rule_config ?? {}), sql_template: editDialog.form.sqlTemplate },
+    })
+    selected.value = updated
+    await loadVersions()
+    await loadChanges()
+    ElMessage.success('草稿已保存')
+    editDialog.visible = false
+  } catch (error) {
+    ElMessage.error((error as ApiError).message)
+  } finally {
+    editDialog.submitting = false
+  }
+}
+
+/** 打开发布对话框（清空上次闸口结果）。 */
+function openPublish(): void {
+  publishDialog.reason = ''
+  publishDialog.report = null
+  publishDialog.errorMessage = ''
+  publishDialog.visible = true
+}
+
+/** 提交发布：闸口未通过时后端返回 409 + details（逐项明细）。 */
+async function submitPublish(): Promise<void> {
+  const version = selected.value
+  if (!version) {
+    return
+  }
+  publishDialog.submitting = true
+  publishDialog.errorMessage = ''
+  try {
+    publishDialog.report = await publishRule(version.rule_version_id, publishDialog.reason)
+    ElMessage.success('发布成功')
+    await refreshAfterWrite()
+  } catch (error) {
+    const apiError = error as ApiError
+    const report = gateReportFromError(apiError.details)
+    publishDialog.report = report
+    publishDialog.errorMessage = report ? '' : apiError.message
+    if (report) {
+      ElMessage.warning('发布闸口未通过，请查看失败项')
+    } else {
+      ElMessage.error(apiError.message)
+    }
+  } finally {
+    publishDialog.submitting = false
+  }
+}
+
+/** 打开废弃对话框。 */
+function openDeprecate(): void {
+  deprecateDialog.reason = ''
+  deprecateDialog.visible = true
+}
+
+/** 提交废弃（原因必填）。 */
+async function submitDeprecate(): Promise<void> {
+  const version = selected.value
+  if (!version) {
+    return
+  }
+  if (!deprecateDialog.reason.trim()) {
+    ElMessage.warning('废弃原因必填（11 §4.5 变更理由）')
+    return
+  }
+  deprecateDialog.submitting = true
+  try {
+    await deprecateRule(version.rule_version_id, deprecateDialog.reason.trim())
+    ElMessage.success('已废弃')
+    deprecateDialog.visible = false
+    await refreshAfterWrite()
+  } catch (error) {
+    ElMessage.error((error as ApiError).message)
+  } finally {
+    deprecateDialog.submitting = false
+  }
+}
+
+/** 写操作后刷新版本与变更历史（保证时间线立刻反映刚发生的动作）。 */
+async function refreshAfterWrite(): Promise<void> {
+  const currentID = selected.value?.rule_version_id
+  await loadVersions()
+  if (currentID) {
+    const same = versions.value.find((item) => item.rule_version_id === currentID)
+    selected.value = same ? await getRule(currentID) : selected.value
+  }
+  changes.value = []
+  await loadChanges()
+}
+
+/** 闸口汇总（用于对话框内结论条）。 */
+const gateSummary = computed(() => summarizeGate(publishDialog.report))
+const describeItem = describeGateItem
 
 /** 加载版本历史。 */
 async function loadVersions(): Promise<void> {
@@ -123,14 +301,44 @@ onMounted(() => {
       :closable="false"
       show-icon
       class="rule-detail__notice"
-      title="当前为只读视图：草稿编辑 / 试跑 / 发布 / 废弃属 21 号写路径，尚未接入（读接口与变更历史已就绪）"
+      title="写路径已接线：草稿编辑（qc_rule:edit）→ 发布闸口（qc_rule:publish）→ 废弃（qc_rule:deprecate）；
+每个动作都会写入变更历史（11 §4.5）。未实现：克隆新草稿、重新启用、沙盒试跑。"
     />
 
     <el-card v-if="selected" shadow="never" class="rule-detail__card">
       <template #header>
         <div class="rule-detail__header">
           <span>版本 {{ selected.version }}（{{ selected.status }}）</span>
-          <el-button size="small" :icon="Refresh" @click="loadVersions">刷新</el-button>
+          <div class="rule-detail__actions">
+            <el-button
+              v-if="canEdit && actions.canEdit"
+              size="small"
+              type="primary"
+              :icon="Edit"
+              @click="openEdit"
+            >
+              编辑草稿
+            </el-button>
+            <el-button
+              v-if="canPublish && actions.canPublish"
+              size="small"
+              type="success"
+              :icon="Promotion"
+              @click="openPublish"
+            >
+              发布
+            </el-button>
+            <el-button
+              v-if="canDeprecate && actions.canDeprecate"
+              size="small"
+              type="danger"
+              :icon="CircleClose"
+              @click="openDeprecate"
+            >
+              废弃
+            </el-button>
+            <el-button size="small" :icon="Refresh" @click="loadVersions">刷新</el-button>
+          </div>
         </div>
       </template>
 
@@ -270,6 +478,137 @@ onMounted(() => {
         </el-tab-pane>
       </el-tabs>
     </el-card>
+    <el-dialog v-model="editDialog.visible" title="编辑草稿" width="720px">
+      <el-form label-width="120px">
+        <el-form-item label="规则名">
+          <el-input v-model="editDialog.form.ruleName" placeholder="规则名" />
+        </el-form-item>
+        <el-form-item label="规则类型">
+          <el-select v-model="editDialog.form.ruleType" style="width: 200px">
+            <el-option v-for="type in RULE_TYPES" :key="type" :label="type" :value="type" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="目标字段">
+          <el-input v-model="editDialog.form.targetFieldCode" placeholder="person_name" />
+        </el-form-item>
+        <el-form-item label="严重度">
+          <el-select v-model="editDialog.form.severity" style="width: 160px">
+            <el-option
+              v-for="severity in RULE_SEVERITIES"
+              :key="severity"
+              :label="severity"
+              :value="severity"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="类别">
+          <el-input v-model="editDialog.form.category" placeholder="completeness" />
+        </el-form-item>
+        <el-form-item label="扣分">
+          <el-input-number
+            v-model="editDialog.form.scoreDeduction"
+            :min="0"
+            :step="0.5"
+            controls-position="right"
+          />
+        </el-form-item>
+        <el-form-item label="补救策略">
+          <el-input v-model="editDialog.form.remediationStrategy" placeholder="fill_candidate" />
+        </el-form-item>
+        <el-form-item label="错误提示">
+          <el-input v-model="editDialog.form.errorMessageTemplate" placeholder="姓名为空" />
+        </el-form-item>
+        <el-form-item label="SQL 模板">
+          <el-input
+            v-model="editDialog.form.sqlTemplate"
+            type="textarea"
+            :rows="6"
+            placeholder="SELECT id AS record_id FROM {{asset:archive}} WHERE ..."
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="editDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="editDialog.submitting" @click="submitEdit"
+          >保存草稿</el-button
+        >
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="publishDialog.visible" title="发布规则版本" width="640px">
+      <el-alert
+        v-if="publishDialog.errorMessage"
+        type="error"
+        :closable="false"
+        show-icon
+        :title="publishDialog.errorMessage"
+        class="rule-detail__notice"
+      />
+      <el-form label-width="90px">
+        <el-form-item label="发布说明">
+          <el-input
+            v-model="publishDialog.reason"
+            placeholder="可选：本次发布的原因（写入变更历史）"
+          />
+        </el-form-item>
+      </el-form>
+
+      <template v-if="publishDialog.report">
+        <el-alert
+          :type="gateSummary.passed ? 'success' : 'warning'"
+          :closable="false"
+          show-icon
+          :title="gateSummary.passed ? '发布闸口通过' : '发布闸口未通过（版本状态保持不变）'"
+          class="rule-detail__notice"
+        />
+        <el-table :data="publishDialog.report.items" size="small" border>
+          <el-table-column label="检查项" min-width="230">
+            <template #default="{ row }">{{ describeItem(row) }}</template>
+          </el-table-column>
+          <el-table-column label="结论" width="100">
+            <template #default="{ row }">
+              <el-tag v-if="row.skipped" type="info" size="small" effect="plain">跳过</el-tag>
+              <el-tag v-else :type="row.passed ? 'success' : 'danger'" size="small" effect="plain">
+                {{ row.passed ? '通过' : '未通过' }}
+              </el-tag>
+            </template>
+          </el-table-column>
+        </el-table>
+      </template>
+
+      <template #footer>
+        <el-button @click="publishDialog.visible = false">关闭</el-button>
+        <el-button type="success" :loading="publishDialog.submitting" @click="submitPublish"
+          >执行发布</el-button
+        >
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="deprecateDialog.visible" title="废弃规则版本" width="560px">
+      <el-alert
+        type="warning"
+        :closable="false"
+        show-icon
+        title="废弃后该版本不再参与新的 QC 运行，存量运行结果照旧（21 §2.2）"
+        class="rule-detail__notice"
+      />
+      <el-form label-width="90px">
+        <el-form-item label="废弃原因">
+          <el-input
+            v-model="deprecateDialog.reason"
+            type="textarea"
+            :rows="3"
+            placeholder="必填：写入变更历史（11 §4.5）"
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="deprecateDialog.visible = false">取消</el-button>
+        <el-button type="danger" :loading="deprecateDialog.submitting" @click="submitDeprecate"
+          >确认废弃</el-button
+        >
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -327,6 +666,12 @@ onMounted(() => {
 .rule-detail__change-reason {
   margin: 0 0 8px;
   font-size: 13px;
+}
+
+.rule-detail__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .rule-detail__pager {

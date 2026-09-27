@@ -152,3 +152,71 @@ export const RULE_TYPES = [
 ] as const
 /** 严重度（02 §5）。 */
 export const RULE_SEVERITIES = ['error', 'warning', 'info'] as const
+
+/** 规则草稿保存请求（PUT /qc/rules/{id}/draft，21 §四 DraftRequest 子集）。 */
+export interface RuleDraftPayload {
+  rule_name: string
+  rule_type: string
+  target_field_code?: string
+  rule_config?: Record<string, unknown>
+  error_message_template?: string
+  severity: string
+  category?: string
+  score_deduction: number
+  remediation_strategy?: string
+}
+
+/** 发布闸口单项结果（21 §3.1 逐项明细）。 */
+export interface PublishGateItem {
+  check: string
+  passed: boolean
+  message?: string
+  skipped?: boolean
+}
+
+/** 规则发布结果（含闸口明细）。 */
+export interface PublishRuleReport {
+  passed: boolean
+  items: PublishGateItem[]
+  version?: RuleVersion
+}
+
+/** PUT /api/v1/qc/rules/{rule_version_id}/draft（需 qc_rule:edit）。 */
+export function saveRuleDraft(
+  ruleVersionId: number,
+  payload: RuleDraftPayload,
+): Promise<RuleVersion> {
+  return api.put<RuleVersion>(`/qc/rules/${ruleVersionId}/draft`, payload)
+}
+
+/**
+ * POST /api/v1/qc/rules/{rule_version_id}/publish（需 qc_rule:publish）。
+ *
+ * 闸口未通过时后端返回 409，且 `details` 即闸口报告（`passed=false` + 逐项明细）；
+ * 调用方捕获 ApiError 后从 `details` 取明细渲染失败清单。
+ */
+export function publishRule(ruleVersionId: number, reason = ''): Promise<PublishRuleReport> {
+  return api.post<PublishRuleReport>(`/qc/rules/${ruleVersionId}/publish`, { reason })
+}
+
+/** POST /api/v1/qc/rules/{rule_version_id}/deprecate（需 qc_rule:deprecate，原因必填）。 */
+export function deprecateRule(ruleVersionId: number, reason: string): Promise<RuleVersion> {
+  return api.post<RuleVersion>(`/qc/rules/${ruleVersionId}/deprecate`, { reason })
+}
+
+/**
+ * 从发布失败的 ApiError 中提取闸口报告。
+ *
+ * 后端在 409 的 `details` 里返回报告（见 handler.PublishRule），故这里做一次安全提取：
+ * 拿不到结构化明细时返回 null，由页面回退为展示错误消息。
+ */
+export function gateReportFromError(details: unknown): PublishRuleReport | null {
+  if (!details || typeof details !== 'object') {
+    return null
+  }
+  const candidate = details as Partial<PublishRuleReport>
+  if (!Array.isArray(candidate.items)) {
+    return null
+  }
+  return { passed: Boolean(candidate.passed), items: candidate.items }
+}
