@@ -224,6 +224,11 @@ Agent 心跳超时置 offline。消息**先落库再发 MQ**，MQ 不可用时�
 | POST | `/api/v1/qc/rules/{rule_version_id}/publish` | `qc_rule:publish` | 单规则发布闸口：①状态为草稿 ②字段合法 ③`needs_verify=false` ④custom_sql 经 05 编译器校验（含**别名闭包**：SQL 只能引用引用方模板已声明的 `{{asset:alias}}`）；未通过返回逐项明细且**不改状态** |
 | POST | `/api/v1/qc/rules/{rule_version_id}/deprecate` | `qc_rule:deprecate` | 停用已发布版本（原因必填）：`published → deprecated`，存量 run 结果照旧 |
 
+**闸口失败的响应契约**：`POST .../publish` 在闸口未通过时返回 **409**，`details` 即闸口报告
+（`{passed:false, items:[{check,passed,message,skipped}]}`），前端据此渲染失败项清单（21 §3.1 逐项错误清单）；
+通过时返回 200 + 同一结构。前端规则详情页已接线三个动作：编辑草稿（表单含 SQL 模板）、发布（展示闸口逐项明细）、
+废弃（原因必填），写操作后自动刷新版本历史与变更历史时间线。
+
 三个动作都写 `object_change_logs`（`qc_rule.save_draft` / `qc_rule.publish` / `qc_rule.deprecate`，
 含 before/after 快照与字段级 diff）。未实现：克隆新草稿、重新启用（reactivate）、删除草稿、沙盒试跑、
 组/模板的原子闭包发布（模板发布的闭包校验已由 M4 覆盖）。
