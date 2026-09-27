@@ -14,6 +14,8 @@
 | 容器内执行迁移（一次性任务） | `make docker-migrate` | 24 §十三 第 2 步 |
 | PG 逻辑全量备份 | `make backup` → `scripts/backup-pg.sh` | 24 §十五 |
 | 恢复演练（含 RTO 计量与对账） | `make restore-drill` → `scripts/restore-pg.sh` | 24 §十五、§十九-3 |
+| PG 物理基础备份（PITR 起点） | `make backup-basebackup` → `scripts/backup-pg-basebackup.sh` | 24 §十五 |
+| PITR 时间点恢复演练（归档/恢复/RTO） | `make pitr-drill` → `scripts/pitr-drill.sh` | 24 §十五、§十九-3 |
 | 依赖故障降级演练 | `make drill-degradation` → `scripts/degradation-drill.sh` | 24 §七、§十-7 |
 | 单元 / 集成测试 | `make test` / `make test-integration` | 27 号 |
 | 镜像构建与推送 | `make docker-build` / `make docker-push REGISTRY=…` | 24 §十三 第 1 步 |
@@ -59,6 +61,57 @@ DRILL=0 FORCE_PROD=1 scripts/restore-pg.sh <dump> rpa_governance   # 真实灾�
 
 演练脚本在恢复前强制校验 `.sha256`，恢复后打印关键表行数与迁移版本——即 26 号迁移对账口径的最小可用集合。
 
+### 三之二、物理基础备份 + WAL 归档 + PITR（时间点恢复）
+
+逻辑全量只能恢复到"某个备份点"；**RPO ≤ 5min 依赖 WAL 连续归档 + 物理基础备份**（24 §十五）。本仓库已把这条链路做成两个可执行入口：
+
+```bash
+make backup-basebackup   # 物理基础备份：pg_basebackup -Ft -z -Xs → .cache/backups/basebackup-<UTC>.tar.gz (+ .sha256)
+make pitr-drill          # 时间点恢复演练：一次性容器内 归档 → 基础备份 → 写入标记 → 恢复到指定时间点 → 断言
+```
+
+**最近一次实测（dev 数据集，PG15 容器内）**：
+
+| 项 | 量值 |
+| --- | --- |
+| 基础备份体积 / 耗时 | 38,020,295 字节 / 24s（`pg_basebackup -Ft -z -Xs -P`） |
+| 完整性校验 | `pg_verifybackup` → **`backup successfully verified`**（文件 + 校验和 + WAL 解析全通过） |
+| PITR 演练断言的归档段数 | ≥ 2（`pg_switch_wal()` 两次强制切换） |
+| PITR 恢复 RTO（解包 → `restore_command` → 重放 → `promote`） | **1s**；`recovery_target_action=promote` 生效，实例可写 |
+| 恢复正确性 | 目标时间点**前**写入的标记行 = 1（在），目标时间点**后**写入的标记行 = 0（不在）→ 精确到时间点 |
+
+**实测踩坑（已修，脚本内留注释）**：`-Ft` 格式下 `pg_verifybackup` 不能直接对备份目录执行——目录里只有 `*.tar.gz`（报 `xxx is present in the manifest but not on disk`），
+且 `backup_manifest` **不在** `base.tar.gz` 内、而与压缩包同级，WAL 又在 `pg_wal.tar.gz` 内且解包后是裸段文件名。
+脚本因此先"还原布局"再校验：`base.tar.gz` → 备份根、`backup_manifest` → 备份根、`pg_wal.tar.gz` → 备份根 `pg_wal/`，
+最后 `pg_verifybackup --wal-directory=<备份根>/pg_wal <备份根>`。
+
+**开启 WAL 连续归档（当前 dev 容器为 `archive_mode=off`，故脚本会显式告警）**：
+
+```bash
+# 方式一：对既有 dev 容器开启（需重启容器生效；演练脚本自带一次性容器，不依赖此步）
+docker exec rpa-pg psql -U app -d postgres -c "ALTER SYSTEM SET wal_level='replica'"
+docker exec rpa-pg psql -U app -d postgres -c "ALTER SYSTEM SET archive_mode=on"
+docker exec rpa-pg sh -c "mkdir -p /var/lib/postgresql/wal-archive && chown postgres /var/lib/postgresql/wal-archive"
+docker exec rpa-pg psql -U app -d postgres -c "ALTER SYSTEM SET archive_command='test ! -f /var/lib/postgresql/wal-archive/%f && cp %p /var/lib/postgresql/wal-archive/%f'"
+docker restart rpa-pg && docker exec rpa-pg psql -U app -d postgres -tAc "SHOW archive_mode"   # 期望 on
+# 方式二：生产（24 §十五）——WAL 归档推到对象存储（S3 兼容），并周期校验归档完整性与可恢复性
+```
+
+> ⚠ 归档目录必须先由 postgres 用户创建：`archive_command` 只用 `cp`，目标目录不存在时 PostgreSQL 会**静默失败**（演练中实际踩到）。
+
+**真实灾难恢复步骤（物理，替代/优先于逻辑恢复）**：
+
+1. 停后端与定时任务（避免恢复期间写入）→ `make docker-ps` 确认只有一个写者停机；
+2. 取最近基础备份解包：`tar -xzf basebackup-<UTC>.tar.gz` → 得 `base.tar.gz` / `pg_wal.tar.gz` / `backup_manifest`，`sha256sum -c` 校验；
+3. `base.tar.gz` 解到新数据目录（`PGDATA`），`pg_wal.tar.gz` 解到 `PGDATA/pg_wal/`，并确保数据目录属主为 postgres；
+4. 写 `postgresql.auto.conf`：`restore_command = 'cp /归档路径/%f %p'`、`recovery_target_time = '<UTC 时间戳>'`、
+   `recovery_target_inclusive = off`（恢复到目标时刻**之前**的状态）、`recovery_target_action = 'promote'`；
+5. 启动实例 → 日志确认 `recovery stopping before ...` 与 `database system is ready to accept connections`；
+6. 校验：目标时间点前的业务行在、之后的业务行不在（`SELECT count(*)` 对账），核对 `schema_migrations.version`；
+7. 恢复对外服务 → 重新开启 WAL 归档（恢复期间归档是关闭的）→ 立即做一次新的基础备份作为新起点。
+
+演练脚本 `scripts/pitr-drill.sh` 完整实现了第 2~6 步（在一次性容器 `dgp-pitr-drill` + 独立数据卷内，`trap` 退出即清理，不污染 dev 栈）。
+
 ## 四、发布与回滚 SOP
 
 1. **构建**：镜像 tag = commit sha（`make docker-build IMAGE_TAG=<sha>`）；SBOM/签名入库（CI 侧）。
@@ -96,7 +149,7 @@ run 取消、审计写入延迟），并配套 4 条新告警（积压龄 > 5min
 
 | 项 | 现状 | 补法 |
 | --- | --- | --- |
-| WAL 连续归档 / PITR | 仅逻辑全量（容器内 `pg_dump`） | 生产接 S3 WAL 归档 + `pgBackRest`/Patroni，按 §三 口径压到 RPO ≤5min |
+| WAL 连续归档 / PITR | 本地已具备：物理基础备份 + `pg_verifybackup` 全量校验 + **PITR 演练 11/11 通过（RTO 1s）**；dev 容器 `archive_mode=off`，演练用一次性容器自行开启 | 生产接 S3 WAL 归档（异地）+ `pgBackRest`/Patroni 自动化，按 §三 口径压到 RPO ≤5min；归档到对象存储后把 `--wal-directory` 指向下载的归档做校验 |
 | RabbitMQ 降级演练 | dev 栈默认不含 MQ（`make dev-up-full` 需外网镜像）；已由 outbox 落库路径覆盖代码语义 | 内网镜像就绪后纳入 `drill-degradation` 第 4 格（停机 → outbox 积压 → relay 补发） |
 | S3/MinIO 单元格 | M5 明示产物未接对象存储（`artifacts.storage_uri` 为 `pending://` 占位） | 接入后补上传拒绝/产物重试断言的演练格 |
 | K8s 清单 | 交付形态为单机 compose（含 `monitoring` profile） | 按 24 §12.1 落 manifests（监控配置已就绪，可直接复用） |
@@ -138,4 +191,6 @@ make capacity-snapshot    # 容量快照：PG 库/表/行数/分区、Redis 内�
 | MQ 死信 | 查 `agent.{name}.dlq` → 重投或人工处理（24 §八） |
 | 作业长期 `retry_wait` | `GET /api/v1/jobs?status=retry_wait` 看 `error_message`；退避 `30s × retry_count`，超 `max_retries` 置 `failed` |
 | 恢复演练 | 每季度 `make backup && make restore-drill`，留存演练日志与 RTO 记录 |
+| 时间点恢复演练 | 每季度 `make backup-basebackup && make pitr-drill`（自带一次性容器，安全）；生产每次大版本前加做一次 |
+| WAL 归档停滞 | `SELECT * FROM pg_stat_archiver` 看 `failed_count`/`last_failed_wal` → 查 `archive_command` 目标目录权限与空间 → 修好后积压会自动补齐（归档不丢则 RPO 不受影响） |
 | 降级演练 | 每次涉及依赖交互的版本发布前 `make drill-degradation` |

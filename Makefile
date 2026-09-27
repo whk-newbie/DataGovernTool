@@ -142,6 +142,14 @@ agent-smoke: ## Agent 冒烟验收（打真实后端；AGENT_BASE 可指定，�
 backup: ## PostgreSQL 逻辑全量备份（24 §十五）
 	scripts/backup-pg.sh
 
+.PHONY: backup-basebackup
+backup-basebackup: ## PostgreSQL 基础备份（物理，PITR 起点；24 §十五）
+	scripts/backup-pg-basebackup.sh
+
+.PHONY: pitr-drill
+pitr-drill: ## 时间点恢复演练（独立一次性容器：归档 → 基础备份 → 恢复到指定时间点）
+	scripts/pitr-drill.sh
+
 .PHONY: restore-drill
 restore-drill: ## 恢复演练：最近一次备份恢复到演练库并计量 RTO（24 §十五/§十九）
 	@dump="$$(ls -t .cache/backups/*.dump 2>/dev/null | head -n 1)"; \
