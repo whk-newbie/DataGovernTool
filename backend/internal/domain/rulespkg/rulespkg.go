@@ -21,6 +21,45 @@ import (
 // SupportedFormatVersion 是当前支持的包格式版本。
 const SupportedFormatVersion = "1.0"
 
+// 支持的包格式（12 §3.1：YAML 面向系统交换，XLSX 面向业务人员整理核对）。
+const (
+	FormatYAML = "yaml"
+	FormatXLSX = "xlsx"
+)
+
+// NormalizeFormat 归一化格式名（大小写/空白不敏感，兼容 .yml/.xlsx 文件名扩展名）；
+// 无法识别时返回空串，由调用方决定如何报错。
+func NormalizeFormat(format string) string {
+	switch strings.ToLower(strings.TrimSpace(strings.TrimPrefix(format, "."))) {
+	case "yaml", "yml":
+		return FormatYAML
+	case "xlsx":
+		return FormatXLSX
+	default:
+		return ""
+	}
+}
+
+// ParseAs 按格式解析规则包（12 §3.1 单一内部模型：两种格式解析为同一 RulesPackage 后走同一流程）。
+func ParseAs(format string, data []byte) (*RulesPackage, error) {
+	switch NormalizeFormat(format) {
+	case FormatXLSX:
+		return ParseXLSX(data)
+	default:
+		return Parse(data)
+	}
+}
+
+// RenderAs 按格式渲染规则包。
+func RenderAs(format string, pkg *RulesPackage) ([]byte, error) {
+	switch NormalizeFormat(format) {
+	case FormatXLSX:
+		return RenderXLSX(pkg)
+	default:
+		return Render(pkg)
+	}
+}
+
 // 冲突分析结论（12 §5.4 conflict_analysis）。
 const (
 	ConflictWillCreate = "will_create"

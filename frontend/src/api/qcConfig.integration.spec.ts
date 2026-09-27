@@ -83,19 +83,22 @@ describe('规则配置读取与变更历史联调', () => {
     }
     const changes = await listObjectChanges({ obj_type: 'qc_rule', page: 1, page_size: 10 })
     expect(changes.total).toBeGreaterThan(0)
-    const withDiff = (changes.items ?? []).find((item) =>
-      hasMeaningfulChange(normalizeDiff(item.diff)),
-    )
+    const items = changes.items ?? []
+    // ① 时间线里必须存在带字段级 diff 的变更。
+    const withDiff = items.find((item) => hasMeaningfulChange(normalizeDiff(item.diff)))
     expect(withDiff).toBeTruthy()
     if (!withDiff) {
       return
     }
     expect(withDiff.obj_type).toBe('qc_rule')
     expect(withDiff.action).toContain('qc_rule')
-    expect(withDiff.after_snapshot).toBeTruthy()
-    // 导入产生的变更应带批次关联（12 §11.1）。
-    if (withDiff.action.includes('import')) {
-      expect(withDiff.import_batch_id).toBeGreaterThan(0)
+    // ② 快照与批次关联按"导入草稿"这一条验证：不依赖列表首条是哪种 action
+    //（11 §4.5 要求逐条带 after_snapshot，12 §11.1 要求导入变更带批次号）。
+    const importEntry = items.find((item) => item.action.includes('import'))
+    expect(importEntry).toBeTruthy()
+    if (importEntry) {
+      expect(importEntry.after_snapshot).toBeTruthy()
+      expect(importEntry.import_batch_id).toBeGreaterThan(0)
     }
     // 变更历史里出现的规则编码，应能查到版本历史（详情页联动前提）。
     const versions = await listRuleVersionsByCode(withDiff.obj_code)

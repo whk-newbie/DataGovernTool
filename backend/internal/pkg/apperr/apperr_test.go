@@ -84,3 +84,19 @@ func TestWithDetailsImmutability(t *testing.T) {
 		t.Error("新实例应保持错误码与消息一致")
 	}
 }
+
+// TestHTTPStatusPkgCodes 覆盖规则包错误码的 HTTP 映射：
+// 解析/校验失败是客户端内容问题（422），不是服务端故障（500）。
+func TestHTTPStatusPkgCodes(t *testing.T) {
+	cases := map[Code]int{
+		CodePkgParseFailed:    http.StatusUnprocessableEntity,
+		CodePkgPreviewExpired: http.StatusUnprocessableEntity,
+		CodePkgOverLimit:      http.StatusUnprocessableEntity,
+		CodePkgBatchConflict:  http.StatusConflict,
+	}
+	for code, want := range cases {
+		if got := HTTPStatus(code); got != want {
+			t.Errorf("HTTPStatus(%s) = %d，期望 %d", code, got, want)
+		}
+	}
+}

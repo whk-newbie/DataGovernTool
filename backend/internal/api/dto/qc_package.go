@@ -13,6 +13,8 @@ import (
 type ExportPackageRequest struct {
 	TemplateCodes []string `json:"template_codes"`
 	IncludeDicts  bool     `json:"include_dicts"`
+	// Format 为空时默认 yaml（12 §3.1；xlsx 见 §3.3）。
+	Format string `json:"format"`
 }
 
 // ImportBatchResponse 是导入批次视图（12 §5.5）。

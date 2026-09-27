@@ -3,11 +3,13 @@ package service
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 	"time"
 
@@ -54,7 +56,7 @@ func NewQcPackageService(
 // ImportPreviewInput 是导入预览输入。
 type ImportPreviewInput struct {
 	TenantID int64
-	Format   string // yaml（M5 支持 YAML；XLSX 见 12 §3.3 待接）
+	Format   string // yaml | xlsx（12 §3.1 单一内部模型，两种格式同流程）
 	FileName string
 	Content  []byte
 	Actor    Actor
@@ -87,12 +89,14 @@ func (s *QcPackageService) PreviewImport(ctx context.Context, input ImportPrevie
 	if input.TenantID <= 0 {
 		return nil, apperr.New(apperr.CodeCommonInvalidArgument, "缺少租户上下文")
 	}
-	format := strings.ToLower(strings.TrimSpace(input.Format))
-	if format == "" {
-		format = "yaml"
+	// 未显式指定格式时默认 yaml（保持既有调用方兼容）；显式给了不认识的格式则明确报错。
+	format := rulespkg.NormalizeFormat(input.Format)
+	if strings.TrimSpace(input.Format) == "" {
+		format = rulespkg.FormatYAML
 	}
-	if format != "yaml" {
-		return nil, apperr.Newf(apperr.CodeCommonInvalidArgument, "当前仅支持 yaml 格式（XLSX 见 12 §3.3，待接入）")
+	if format == "" {
+		return nil, apperr.Newf(apperr.CodeCommonInvalidArgument,
+			"不支持的规则包格式 %q（支持：yaml、xlsx）", strings.TrimSpace(input.Format))
 	}
 	if len(input.Content) == 0 {
 		return nil, apperr.New(apperr.CodeCommonInvalidArgument, "规则包内容为空")
@@ -104,7 +108,7 @@ func (s *QcPackageService) PreviewImport(ctx context.Context, input ImportPrevie
 		parseErr error
 		batchID  int64
 	)
-	pkg, parseErr = rulespkg.Parse(input.Content)
+	pkg, parseErr = rulespkg.ParseAs(format, input.Content)
 
 	if err := database.WithTx(ctx, s.pool, database.TenantScope(input.TenantID), func(tx pgx.Tx) error {
 		packageName := ""
@@ -350,7 +354,12 @@ func (s *QcPackageService) ApplyImport(ctx context.Context, input ApplyImportInp
 			return apperr.New(apperr.CodeCommonInvalidArgument, "缺少规则包内容（确认执行需重新提交包体）")
 		}
 
-		pkg, err := rulespkg.Parse(input.Content)
+		// 按预览时记录的格式重新解析（12 §5.5：确认执行必须与预览同格式同内容）。
+		parseFormat := rulespkg.NormalizeFormat(batch.SourceFormat)
+		if parseFormat == "" {
+			parseFormat = rulespkg.FormatYAML
+		}
+		pkg, err := rulespkg.ParseAs(parseFormat, input.Content)
 		if err != nil {
 			return apperr.Wrap(apperr.CodePkgParseFailed, "确认执行时重新解析失败", err)
 		}
@@ -599,6 +608,10 @@ func (s *QcPackageService) RecheckImport(ctx context.Context, input RecheckInput
 			if err := s.config.WriteQcObjectChange(ctx, tx, QcChangeEntry{
 				TenantID: input.TenantID, ObjType: object.ObjType, ObjCode: object.ObjCode,
 				ObjVersionID: object.ObjVersionID, Action: object.ObjType + ".recheck",
+				// 复核也是对象状态变更：按 11 §4.5 同样落 after_snapshot，
+				// 使变更历史时间线（与规则编辑器的 diff 视图）对任意 action 都能显示变更后状态。
+				AfterSnapshot: map[string]any{"obj_type": object.ObjType, "obj_code": object.ObjCode,
+					"status": "verified", "needs_verify": false},
 				Diff:   RuleDraftDiff(repository.RuleVersionView{RuleCode: object.ObjCode, Status: "verified"}),
 				Source: "ui", ImportBatchID: &input.ImportBatchID,
 				ChangeReason: "导入批次复核通过（needs_verify 清位）", Actor: input.Actor,
@@ -726,26 +739,43 @@ type ExportInput struct {
 	TenantID      int64
 	TemplateCodes []string
 	IncludeDicts  bool
-	Actor         Actor
+	// Format 是导出格式：yaml（系统间交换，默认）| xlsx（业务人员整理核对，12 §3.3）。
+	Format string
+	Actor  Actor
 }
 
 // ExportResult 是导出结果。
+//
+// 内容承载方式（实现期补正）：YAML 是文本，放 `content`；XLSX 是**二进制**，
+// Go 的 encoding/json 会把 string 中的非法 UTF-8 字节替换成 U+FFFD，直接放 `content` 会损坏文件，
+// 因此二进制格式统一走 `content_base64`（前端按 format 决定解码方式），`content` 保持为空。
 type ExportResult struct {
 	ExportJobID    int64  `json:"export_job_id"`
 	PackageName    string `json:"package_name"`
 	Format         string `json:"format"`
 	Content        string `json:"content"`
+	ContentBase64  string `json:"content_base64,omitempty"`
+	FileSizeBytes  int    `json:"file_size_bytes"`
 	TotalRules     int    `json:"total_rules"`
 	TotalGroups    int    `json:"total_rule_groups"`
 	TotalTemplates int    `json:"total_templates"`
 }
 
-// ExportPackage 导出规则包（YAML）：按已发布版本组装 + 提取字段依赖（12 §4.2）。
+// ExportPackage 导出规则包（YAML/XLSX）：按已发布版本组装 + 提取字段依赖（12 §4.2）。
 //
 // 说明：产物直接返回内容（M5 未接对象存储）；qc_config_export_jobs 记录作业状态与范围，
 // 后续接入 artifacts/MinIO 时只需补 output_artifact_id。
 func (s *QcPackageService) ExportPackage(ctx context.Context, input ExportInput) (*ExportResult, error) {
-	result := &ExportResult{Format: "yaml"}
+	// 未显式指定格式时默认 yaml（12 §4.1 默认口径）；显式给了不认识的格式则明确报错。
+	format := rulespkg.NormalizeFormat(input.Format)
+	if strings.TrimSpace(input.Format) == "" {
+		format = rulespkg.FormatYAML
+	}
+	if format == "" {
+		return nil, apperr.Newf(apperr.CodeCommonInvalidArgument,
+			"不支持的导出格式 %q（支持：yaml、xlsx）", strings.TrimSpace(input.Format))
+	}
+	result := &ExportResult{Format: format}
 	var (
 		pkg       *rulespkg.RulesPackage
 		exportJob int64
@@ -753,7 +783,7 @@ func (s *QcPackageService) ExportPackage(ctx context.Context, input ExportInput)
 
 	err := database.WithTx(ctx, s.pool, database.TenantScope(input.TenantID), func(tx pgx.Tx) error {
 		jobID, err := s.repo.InsertExportJob(ctx, tx, input.TenantID, input.Actor.Username, "by_template",
-			input.TemplateCodes, input.IncludeDicts, "published_only", "yaml", "running", "")
+			input.TemplateCodes, input.IncludeDicts, "published_only", format, "running", "")
 		if err != nil {
 			return err
 		}
@@ -780,8 +810,21 @@ func (s *QcPackageService) ExportPackage(ctx context.Context, input ExportInput)
 			}
 		}
 
-		rules := make([]rulespkg.RuleExport, 0, len(ruleCodes))
+		// 编码排序后再加载：导出产物（YAML/XLSX）字节级可预期，便于人工比对与存档
+		// （原先直接遍历 map，同一份数据两次导出顺序可能不同）。
+		sortedRuleCodes := make([]string, 0, len(ruleCodes))
 		for code := range ruleCodes {
+			sortedRuleCodes = append(sortedRuleCodes, code)
+		}
+		sort.Strings(sortedRuleCodes)
+		sortedGroupCodes := make([]string, 0, len(groupCodes))
+		for code := range groupCodes {
+			sortedGroupCodes = append(sortedGroupCodes, code)
+		}
+		sort.Strings(sortedGroupCodes)
+
+		rules := make([]rulespkg.RuleExport, 0, len(sortedRuleCodes))
+		for _, code := range sortedRuleCodes {
 			rule, err := s.repo.LoadPublishedRuleExport(ctx, tx, input.TenantID, code)
 			if err != nil {
 				if errors.Is(err, repository.ErrNotFound) {
@@ -792,8 +835,8 @@ func (s *QcPackageService) ExportPackage(ctx context.Context, input ExportInput)
 			rules = append(rules, *rule)
 		}
 
-		groups := make([]rulespkg.RuleGroupExport, 0, len(groupCodes))
-		for code := range groupCodes {
+		groups := make([]rulespkg.RuleGroupExport, 0, len(sortedGroupCodes))
+		for _, code := range sortedGroupCodes {
 			group, err := s.repo.LoadPublishedRuleGroupExport(ctx, tx, input.TenantID, code)
 			if err != nil {
 				if errors.Is(err, repository.ErrNotFound) {
@@ -833,15 +876,21 @@ func (s *QcPackageService) ExportPackage(ctx context.Context, input ExportInput)
 		return nil, err
 	}
 
-	content, err := rulespkg.Render(pkg)
+	content, err := rulespkg.RenderAs(format, pkg)
 	if err != nil {
 		return nil, apperr.Wrap(apperr.CodeCommonInternal, "渲染规则包失败", err)
 	}
 	result.ExportJobID = exportJob
-	result.Content = string(content)
+	result.FileSizeBytes = len(content)
+	if format == rulespkg.FormatXLSX {
+		result.ContentBase64 = base64.StdEncoding.EncodeToString(content)
+	} else {
+		result.Content = string(content)
+	}
 
 	s.writeAudit(ctx, input.Actor, input.TenantID, "qc.config.export", exportJob, result.PackageName, "success",
-		fmt.Sprintf("rules=%d groups=%d templates=%d", result.TotalRules, result.TotalGroups, result.TotalTemplates))
+		fmt.Sprintf("format=%s rules=%d groups=%d templates=%d", format, result.TotalRules, result.TotalGroups,
+			result.TotalTemplates))
 	s.log.Info("规则包导出完成", slog.Int64("export_job_id", exportJob),
 		slog.Int("rules", result.TotalRules), slog.Int("templates", result.TotalTemplates))
 	return result, nil

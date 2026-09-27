@@ -4,6 +4,8 @@
  * 全链路（与页面点击等价，仅少一层 DOM）：
  *   导出已发布包（拿到可再次导入的 YAML）→ 上传预览（静态校验/冲突/预览令牌）
  *   → 异步确认执行（返回 job_id）→ 轮询作业终态 → 回读批次 apply_status。
+ * 另外覆盖 XLSX 往返（12 §3.3）：导出 XLSX（base64 承载，二进制不得放文本字段）
+ *   → 还原字节 → 以二进制请求体上传预览（必须显式给 format=xlsx）。
  * 后端不可达时自动跳过。
  */
 import { createPinia, setActivePinia } from 'pinia'
@@ -19,6 +21,7 @@ import {
   isAsyncApply,
   previewImport,
   recheckImport,
+  toExportArtifact,
 } from '@/api/qcPackage'
 import { useAuthStore } from '@/stores/auth'
 import { clearTokens } from '@/utils/token'
@@ -44,6 +47,20 @@ async function waitJob(jobId: number, timeoutMs = 60_000): Promise<string> {
     }
     await new Promise((resolve) => setTimeout(resolve, 1000))
   }
+}
+
+/** 读取下载产物字节（jsdom 的 Blob 未实现 arrayBuffer()，回退 FileReader）。 */
+async function readArtifactBytes(blob: Blob): Promise<Uint8Array> {
+  if (typeof blob.arrayBuffer === 'function') {
+    return new Uint8Array(await blob.arrayBuffer())
+  }
+  const buffer = await new Promise<ArrayBuffer>((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(reader.result as ArrayBuffer)
+    reader.onerror = () => reject(reader.error)
+    reader.readAsArrayBuffer(blob)
+  })
+  return new Uint8Array(buffer)
 }
 
 describe('规则包导入向导联调', () => {
@@ -204,5 +221,32 @@ rules:
       (error: { code?: string; status?: number }) => error.code ?? error.status,
     )
     expect(['PERMISSION_DENIED', 403]).toContain(outcome)
+  })
+
+  it('XLSX 导出 → 二进制上传预览（12 §3.3 双向）', async () => {
+    if (!reachable) {
+      console.warn(`跳过：后端不可达（${API_BASE}）`)
+      return
+    }
+    const exported = await exportPackage({ include_dicts: false, format: 'xlsx' })
+    expect(exported.format).toBe('xlsx')
+    // 二进制走 base64，文本字段必须留空（否则 JSON 编码会把非法 UTF-8 替换成 U+FFFD）。
+    expect(exported.content).toBe('')
+    expect(exported.content_base64).toBeTruthy()
+
+    const artifact = toExportArtifact(exported)
+    expect(artifact.fileName.endsWith('.xlsx')).toBe(true)
+    const bytes = await readArtifactBytes(artifact.blob)
+    // ZIP 魔数：证明二进制没有被编码路径破坏。
+    expect([bytes[0], bytes[1]]).toEqual([0x50, 0x4b])
+    expect(exported.file_size_bytes).toBe(bytes.byteLength)
+
+    const preview = await previewImport(bytes, { format: 'xlsx', strictFieldCheck: false })
+    expect(preview.static_check_status).toBe('passed')
+    expect(preview.total_rules).toBeGreaterThan(0)
+    expect(preview.preview_token).toBeTruthy()
+
+    // 格式与内容不符必须明确失败（不做静默降级）。
+    await expect(previewImport(bytes, { format: 'yaml' })).rejects.toBeTruthy()
   })
 })

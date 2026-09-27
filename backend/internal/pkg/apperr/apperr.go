@@ -181,7 +181,10 @@ func HTTPStatus(code Code) int {
 	case CodeTaskLeaseInvalid, CodeTaskLeaseExpired, CodeTaskAttemptExhausted,
 		CodeQCVersionVerifyPending, CodeQCVersionSandboxFailed,
 		CodeQCVersionClosureIncomplete, CodeContractNotPublished, CodeContractDeprecated,
-		CodePkgPreviewExpired, CodePkgOverLimit, CodeExportSecretDenied, CodeApprovalRejected:
+		CodePkgPreviewExpired, CodePkgOverLimit, CodeExportSecretDenied, CodeApprovalRejected,
+		// 规则包解析/静态校验失败：请求体语法与内容问题（客户端错误），不是服务端故障 —— 返回 500 会
+		// 误导排障方向（实现期补正，XLSX 落地时实测发现）。
+		CodePkgParseFailed:
 		return http.StatusUnprocessableEntity
 	case CodeCommonTimeout:
 		return http.StatusGatewayTimeout

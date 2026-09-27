@@ -9,7 +9,7 @@
  *   ④ 执行进度（可选异步：入队后台作业 + SSE `pkg_import_progress` / 作业轮询）
  *   ⑤ 结果（同步统计或作业终态）
  */
-import { Check, Refresh, UploadFilled } from '@element-plus/icons-vue'
+import { ArrowDown, Check, Refresh, UploadFilled } from '@element-plus/icons-vue'
 import { ElMessage, type UploadFile, type UploadRawFile } from 'element-plus'
 import { computed, onBeforeUnmount, reactive, ref } from 'vue'
 
@@ -21,6 +21,8 @@ import {
   isAsyncApply,
   listImportBatches,
   previewImport,
+  resolvePackageFormat,
+  toExportArtifact,
   toPreviewView,
   type ImportBatch,
   type ImportPreview,
@@ -109,7 +111,7 @@ function onFileChange(uploadFile: UploadFile): void {
 /** 上传并预览。 */
 async function handlePreview(): Promise<void> {
   if (!file.value) {
-    ElMessage.warning('请先选择规则包文件（YAML）')
+    ElMessage.warning('请先选择规则包文件（YAML 或 XLSX）')
     return
   }
   loading.value = true
@@ -242,23 +244,39 @@ async function loadBatch(row: ImportBatch): Promise<void> {
   jobStatus.value = detail.apply_status
 }
 
-/** 导出当前已发布包（用于拿到可再次导入的包体，验证往返）。 */
-async function handleExport(): Promise<void> {
+/**
+ * 导出当前已发布包。
+ *
+ * 格式选择（12 §3.1/§3.3）：YAML 用于系统间交换，XLSX 用于业务人员整理核对。
+ * XLSX 是二进制，接口用 base64 承载，这里按格式还原为对应 MIME 的文件下载。
+ */
+async function handleExport(format: 'yaml' | 'xlsx'): Promise<void> {
   try {
-    const result = await exportPackage({ include_dicts: false })
-    const blob = new Blob([result.content], { type: 'application/yaml' })
-    const url = URL.createObjectURL(blob)
+    const result = await exportPackage({ include_dicts: false, format })
+    const artifact = toExportArtifact(result)
+    const url = URL.createObjectURL(artifact.blob)
     const link = document.createElement('a')
     link.href = url
-    link.download = `${result.package_name}.yaml`
+    link.download = artifact.fileName
     link.click()
     URL.revokeObjectURL(url)
     ElMessage.success(
-      `已导出 ${result.package_name}（规则 ${result.total_rules} / 模板 ${result.total_templates}）`,
+      `已导出 ${result.package_name}（${format.toUpperCase()}）` +
+        `（规则 ${result.total_rules} / 模板 ${result.total_templates}）`,
     )
   } catch (error) {
     ElMessage.error((error as ApiError).message)
   }
+}
+
+/** 已选文件的格式（按扩展名推断，供界面提示与后端解析口径一致）。 */
+const detectedFormat = computed(() =>
+  file.value ? resolvePackageFormat(file.value).toUpperCase() : '',
+)
+
+/** el-dropdown 的 command 是宽类型，这里收窄为受支持的两种导出格式。 */
+function handleExportCommand(command: string | number | object): void {
+  void handleExport(command === 'xlsx' ? 'xlsx' : 'yaml')
 }
 
 /** 冲突状态色板（绿=新建 / 黄=新版本 / 灰=其它）。 */
@@ -291,7 +309,17 @@ onBeforeUnmount(() => progress.close())
             >
               预览令牌剩余 {{ remaining }}s
             </el-tag>
-            <el-button v-if="canExport" size="small" @click="handleExport">导出当前包</el-button>
+            <el-dropdown v-if="canExport" size="small" @command="handleExportCommand">
+              <el-button size="small">
+                导出当前包<el-icon><ArrowDown /></el-icon>
+              </el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item command="yaml">YAML（系统间交换）</el-dropdown-item>
+                  <el-dropdown-item command="xlsx">XLSX（业务人员核对）</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
             <el-button size="small" :icon="Refresh" @click="loadBatches">刷新批次</el-button>
           </div>
         </div>
@@ -320,10 +348,15 @@ onBeforeUnmount(() => progress.close())
             <div class="el-upload__text">拖拽规则包到此处，或<em>点击选择</em></div>
             <template #tip>
               <div class="el-upload__tip">
-                支持 YAML（v1.0）；XLSX 归 M5 剩余项。解析与校验在服务端完成，大包不阻塞页面。
+                支持 YAML（v1.0）与 XLSX（多 sheet，12 §3.3）；格式按扩展名自动识别。
+                解析与校验在服务端完成，大包不阻塞页面。
               </div>
             </template>
           </el-upload>
+
+          <div v-if="detectedFormat" class="pkg-import__format">
+            <el-tag size="small" effect="plain">按扩展名识别格式：{{ detectedFormat }}</el-tag>
+          </div>
 
           <el-form label-width="130px" class="pkg-import__strategy">
             <el-form-item label="严格字段核验">

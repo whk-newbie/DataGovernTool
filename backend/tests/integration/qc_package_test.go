@@ -8,6 +8,7 @@ package integration
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"github.com/whk-newbie/data-governance-platform/backend/internal/domain/contract"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/domain/rulespkg"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/apperr"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/xlsx"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/repository"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/service"
 )
@@ -185,14 +187,20 @@ func TestPkgImportRecheck(t *testing.T) {
 	if batch.FieldCheckStatus != rulespkg.FieldVerified {
 		t.Fatalf("批次字段核验结论应回写为 verified，实际 %s", batch.FieldCheckStatus)
 	}
-	var recheckLogs int
+	var recheckLogs, recheckWithSnapshot int
 	if err := env.pool.QueryRow(ctx, `
-		SELECT COUNT(*) FROM object_change_logs
-		WHERE import_batch_id = $1 AND action = 'qc_rule.recheck'`, preview.ImportBatchID).Scan(&recheckLogs); err != nil {
+		SELECT COUNT(*), COUNT(after_snapshot) FROM object_change_logs
+		WHERE import_batch_id = $1 AND action = 'qc_rule.recheck'`,
+		preview.ImportBatchID).Scan(&recheckLogs, &recheckWithSnapshot); err != nil {
 		t.Fatalf("查询复核变更日志失败: %v", err)
 	}
 	if recheckLogs == 0 {
 		t.Fatal("复核通过应写逐对象复核变更历史（11 §4.5）")
+	}
+	// 复核同样是对象状态变更：每条都要带 after_snapshot，变更历史时间线才对所有 action 一致
+	//（实现期补正：原先复核日志只有 diff、没有快照，前端"取最近一条变更"的断言因此会落空）。
+	if recheckWithSnapshot != recheckLogs {
+		t.Fatalf("复核变更日志应全部带 after_snapshot：%d/%d", recheckWithSnapshot, recheckLogs)
 	}
 
 	// 5) 幂等：再次复核通过但无待清位对象。
@@ -524,45 +532,7 @@ func TestPackageExportRoundTrip(t *testing.T) {
 	env := newPkgEnv(t)
 	ctx := context.Background()
 
-	assetCode := uniqueCode("pkg_export")
-	assetEnv := env.assetE
-	if _, err := assetEnv.service.SubmitContract(ctx, service.SubmitContractInput{
-		AssetCode: assetCode,
-		AssetName: "导出用例资产",
-		Fields: []contract.Field{
-			{FieldCode: "person_name", FieldType: contract.TypeString, IsNullable: true, IsQCEnabled: true, IsExportable: true},
-		},
-		Actor: testActor(),
-	}); err != nil {
-		t.Fatalf("发布契约失败: %v", err)
-	}
-
-	// 造一条已发布规则与模板（模拟既有配置）。
-	var ruleID int64
-	sqlTemplate := `SELECT id AS record_id, 'person_name' AS field_code FROM {{asset:archive}} WHERE person_name IS NULL`
-	if err := env.pool.QueryRow(ctx, `
-		INSERT INTO qc_rule_versions (tenant_id, rule_code, rule_name, version, rule_type, target_field_code,
-		    rule_config, error_message_template, severity, category, score_deduction, remediation_strategy, status)
-		VALUES (1, $1, '姓名非空', '1.0.0', 'custom_sql', 'person_name', $2::jsonb, '姓名为空', 'error', 'completeness', 2.0, 'fill_candidate', 'published')
-		RETURNING id`, "R_"+assetCode, fmt.Sprintf(`{"sql_template": %q}`, sqlTemplate)).Scan(&ruleID); err != nil {
-		t.Fatalf("插入已发布规则失败: %v", err)
-	}
-	var templateID int64
-	if err := env.pool.QueryRow(ctx, `
-		INSERT INTO qc_template_versions (tenant_id, template_code, template_name, version, status)
-		VALUES (1, $1, '导出用例模板', '1.0.0', 'published') RETURNING id`, "TPL_"+assetCode).Scan(&templateID); err != nil {
-		t.Fatalf("插入已发布模板失败: %v", err)
-	}
-	if _, err := env.pool.Exec(ctx, `
-		INSERT INTO qc_template_asset_bindings (template_version_id, asset_code, asset_alias, required_for_run)
-		VALUES ($1, $2, 'archive', TRUE)`, templateID, assetCode); err != nil {
-		t.Fatalf("插入资产绑定失败: %v", err)
-	}
-	if _, err := env.pool.Exec(ctx, `
-		INSERT INTO qc_template_rules (template_version_id, rule_version_id, rule_order) VALUES ($1, $2, 1)`,
-		templateID, ruleID); err != nil {
-		t.Fatalf("插入模板成员失败: %v", err)
-	}
+	assetCode := seedPublishedTemplate(t, env)
 
 	// 导出（指定模板编码）。
 	exported, err := env.svc.ExportPackage(ctx, service.ExportInput{
@@ -600,5 +570,179 @@ func TestPackageExportRoundTrip(t *testing.T) {
 	}
 	if reimport.TotalRules != 1 {
 		t.Fatalf("导出包规则数不正确: %d", reimport.TotalRules)
+	}
+}
+
+// seedPublishedTemplate 造一条已发布规则 + 模板（含资产绑定与成员），返回资产编码。
+//
+// 前置：为该资产发布契约，使字段核验可以判定 verified。
+func seedPublishedTemplate(t *testing.T, env *pkgEnv) string {
+	t.Helper()
+	ctx := context.Background()
+	assetCode := uniqueCode("pkg_export")
+
+	if _, err := env.assetE.service.SubmitContract(ctx, service.SubmitContractInput{
+		AssetCode: assetCode,
+		AssetName: "导出用例资产",
+		Fields: []contract.Field{
+			{FieldCode: "person_name", FieldType: contract.TypeString, IsNullable: true, IsQCEnabled: true, IsExportable: true},
+		},
+		Actor: testActor(),
+	}); err != nil {
+		t.Fatalf("发布契约失败: %v", err)
+	}
+
+	var ruleID int64
+	sqlTemplate := `SELECT id AS record_id, 'person_name' AS field_code FROM {{asset:archive}} WHERE person_name IS NULL`
+	if err := env.pool.QueryRow(ctx, `
+		INSERT INTO qc_rule_versions (tenant_id, rule_code, rule_name, version, rule_type, target_field_code,
+		    rule_config, error_message_template, severity, category, score_deduction, remediation_strategy, status)
+		VALUES (1, $1, '姓名非空', '1.0.0', 'custom_sql', 'person_name', $2::jsonb, '姓名为空', 'error', 'completeness', 2.0, 'fill_candidate', 'published')
+		RETURNING id`, "R_"+assetCode, fmt.Sprintf(`{"sql_template": %q}`, sqlTemplate)).Scan(&ruleID); err != nil {
+		t.Fatalf("插入已发布规则失败: %v", err)
+	}
+	var templateID int64
+	if err := env.pool.QueryRow(ctx, `
+		INSERT INTO qc_template_versions (tenant_id, template_code, template_name, version, status)
+		VALUES (1, $1, '导出用例模板', '1.0.0', 'published') RETURNING id`, "TPL_"+assetCode).Scan(&templateID); err != nil {
+		t.Fatalf("插入已发布模板失败: %v", err)
+	}
+	if _, err := env.pool.Exec(ctx, `
+		INSERT INTO qc_template_asset_bindings (template_version_id, asset_code, asset_alias, required_for_run)
+		VALUES ($1, $2, 'archive', TRUE)`, templateID, assetCode); err != nil {
+		t.Fatalf("插入资产绑定失败: %v", err)
+	}
+	if _, err := env.pool.Exec(ctx, `
+		INSERT INTO qc_template_rules (template_version_id, rule_version_id, rule_order) VALUES ($1, $2, 1)`,
+		templateID, ruleID); err != nil {
+		t.Fatalf("插入模板成员失败: %v", err)
+	}
+	return assetCode
+}
+
+// TestPackageXLSXExportImport 覆盖 12 §3.3 的 XLSX 双向：
+// 导出 XLSX（多 sheet、编码有序列表、JSON 列）→ 逐 sheet 结构断言 → 用 XLSX 走完整导入链路
+// （预览：静态校验 + 字段核验 + 冲突分析 → 确认执行：落 draft 对象），并校验批次记录的 source_format。
+func TestPackageXLSXExportImport(t *testing.T) {
+	env := newPkgEnv(t)
+	ctx := context.Background()
+	assetCode := seedPublishedTemplate(t, env)
+	templateCode := "TPL_" + assetCode
+
+	// 1) 导出 XLSX。
+	exported, err := env.svc.ExportPackage(ctx, service.ExportInput{
+		TenantID: 1, TemplateCodes: []string{templateCode}, Format: "xlsx", Actor: testActor(),
+	})
+	if err != nil {
+		t.Fatalf("导出 XLSX 失败: %v", err)
+	}
+	if exported.Format != rulespkg.FormatXLSX {
+		t.Fatalf("导出格式 = %q，期望 xlsx", exported.Format)
+	}
+	// XLSX 是二进制：接口用 base64 承载（content 字段留空，避免 JSON 把非法 UTF-8 替换成 U+FFFD）。
+	if exported.Content != "" {
+		t.Fatalf("XLSX 导出不应填充 content 文本字段（会损坏二进制）")
+	}
+	content, err := base64.StdEncoding.DecodeString(exported.ContentBase64)
+	if err != nil {
+		t.Fatalf("XLSX 导出内容不是合法 base64: %v", err)
+	}
+	if exported.FileSizeBytes != len(content) {
+		t.Fatalf("file_size_bytes = %d，实际字节数 %d", exported.FileSizeBytes, len(content))
+	}
+	tables, err := xlsx.Read(content)
+	if err != nil {
+		t.Fatalf("导出的 XLSX 不可解析: %v", err)
+	}
+	rulesSheet, ok := xlsx.Find(tables, rulespkg.SheetRules)
+	if !ok {
+		t.Fatalf("导出的 XLSX 缺少 rules 工作表: %+v", tables)
+	}
+	if len(rulesSheet.Rows) != 1 {
+		t.Fatalf("rules 工作表应有 1 行数据，实际 %d", len(rulesSheet.Rows))
+	}
+	if got := rulesSheet.Column(rulesSheet.Rows[0], "rule_code"); got != "R_"+assetCode {
+		t.Fatalf("rules 工作表 rule_code = %q", got)
+	}
+	if got := rulesSheet.Column(rulesSheet.Rows[0], "sql_template"); !strings.Contains(got, "{{asset:archive}}") {
+		t.Fatalf("XLSX 应保留 sql_template 宏文本（不编译），实际 %q", got)
+	}
+	templatesSheet, ok := xlsx.Find(tables, rulespkg.SheetTemplates)
+	if !ok {
+		t.Fatalf("导出的 XLSX 缺少 templates 工作表")
+	}
+	// 跨表引用以"编码有序列表"承载（12 §3.3），不是内部 ref。
+	if got := templatesSheet.Column(templatesSheet.Rows[0], "rules"); !strings.Contains(got, "R_"+assetCode) {
+		t.Fatalf("templates.rules 应为规则编码列表，实际 %q", got)
+	}
+	// 导出作业记录格式。
+	var jobFormat string
+	if err := env.pool.QueryRow(ctx, `
+		SELECT format FROM qc_config_export_jobs WHERE tenant_id = 1 ORDER BY id DESC LIMIT 1`).Scan(&jobFormat); err != nil {
+		t.Fatalf("查询导出作业失败: %v", err)
+	}
+	if jobFormat != "xlsx" {
+		t.Fatalf("导出作业 format = %q，期望 xlsx", jobFormat)
+	}
+
+	// 2) 用 XLSX 走导入预览。
+	fileName := "rules-" + assetCode + ".xlsx"
+	preview, err := env.svc.PreviewImport(ctx, service.ImportPreviewInput{
+		TenantID: 1, Format: "xlsx", FileName: fileName, Content: content, Actor: testActor(),
+	})
+	if err != nil {
+		t.Fatalf("XLSX 预览失败: %v", err)
+	}
+	if preview.StaticCheckStatus != "passed" || preview.FieldCheckStatus != rulespkg.FieldVerified {
+		t.Fatalf("XLSX 预览结论不正确: static=%s field=%s (%+v)",
+			preview.StaticCheckStatus, preview.FieldCheckStatus, preview.FieldCheckReport)
+	}
+	if preview.TotalRules != 1 || preview.TotalTemplates != 1 {
+		t.Fatalf("XLSX 预览统计不正确: rules=%d templates=%d", preview.TotalRules, preview.TotalTemplates)
+	}
+	var sourceFormat string
+	if err := env.pool.QueryRow(ctx, `
+		SELECT source_format FROM qc_config_import_batches WHERE id = $1`, preview.ImportBatchID).Scan(&sourceFormat); err != nil {
+		t.Fatalf("查询导入批次失败: %v", err)
+	}
+	if sourceFormat != "xlsx" {
+		t.Fatalf("导入批次 source_format = %q，期望 xlsx", sourceFormat)
+	}
+	if preview.Conflicts[0].Status != rulespkg.ConflictNewVersion {
+		t.Fatalf("同编码已发布规则应报告 new_version，实际 %+v", preview.Conflicts)
+	}
+
+	// 3) 确认执行：按批次记录的格式（xlsx）重新解析包体并落 draft 对象。
+	applied, err := env.svc.ApplyImport(ctx, service.ApplyImportInput{
+		TenantID: 1, ImportBatchID: preview.ImportBatchID, PreviewToken: preview.PreviewToken,
+		Content: content, Actor: testActor(),
+	})
+	if err != nil {
+		t.Fatalf("XLSX 确认执行失败: %v", err)
+	}
+	if applied.Stats["rules_created"] != 1 || applied.Stats["templates_created"] != 1 {
+		t.Fatalf("XLSX 导入落库统计不正确: %+v", applied.Stats)
+	}
+	var draftCount int
+	if err := env.pool.QueryRow(ctx, `
+		SELECT COUNT(*) FROM qc_rule_versions WHERE rule_code = $1 AND status = 'draft'`,
+		"R_"+assetCode).Scan(&draftCount); err != nil {
+		t.Fatalf("查询规则草稿失败: %v", err)
+	}
+	if draftCount != 1 {
+		t.Fatalf("应有 1 个规则草稿，实际 %d", draftCount)
+	}
+
+	// 4) 格式与内容不符必须明确报错（不做静默降级）。
+	if _, err := env.svc.PreviewImport(ctx, service.ImportPreviewInput{
+		TenantID: 1, Format: "xlsx", FileName: "fake.xlsx",
+		Content: []byte(buildPackageYAML(assetCode, "格式不符包")), Actor: testActor(),
+	}); err == nil || !strings.Contains(err.Error(), "解析 XLSX 规则包失败") {
+		t.Fatalf("YAML 内容按 xlsx 解析应明确失败，实际 %v", err)
+	}
+	if _, err := env.svc.ExportPackage(ctx, service.ExportInput{
+		TenantID: 1, TemplateCodes: []string{templateCode}, Format: "csv", Actor: testActor(),
+	}); err == nil || !strings.Contains(err.Error(), "不支持的导出格式") {
+		t.Fatalf("不支持的导出格式应被拒绝，实际 %v", err)
 	}
 }

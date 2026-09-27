@@ -6,19 +6,21 @@
 //	GET  /api/v1/qc/packages/imports               qc_package:preview  导入批次列表
 //	GET  /api/v1/qc/packages/imports/{id}          qc_package:preview  批次详情
 //	POST /api/v1/qc/packages/imports/{id}/apply    qc_package:import   确认执行（落 draft 对象）
-//	POST /api/v1/qc/packages/export                qc_package:export   导出已发布对象为 YAML 包
+//	POST /api/v1/qc/packages/export                qc_package:export   导出已发布对象为 YAML/XLSX 包
 //	GET  /api/v1/qc/packages/exports               qc_package:export   导出作业列表
 package handler
 
 import (
 	"fmt"
 	"io"
+	"path"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/whk-newbie/data-governance-platform/backend/internal/api/dto"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/domain/entity"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/domain/rulespkg"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/apperr"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/service"
 )
@@ -34,7 +36,7 @@ func NewQcPackageHandler(packages *service.QcPackageService, jobs *service.JobSe
 	return &QcPackageHandler{packages: packages, jobs: jobs}
 }
 
-// PreviewImport 处理 POST /api/v1/qc/packages/import（读取原始 YAML 包体或 multipart 文件）。
+// PreviewImport 处理 POST /api/v1/qc/packages/import（读取原始 YAML/XLSX 包体或 multipart 文件）。
 func (h *QcPackageHandler) PreviewImport(c *gin.Context) {
 	scope, ok := scopeFromContext(c)
 	if !ok {
@@ -71,7 +73,7 @@ func (h *QcPackageHandler) PreviewImport(c *gin.Context) {
 
 	result, err := h.packages.PreviewImport(c.Request.Context(), service.ImportPreviewInput{
 		TenantID:         scope.TenantID,
-		Format:           c.DefaultQuery("format", "yaml"),
+		Format:           resolvePackageFormat(c.Query("format"), fileName),
 		FileName:         fileName,
 		Content:          content,
 		Actor:            actorFrom(c),
@@ -82,6 +84,20 @@ func (h *QcPackageHandler) PreviewImport(c *gin.Context) {
 		return
 	}
 	dto.OK(c, result)
+}
+
+// resolvePackageFormat 决定导入格式：显式 format 参数优先，其次按上传文件名扩展名推断，最后默认 yaml。
+//
+// 说明：M5 只支持 yaml/xlsx 两种格式，扩展名推断让"直接拖 Excel 文件"这一最常见操作无需额外参数；
+// 若扩展名与内容不符，解析阶段会明确报错（不静默按错误格式解析）。
+func resolvePackageFormat(explicit, fileName string) string {
+	if format := rulespkg.NormalizeFormat(explicit); format != "" {
+		return format
+	}
+	if format := rulespkg.NormalizeFormat(path.Ext(fileName)); format != "" {
+		return format
+	}
+	return rulespkg.FormatYAML
 }
 
 // ListImports 处理 GET /api/v1/qc/packages/imports。
@@ -203,6 +219,7 @@ func (h *QcPackageHandler) ExportPackage(c *gin.Context) {
 		TenantID:      scope.TenantID,
 		TemplateCodes: req.TemplateCodes,
 		IncludeDicts:  req.IncludeDicts,
+		Format:        req.Format,
 		Actor:         actorFrom(c),
 	})
 	if err != nil {

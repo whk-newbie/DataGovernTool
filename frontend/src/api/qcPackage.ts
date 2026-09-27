@@ -95,22 +95,47 @@ export interface ApplyImportAsync {
 
 /** 预览上传选项。 */
 export interface PreviewOptions {
-  /** 包格式（yaml/xlsx），缺省 yaml。 */
+  /** 包格式（yaml/xlsx）；缺省按文件名扩展名推断，无法判断时按 yaml。 */
   format?: string
   /** 严格字段核验：未通过即整包拒绝。 */
   strictFieldCheck?: boolean
 }
 
 /**
- * 包体来源：浏览器用 `File`（走 multipart，由浏览器流式读取，整包不驻留内存）；
- * 自动化/脚本可直接给包体文本（走原始请求体，后端同样支持，Content-Type=application/yaml）。
+ * 推断包格式：显式指定 > 文件扩展名 > yaml（默认）。
+ *
+ * 与后端 `resolvePackageFormat` 同口径：扩展名只是"选哪种解析器"的提示，
+ * 内容与格式不符时后端会明确报错（不会静默按错误格式解析）。
  */
-export type PackageSource = File | string
+export function resolvePackageFormat(source: PackageSource, explicit?: string): string {
+  const given = explicit?.trim().replace(/^\./, '').toLowerCase()
+  if (given === 'yaml' || given === 'yml') {
+    return 'yaml'
+  }
+  if (given === 'xlsx') {
+    return 'xlsx'
+  }
+  const name =
+    typeof source === 'string' || source instanceof Uint8Array ? '' : source.name.toLowerCase()
+  return name.endsWith('.xlsx') ? 'xlsx' : 'yaml'
+}
+
+/**
+ * 包体来源：
+ *   - 浏览器用 `File`（走 multipart，由浏览器流式读取，整包不驻留内存，文件名带扩展名可供后端识别格式）；
+ *   - 自动化/脚本给包体**文本**（走原始请求体，Content-Type=application/yaml）；
+ *   - 自动化/脚本给**二进制**（XLSX 等，走原始请求体，Content-Type=application/octet-stream）——
+ *     二进制不能放 string（会被按 UTF-8 处理而损坏），必须显式传 `format`。
+ */
+export type PackageSource = File | string | Uint8Array
 
 /** 构造上传请求体与请求头。 */
 function packageBody(source: PackageSource): { body: unknown; headers: Record<string, string> } {
   if (typeof source === 'string') {
     return { body: source, headers: { 'Content-Type': 'application/yaml' } }
+  }
+  if (source instanceof Uint8Array) {
+    return { body: source, headers: { 'Content-Type': 'application/octet-stream' } }
   }
   const form = new FormData()
   form.append('file', source)
@@ -122,7 +147,7 @@ export function previewImport(
   source: PackageSource,
   options: PreviewOptions = {},
 ): Promise<ImportPreview> {
-  const params = new URLSearchParams({ format: options.format ?? 'yaml' })
+  const params = new URLSearchParams({ format: resolvePackageFormat(source, options.format) })
   if (options.strictFieldCheck) {
     params.set('strict_field_check', 'true')
   }
@@ -224,14 +249,23 @@ export function getJob(jobId: number): Promise<BackgroundJob> {
 export interface ExportRequest {
   template_codes?: string[]
   include_dicts?: boolean
+  /** 导出格式：yaml（默认，系统间交换）| xlsx（业务人员整理核对，12 §3.3）。 */
+  format?: 'yaml' | 'xlsx'
 }
 
-/** 导出结果（service.ExportResult，内含 YAML 文本）。 */
+/**
+ * 导出结果（service.ExportResult）。
+ *
+ * 内容承载：YAML 走 `content`（文本）；XLSX 走 `content_base64`（二进制经 JSON 传输，
+ * 字符串字段会被编码器把非法 UTF-8 替换成 U+FFFD 而损坏文件）。
+ */
 export interface ExportResult {
   export_job_id: number
   package_name: string
   format: string
   content: string
+  content_base64?: string
+  file_size_bytes?: number
   total_rules: number
   total_rule_groups: number
   total_templates: number
@@ -240,6 +274,34 @@ export interface ExportResult {
 /** POST /api/v1/qc/packages/export（需 qc_package:export）。 */
 export function exportPackage(payload: ExportRequest = {}): Promise<ExportResult> {
   return api.post<ExportResult>('/qc/packages/export', payload)
+}
+
+/** 导出产物（浏览器下载用）。 */
+export interface ExportArtifact {
+  blob: Blob
+  fileName: string
+  byteSize: number
+}
+
+/** 把导出结果还原为可下载文件（按格式选择文本或 base64 解码）。 */
+export function toExportArtifact(result: ExportResult): ExportArtifact {
+  const xlsx = result.format === 'xlsx'
+  if (xlsx) {
+    const binary = atob(result.content_base64 ?? '')
+    const bytes = new Uint8Array(binary.length)
+    for (let index = 0; index < binary.length; index += 1) {
+      bytes[index] = binary.charCodeAt(index)
+    }
+    return {
+      blob: new Blob([bytes], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      }),
+      fileName: `${result.package_name}.xlsx`,
+      byteSize: bytes.byteLength,
+    }
+  }
+  const blob = new Blob([result.content], { type: 'application/yaml' })
+  return { blob, fileName: `${result.package_name}.yaml`, byteSize: blob.size }
 }
 
 /** 导入批次复核结果（service.ImportRecheckResult，12 §5.3.3）。 */
