@@ -61,29 +61,32 @@ func NewRuleVersionResponses(versions []repository.RuleVersionView) []RuleVersio
 
 // TemplateVersionResponse 是模板版本视图（含绑定规则数与资产）。
 type TemplateVersionResponse struct {
-	TemplateVersionID int64      `json:"template_version_id"`
-	TemplateCode      string     `json:"template_code"`
-	TemplateName      string     `json:"template_name"`
-	Version           string     `json:"version"`
-	Category          string     `json:"category,omitempty"`
-	Status            string     `json:"status"`
-	RuleCount         int        `json:"rule_count"`
-	AssetCodes        []string   `json:"asset_codes,omitempty"`
-	NeedsVerify       bool       `json:"needs_verify"`
-	PublishedAt       *time.Time `json:"published_at,omitempty"`
-	PublishedBy       string     `json:"published_by,omitempty"`
-	DeprecatedAt      *time.Time `json:"deprecated_at,omitempty"`
-	DeprecatedBy      string     `json:"deprecated_by,omitempty"`
-	CreatedAt         time.Time  `json:"created_at"`
-	UpdatedAt         time.Time  `json:"updated_at"`
-	UpdatedBy         string     `json:"updated_by,omitempty"`
+	TemplateVersionID int64  `json:"template_version_id"`
+	TemplateCode      string `json:"template_code"`
+	TemplateName      string `json:"template_name"`
+	Version           string `json:"version"`
+	Category          string `json:"category,omitempty"`
+	// Description 是模板说明；IsLocked 表示已锁定（000016 新增，锁定后不可编辑/增删成员）。
+	Description  string     `json:"description,omitempty"`
+	IsLocked     bool       `json:"is_locked"`
+	Status       string     `json:"status"`
+	RuleCount    int        `json:"rule_count"`
+	AssetCodes   []string   `json:"asset_codes,omitempty"`
+	NeedsVerify  bool       `json:"needs_verify"`
+	PublishedAt  *time.Time `json:"published_at,omitempty"`
+	PublishedBy  string     `json:"published_by,omitempty"`
+	DeprecatedAt *time.Time `json:"deprecated_at,omitempty"`
+	DeprecatedBy string     `json:"deprecated_by,omitempty"`
+	CreatedAt    time.Time  `json:"created_at"`
+	UpdatedAt    time.Time  `json:"updated_at"`
+	UpdatedBy    string     `json:"updated_by,omitempty"`
 }
 
 // NewTemplateVersionResponse 转换模板版本。
 func NewTemplateVersionResponse(version repository.TemplateVersionView) TemplateVersionResponse {
 	return TemplateVersionResponse{
 		TemplateVersionID: version.ID, TemplateCode: version.TemplateCode,
-		TemplateName: version.TemplateName, Version: version.Version, Category: version.Category,
+		TemplateName: version.TemplateName, Version: version.Version, Description: version.Description, IsLocked: version.IsLocked, Category: version.Category,
 		Status: version.Status, RuleCount: version.RuleCount, AssetCodes: version.AssetCodes,
 		NeedsVerify: version.NeedsVerify, PublishedAt: version.PublishedAt,
 		PublishedBy: version.PublishedBy, DeprecatedAt: version.DeprecatedAt,
@@ -157,11 +160,13 @@ func NewPublishRuleReport(result service.PublishRuleResult) PublishRuleReportRes
 
 // RuleGroupVersionResponse 是规则组版本视图（含成员数）。
 type RuleGroupVersionResponse struct {
-	RuleGroupVersionID  int64      `json:"rule_group_version_id"`
-	GroupCode           string     `json:"group_code"`
-	GroupName           string     `json:"group_name"`
-	Version             string     `json:"version"`
-	LogicOperator       string     `json:"logic_operator,omitempty"`
+	RuleGroupVersionID int64  `json:"rule_group_version_id"`
+	GroupCode          string `json:"group_code"`
+	GroupName          string `json:"group_name"`
+	Version            string `json:"version"`
+	LogicOperator      string `json:"logic_operator,omitempty"`
+	// TargetFieldCode 是字段级规则组的目标字段（000016 新增；为空表示跨字段组合规则）。
+	TargetFieldCode     string     `json:"target_field_code,omitempty"`
 	GroupScoreDeduction float64    `json:"group_score_deduction"`
 	Status              string     `json:"status"`
 	NeedsVerify         bool       `json:"needs_verify"`
@@ -181,6 +186,7 @@ func NewRuleGroupVersionResponse(group repository.RuleGroupVersionView) RuleGrou
 	return RuleGroupVersionResponse{
 		RuleGroupVersionID: group.ID, GroupCode: group.GroupCode, GroupName: group.GroupName,
 		Version: group.Version, LogicOperator: group.LogicOperator,
+		TargetFieldCode:     group.TargetFieldCode,
 		GroupScoreDeduction: group.GroupScoreDeduction, Status: group.Status,
 		NeedsVerify: group.NeedsVerify, RuleCount: group.RuleCount,
 		EnabledRuleCount: group.EnabledRuleCount, PublishedAt: group.PublishedAt,

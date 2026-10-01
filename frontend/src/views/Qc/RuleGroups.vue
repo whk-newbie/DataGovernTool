@@ -5,14 +5,17 @@
  * 只读：规则组版本列表（逻辑运算、组扣分、成员数/启用数）+ 成员抽屉（按组内顺序展示成员规则）。
  * 规则组编辑与发布属后续实现（草稿写路径当前仅覆盖规则，见 README「未实现」清单）。
  */
-import { Refresh, Search, View } from '@element-plus/icons-vue'
-import { ElMessage } from 'element-plus'
-import { onMounted, reactive, ref } from 'vue'
+import { Refresh, Search, View, Plus, Edit, Delete } from '@element-plus/icons-vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { computed, onMounted, reactive, ref } from 'vue'
 
 import {
+  createRuleGroup,
+  deleteRuleGroup,
   listRuleGroupMembers,
   listRuleGroups,
   RULE_STATUSES,
+  updateRuleGroup,
   type RuleGroupVersion,
   type RuleVersion,
 } from '@/api/qcConfig'
@@ -23,8 +26,11 @@ import {
   RULE_STATUS_LABELS,
   SEVERITY_LABELS,
 } from '@/utils/enums'
+import { useAuthStore } from '@/stores/auth'
 import type { ApiError } from '@/types/api'
 import { formatDateTime } from '@/utils/format'
+
+const authStore = useAuthStore()
 
 const groups = ref<RuleGroupVersion[]>([])
 const total = ref(0)
@@ -75,6 +81,103 @@ async function openMembers(group: RuleGroupVersion): Promise<void> {
   }
 }
 
+/** 新建/编辑规则组（字段级规则组：建议填目标字段）。 */
+const groupDialog = reactive({ visible: false, saving: false, editingID: 0 })
+const groupForm = reactive({
+  groupCode: '',
+  groupName: '',
+  logicOperator: 'AND',
+  targetFieldCode: '',
+  groupScoreDeduction: 0,
+})
+const canEditGroup = computed(() => authStore.hasPermission('qc_rule_group:edit'))
+
+function openCreateGroup(): void {
+  Object.assign(groupForm, {
+    groupCode: '',
+    groupName: '',
+    logicOperator: 'AND',
+    targetFieldCode: '',
+    groupScoreDeduction: 0,
+  })
+  groupDialog.editingID = 0
+  groupDialog.visible = true
+}
+
+function openEditGroup(row: {
+  rule_group_version_id: number
+  group_code: string
+  group_name: string
+  logic_operator?: string
+  target_field_code?: string
+  group_score_deduction: number
+}): void {
+  Object.assign(groupForm, {
+    groupCode: row.group_code,
+    groupName: row.group_name,
+    logicOperator: row.logic_operator || 'AND',
+    targetFieldCode: row.target_field_code ?? '',
+    groupScoreDeduction: Number(row.group_score_deduction ?? 0),
+  })
+  groupDialog.editingID = row.rule_group_version_id
+  groupDialog.visible = true
+}
+
+async function saveGroup(): Promise<void> {
+  if (!groupForm.groupName.trim()) {
+    ElMessage.warning('规则组名称必填')
+    return
+  }
+  const payload = {
+    group_name: groupForm.groupName.trim(),
+    logic_operator: groupForm.logicOperator,
+    target_field_code: groupForm.targetFieldCode.trim() || undefined,
+    group_score_deduction: groupForm.groupScoreDeduction,
+    ...(groupForm.groupCode.trim() ? { group_code: groupForm.groupCode.trim() } : {}),
+  }
+  groupDialog.saving = true
+  try {
+    if (groupDialog.editingID > 0) {
+      await updateRuleGroup(groupDialog.editingID, payload)
+      ElMessage.success('规则组草稿已更新')
+    } else {
+      const created = await createRuleGroup(payload)
+      ElMessage.success(`规则组已新建：${created.group_code}（草稿）`)
+    }
+    groupDialog.visible = false
+    await load()
+  } catch (error) {
+    ElMessage.error((error as ApiError).message)
+  } finally {
+    groupDialog.saving = false
+  }
+}
+
+async function removeGroup(row: {
+  rule_group_version_id: number
+  group_name: string
+  status: string
+}): Promise<void> {
+  if (row.status !== 'draft') {
+    ElMessage.warning('仅草稿可删除')
+    return
+  }
+  try {
+    await ElMessageBox.confirm(`删除规则组草稿「${row.group_name}」？`, '删除规则组', {
+      type: 'warning',
+    })
+  } catch {
+    return
+  }
+  try {
+    await deleteRuleGroup(row.rule_group_version_id)
+    ElMessage.success('已删除')
+    await load()
+  } catch (error) {
+    ElMessage.error((error as ApiError).message)
+  }
+}
+
 onMounted(() => load())
 </script>
 
@@ -84,6 +187,14 @@ onMounted(() => load())
       <template #header>
         <div class="groups__header">
           <span>规则组（{{ total }}）</span>
+          <el-button
+            type="primary"
+            size="small"
+            :icon="Plus"
+            :disabled="!canEditGroup"
+            @click="openCreateGroup"
+            >新建规则组</el-button
+          >
           <el-button size="small" :icon="Refresh" :loading="loading" @click="load()"
             >刷新</el-button
           >
@@ -155,6 +266,26 @@ onMounted(() => load())
             <el-button link type="primary" size="small" :icon="View" @click="openMembers(row)"
               >成员</el-button
             >
+            <el-button
+              v-if="row.status === 'draft'"
+              link
+              type="primary"
+              size="small"
+              :icon="Edit"
+              :disabled="!canEditGroup"
+              @click="openEditGroup(row)"
+              >编辑</el-button
+            >
+            <el-button
+              v-if="row.status === 'draft'"
+              link
+              type="danger"
+              size="small"
+              :icon="Delete"
+              :disabled="!canEditGroup"
+              @click="removeGroup(row)"
+              >删除</el-button
+            >
           </template>
         </el-table-column>
       </el-table>
@@ -187,9 +318,57 @@ onMounted(() => load())
       </el-table>
     </el-drawer>
   </div>
+
+  <el-dialog
+    v-model="groupDialog.visible"
+    :title="groupDialog.editingID > 0 ? '编辑规则组草稿' : '新建规则组'"
+    width="600px"
+  >
+    <el-form label-width="140px" size="small">
+      <el-form-item label="规则组名称" required>
+        <el-input v-model="groupForm.groupName" placeholder="如 身份证字段校验组" />
+      </el-form-item>
+      <el-form-item label="规则组编号">
+        <el-input v-model="groupForm.groupCode" placeholder="留空由系统生成（G0001）" />
+      </el-form-item>
+      <el-form-item label="目标字段">
+        <el-input v-model="groupForm.targetFieldCode" placeholder="如 id_card_no（字段级规则组）" />
+        <div class="groups__muted">
+          填写后为「字段级规则组」：组内规则校验同一字段，组级扣分与失败提示指向该字段。
+        </div>
+      </el-form-item>
+      <el-form-item label="组内逻辑">
+        <el-select v-model="groupForm.logicOperator" style="width: 100%">
+          <el-option label="且（全部通过才合格）" value="AND" />
+          <el-option label="或（任一通过即合格）" value="OR" />
+        </el-select>
+      </el-form-item>
+      <el-form-item label="组扣分">
+        <el-input-number v-model="groupForm.groupScoreDeduction" :min="0" :step="1" />
+      </el-form-item>
+    </el-form>
+    <el-alert
+      type="info"
+      :closable="false"
+      show-icon
+      title="新建为草稿；成员（规则）可在「成员」对话框内增删，发布后不可再改（需新版本）。"
+    />
+    <template #footer>
+      <el-button @click="groupDialog.visible = false">取消</el-button>
+      <el-button type="primary" :loading="groupDialog.saving" @click="saveGroup"
+        >保存草稿</el-button
+      >
+    </template>
+  </el-dialog>
 </template>
 
 <style scoped>
+.groups__muted {
+  color: var(--el-text-color-placeholder);
+  font-size: 12px;
+  margin-left: 8px;
+}
+
 .groups__header {
   display: flex;
   align-items: center;

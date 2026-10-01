@@ -252,6 +252,19 @@ func run(configPath string) error {
 	return nil
 }
 
+// buildQcHandler 构造质控处理器并注入"可新增"写路径服务（21 §二）。
+//
+// 说明：写路径服务依赖 qcConfigService（写对象变更日志），两者都在 buildAuthStack 内构造，
+// 故在这里就地注入，而不是让 buildAuthStack 再多返回一个值（返回值元组已经很长）。
+func buildQcHandler(qcService *service.QcRunService, configService *service.QcConfigService,
+	editService *service.QcConfigEditService, postgres *database.Postgres, log *slog.Logger) *handler.QcHandler {
+	qcHandler := handler.NewQcHandler(qcService, configService,
+		service.NewQcVersionService(postgres.Pool, repository.NewQcVersionRepository(),
+			repository.NewQcConfigRepository(), configService, log))
+	qcHandler.SetQcEdit(editService)
+	return qcHandler
+}
+
 // startAgentTLSServer 启动机器面 mTLS 监听（16 §4.1）。
 //
 // 行为：
@@ -405,6 +418,9 @@ func buildAuthStack(
 
 	// M5：规则包导入导出。
 	qcConfigService := service.NewQcConfigService(postgres.Pool, repository.NewQcConfigRepository())
+	// 质控配置写路径（新建/编辑/成员/复制）：21 §二；变更日志复用 qcConfigService。
+	qcEditService := service.NewQcConfigEditService(postgres.Pool, repository.NewQcConfigRepository(),
+		qcConfigService, log)
 	packageService := service.NewQcPackageService(postgres.Pool, repository.NewQcPackageRepository(), assetRepo,
 		auditService, qcConfigService, log)
 
@@ -443,9 +459,7 @@ func buildAuthStack(
 		handler.NewAssetHandler(assetService),
 		handler.NewTaskHandler(taskService, agentAuthService),
 		handler.NewAgentHandler(agentAuthService, taskService, monitorService),
-		handler.NewQcHandler(qcService, qcConfigService,
-			service.NewQcVersionService(postgres.Pool, repository.NewQcVersionRepository(),
-				repository.NewQcConfigRepository(), qcConfigService, log)),
+		buildQcHandler(qcService, qcConfigService, qcEditService, postgres, log),
 		handler.NewTaskLogHandler(taskLogService),
 		handler.NewFillHandler(fillService, qcService),
 		handler.NewQcPackageHandler(packageService, jobService),

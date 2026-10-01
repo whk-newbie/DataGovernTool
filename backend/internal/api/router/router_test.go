@@ -110,6 +110,15 @@ func TestNewRegistersRoutesWithoutPanic(t *testing.T) {
 	paths = append(paths, "/api/v1/agents/1/certificate")
 	// 平台配置（19 §二）
 	paths = append(paths, "/api/v1/settings", "/api/v1/settings/policies")
+	// 质控配置可新增（21 §二）
+	paths = append(paths,
+		"/api/v1/qc/rules",
+		"/api/v1/qc/rule-groups",
+		"/api/v1/qc/rule-groups/1",
+		"/api/v1/qc/templates",
+		"/api/v1/qc/templates/1",
+		"/api/v1/qc/templates/1/members",
+	)
 	// 写路径路由（21 §二/§三）：同样只断言"已注册"（匿名请求得到 401 而非 gin 404）。
 	paths = append(paths,
 		"/api/v1/qc/rules/1/draft",

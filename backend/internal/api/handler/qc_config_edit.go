@@ -1,0 +1,390 @@
+// Package handler 的质控配置"可新增"处理器（21 §二/§三；参考实现经验）。
+//
+// 路由（写路径统一要求对应 edit 权限，19 §二）：
+//
+//	POST   /api/v1/qc/rules                                  qc_rule:create
+//	PUT    /api/v1/qc/rules/{rule_version_id}                qc_rule:edit
+//	DELETE /api/v1/qc/rules/{rule_version_id}                qc_rule:edit
+//	POST   /api/v1/qc/rule-groups                            qc_rule_group:edit
+//	PUT    /api/v1/qc/rule-groups/{group_version_id}         qc_rule_group:edit
+//	DELETE /api/v1/qc/rule-groups/{group_version_id}         qc_rule_group:edit
+//	POST   /api/v1/qc/rule-groups/{group_version_id}/rules   qc_rule_group:edit
+//	DELETE /api/v1/qc/rule-groups/{group_version_id}/rules/{rule_version_id}  qc_rule_group:edit
+//	POST   /api/v1/qc/templates                              qc_template:edit
+//	PUT    /api/v1/qc/templates/{template_version_id}        qc_template:edit
+//	DELETE /api/v1/qc/templates/{template_version_id}        qc_template:edit
+//	POST   /api/v1/qc/templates/{template_version_id}/lock   qc_template:edit
+//	POST   /api/v1/qc/templates/{template_version_id}/duplicate  qc_template:edit
+//	POST   /api/v1/qc/templates/{template_version_id}/members    qc_template:edit
+//	DELETE /api/v1/qc/templates/{template_version_id}/members/{member_id}  qc_template:edit
+package handler
+
+import (
+	"github.com/gin-gonic/gin"
+
+	"github.com/whk-newbie/data-governance-platform/backend/internal/api/dto"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/apperr"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/database"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/service"
+)
+
+// CreateRule 处理 POST /api/v1/qc/rules。
+func (h *QcHandler) CreateRule(c *gin.Context) {
+	scope, req, ok := bindScoped[dto.CreateRuleRequest](c)
+	if !ok {
+		return
+	}
+	created, err := h.qcEdit.CreateRule(c.Request.Context(), service.CreateRuleInput{
+		TenantID: scope.TenantID, RuleCode: req.RuleCode, RuleName: req.RuleName, RuleType: req.RuleType,
+		TargetFieldCode: req.TargetFieldCode, RuleConfig: req.RuleConfig,
+		ErrorMessageTemplate: req.ErrorMessageTemplate, Severity: req.Severity, Category: req.Category,
+		ScoreDeduction: req.ScoreDeduction, RemediationStrategy: req.RemediationStrategy, Actor: actorFrom(c),
+	})
+	if err != nil {
+		dto.Fail(c, err)
+		return
+	}
+	dto.Created(c, dto.NewRuleVersionResponse(*created))
+}
+
+// UpdateRuleDraft 处理 PUT /api/v1/qc/rules/{rule_version_id}。
+func (h *QcHandler) UpdateRuleDraft(c *gin.Context) {
+	scope, ok := scopeFromContext(c)
+	if !ok {
+		dto.FailWithCode(c, apperr.CodeAuthUnauthorized, "未登录")
+		return
+	}
+	versionID, ok := parsePathID(c, "rule_version_id")
+	if !ok {
+		return
+	}
+	var req dto.CreateRuleRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		dto.FailWithCode(c, apperr.CodeCommonInvalidArgument, "请求体非法: "+err.Error())
+		return
+	}
+	updated, err := h.qcEdit.UpdateRule(c.Request.Context(), service.UpdateRuleInput{
+		TenantID: scope.TenantID, RuleVersionID: versionID, RuleName: req.RuleName, RuleType: req.RuleType,
+		TargetFieldCode: req.TargetFieldCode, RuleConfig: req.RuleConfig,
+		ErrorMessageTemplate: req.ErrorMessageTemplate, Severity: req.Severity, Category: req.Category,
+		ScoreDeduction: req.ScoreDeduction, RemediationStrategy: req.RemediationStrategy, Actor: actorFrom(c),
+	})
+	if err != nil {
+		dto.Fail(c, err)
+		return
+	}
+	dto.OK(c, dto.NewRuleVersionResponse(*updated))
+}
+
+// DeleteRule 处理 DELETE /api/v1/qc/rules/{rule_version_id}（仅草稿）。
+func (h *QcHandler) DeleteRule(c *gin.Context) {
+	scope, ok := scopeFromContext(c)
+	if !ok {
+		dto.FailWithCode(c, apperr.CodeAuthUnauthorized, "未登录")
+		return
+	}
+	versionID, ok := parsePathID(c, "rule_version_id")
+	if !ok {
+		return
+	}
+	if err := h.qcEdit.DeleteRule(c.Request.Context(), scope.TenantID, versionID, actorFrom(c)); err != nil {
+		dto.Fail(c, err)
+		return
+	}
+	dto.OK(c, gin.H{"rule_version_id": versionID, "deleted": true})
+}
+
+// CreateRuleGroup 处理 POST /api/v1/qc/rule-groups。
+func (h *QcHandler) CreateRuleGroup(c *gin.Context) {
+	scope, req, ok := bindScoped[dto.CreateRuleGroupRequest](c)
+	if !ok {
+		return
+	}
+	created, err := h.qcEdit.CreateRuleGroup(c.Request.Context(), service.CreateRuleGroupInput{
+		TenantID: scope.TenantID, GroupCode: req.GroupCode, GroupName: req.GroupName,
+		LogicOperator: req.LogicOperator, TargetFieldCode: req.TargetFieldCode,
+		GroupScoreDeduction: req.GroupScoreDeduction, Actor: actorFrom(c),
+	})
+	if err != nil {
+		dto.Fail(c, err)
+		return
+	}
+	dto.Created(c, dto.NewRuleGroupVersionResponse(*created))
+}
+
+// UpdateRuleGroup 处理 PUT /api/v1/qc/rule-groups/{group_version_id}。
+func (h *QcHandler) UpdateRuleGroup(c *gin.Context) {
+	scope, ok := scopeFromContext(c)
+	if !ok {
+		dto.FailWithCode(c, apperr.CodeAuthUnauthorized, "未登录")
+		return
+	}
+	groupID, ok := parsePathID(c, "group_version_id")
+	if !ok {
+		return
+	}
+	var req dto.CreateRuleGroupRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		dto.FailWithCode(c, apperr.CodeCommonInvalidArgument, "请求体非法: "+err.Error())
+		return
+	}
+	updated, err := h.qcEdit.UpdateRuleGroup(c.Request.Context(), service.UpdateRuleGroupInput{
+		TenantID: scope.TenantID, GroupVersionID: groupID, GroupName: req.GroupName,
+		LogicOperator: req.LogicOperator, TargetFieldCode: req.TargetFieldCode,
+		GroupScoreDeduction: req.GroupScoreDeduction, Actor: actorFrom(c),
+	})
+	if err != nil {
+		dto.Fail(c, err)
+		return
+	}
+	dto.OK(c, dto.NewRuleGroupVersionResponse(*updated))
+}
+
+// DeleteRuleGroup 处理 DELETE /api/v1/qc/rule-groups/{group_version_id}（仅草稿）。
+func (h *QcHandler) DeleteRuleGroup(c *gin.Context) {
+	scope, ok := scopeFromContext(c)
+	if !ok {
+		dto.FailWithCode(c, apperr.CodeAuthUnauthorized, "未登录")
+		return
+	}
+	groupID, ok := parsePathID(c, "group_version_id")
+	if !ok {
+		return
+	}
+	if err := h.qcEdit.DeleteRuleGroup(c.Request.Context(), scope.TenantID, groupID, actorFrom(c)); err != nil {
+		dto.Fail(c, err)
+		return
+	}
+	dto.OK(c, gin.H{"group_version_id": groupID, "deleted": true})
+}
+
+// AddRuleGroupMember 处理 POST /api/v1/qc/rule-groups/{group_version_id}/rules。
+func (h *QcHandler) AddRuleGroupMember(c *gin.Context) {
+	scope, ok := scopeFromContext(c)
+	if !ok {
+		dto.FailWithCode(c, apperr.CodeAuthUnauthorized, "未登录")
+		return
+	}
+	groupID, ok := parsePathID(c, "group_version_id")
+	if !ok {
+		return
+	}
+	var req dto.QcMemberRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		dto.FailWithCode(c, apperr.CodeCommonInvalidArgument, "请求体非法: "+err.Error())
+		return
+	}
+	if err := h.qcEdit.AddRuleGroupMember(c.Request.Context(), scope.TenantID, groupID,
+		req.RuleVersionID, req.RuleOrder, actorFrom(c)); err != nil {
+		dto.Fail(c, err)
+		return
+	}
+	dto.Created(c, gin.H{"group_version_id": groupID, "rule_version_id": req.RuleVersionID})
+}
+
+// RemoveRuleGroupMember 处理 DELETE /api/v1/qc/rule-groups/{group_version_id}/rules/{rule_version_id}。
+func (h *QcHandler) RemoveRuleGroupMember(c *gin.Context) {
+	scope, ok := scopeFromContext(c)
+	if !ok {
+		dto.FailWithCode(c, apperr.CodeAuthUnauthorized, "未登录")
+		return
+	}
+	groupID, ok := parsePathID(c, "group_version_id")
+	if !ok {
+		return
+	}
+	ruleID, ok := parsePathID(c, "rule_version_id")
+	if !ok {
+		return
+	}
+	if err := h.qcEdit.RemoveRuleGroupMember(c.Request.Context(), scope.TenantID, groupID, ruleID,
+		actorFrom(c)); err != nil {
+		dto.Fail(c, err)
+		return
+	}
+	dto.OK(c, gin.H{"group_version_id": groupID, "rule_version_id": ruleID, "removed": true})
+}
+
+// CreateTemplate 处理 POST /api/v1/qc/templates。
+func (h *QcHandler) CreateTemplate(c *gin.Context) {
+	scope, req, ok := bindScoped[dto.CreateTemplateRequest](c)
+	if !ok {
+		return
+	}
+	created, err := h.qcEdit.CreateTemplate(c.Request.Context(), service.CreateTemplateInput{
+		TenantID: scope.TenantID, TemplateCode: req.TemplateCode, TemplateName: req.TemplateName,
+		Category: req.Category, Description: req.Description, Actor: actorFrom(c),
+	})
+	if err != nil {
+		dto.Fail(c, err)
+		return
+	}
+	dto.Created(c, dto.NewTemplateVersionResponse(*created))
+}
+
+// UpdateTemplate 处理 PUT /api/v1/qc/templates/{template_version_id}。
+func (h *QcHandler) UpdateTemplate(c *gin.Context) {
+	scope, ok := scopeFromContext(c)
+	if !ok {
+		dto.FailWithCode(c, apperr.CodeAuthUnauthorized, "未登录")
+		return
+	}
+	templateID, ok := parsePathID(c, "template_version_id")
+	if !ok {
+		return
+	}
+	var req dto.CreateTemplateRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		dto.FailWithCode(c, apperr.CodeCommonInvalidArgument, "请求体非法: "+err.Error())
+		return
+	}
+	updated, err := h.qcEdit.UpdateTemplate(c.Request.Context(), service.UpdateTemplateInput{
+		TenantID: scope.TenantID, TemplateVersionID: templateID, TemplateName: req.TemplateName,
+		Category: req.Category, Description: req.Description, Actor: actorFrom(c),
+	})
+	if err != nil {
+		dto.Fail(c, err)
+		return
+	}
+	dto.OK(c, dto.NewTemplateVersionResponse(*updated))
+}
+
+// DeleteTemplate 处理 DELETE /api/v1/qc/templates/{template_version_id}（仅草稿且未锁定）。
+func (h *QcHandler) DeleteTemplate(c *gin.Context) {
+	scope, ok := scopeFromContext(c)
+	if !ok {
+		dto.FailWithCode(c, apperr.CodeAuthUnauthorized, "未登录")
+		return
+	}
+	templateID, ok := parsePathID(c, "template_version_id")
+	if !ok {
+		return
+	}
+	if err := h.qcEdit.DeleteTemplate(c.Request.Context(), scope.TenantID, templateID, actorFrom(c)); err != nil {
+		dto.Fail(c, err)
+		return
+	}
+	dto.OK(c, gin.H{"template_version_id": templateID, "deleted": true})
+}
+
+// LockTemplate 处理 POST /api/v1/qc/templates/{template_version_id}/lock（body: {"locked":bool}）。
+func (h *QcHandler) LockTemplate(c *gin.Context) {
+	scope, ok := scopeFromContext(c)
+	if !ok {
+		dto.FailWithCode(c, apperr.CodeAuthUnauthorized, "未登录")
+		return
+	}
+	templateID, ok := parsePathID(c, "template_version_id")
+	if !ok {
+		return
+	}
+	var req struct {
+		Locked *bool `json:"locked"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		dto.FailWithCode(c, apperr.CodeCommonInvalidArgument, "请求体非法: "+err.Error())
+		return
+	}
+	locked := true
+	if req.Locked != nil {
+		locked = *req.Locked
+	}
+	updated, err := h.qcEdit.SetTemplateLock(c.Request.Context(), scope.TenantID, templateID, locked, actorFrom(c))
+	if err != nil {
+		dto.Fail(c, err)
+		return
+	}
+	dto.OK(c, dto.NewTemplateVersionResponse(*updated))
+}
+
+// DuplicateTemplate 处理 POST /api/v1/qc/templates/{template_version_id}/duplicate。
+func (h *QcHandler) DuplicateTemplate(c *gin.Context) {
+	scope, ok := scopeFromContext(c)
+	if !ok {
+		dto.FailWithCode(c, apperr.CodeAuthUnauthorized, "未登录")
+		return
+	}
+	templateID, ok := parsePathID(c, "template_version_id")
+	if !ok {
+		return
+	}
+	var req dto.DuplicateTemplateRequest
+	_ = c.ShouldBindJSON(&req) // body 可空：默认"原名（副本）"
+	created, err := h.qcEdit.DuplicateTemplate(c.Request.Context(), scope.TenantID, templateID,
+		req.TemplateName, req.Version, actorFrom(c))
+	if err != nil {
+		dto.Fail(c, err)
+		return
+	}
+	dto.Created(c, dto.NewTemplateVersionResponse(*created))
+}
+
+// AddTemplateMember 处理 POST /api/v1/qc/templates/{template_version_id}/members。
+func (h *QcHandler) AddTemplateMember(c *gin.Context) {
+	scope, ok := scopeFromContext(c)
+	if !ok {
+		dto.FailWithCode(c, apperr.CodeAuthUnauthorized, "未登录")
+		return
+	}
+	templateID, ok := parsePathID(c, "template_version_id")
+	if !ok {
+		return
+	}
+	var req dto.QcMemberRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		dto.FailWithCode(c, apperr.CodeCommonInvalidArgument, "请求体非法: "+err.Error())
+		return
+	}
+	var ruleID, groupID *int64
+	if req.RuleVersionID > 0 {
+		ruleID = &req.RuleVersionID
+	}
+	if req.RuleGroupVersionID > 0 {
+		groupID = &req.RuleGroupVersionID
+	}
+	if err := h.qcEdit.AddTemplateMember(c.Request.Context(), scope.TenantID, templateID, ruleID, groupID,
+		req.RuleOrder, actorFrom(c)); err != nil {
+		dto.Fail(c, err)
+		return
+	}
+	dto.Created(c, gin.H{"template_version_id": templateID})
+}
+
+// RemoveTemplateMember 处理 DELETE /api/v1/qc/templates/{template_version_id}/members/{member_id}。
+func (h *QcHandler) RemoveTemplateMember(c *gin.Context) {
+	scope, ok := scopeFromContext(c)
+	if !ok {
+		dto.FailWithCode(c, apperr.CodeAuthUnauthorized, "未登录")
+		return
+	}
+	templateID, ok := parsePathID(c, "template_version_id")
+	if !ok {
+		return
+	}
+	memberID, ok := parsePathID(c, "member_id")
+	if !ok {
+		return
+	}
+	if err := h.qcEdit.RemoveTemplateMember(c.Request.Context(), scope.TenantID, templateID, memberID,
+		actorFrom(c)); err != nil {
+		dto.Fail(c, err)
+		return
+	}
+	dto.OK(c, gin.H{"template_version_id": templateID, "member_id": memberID, "removed": true})
+}
+
+// bindScoped 是"取租户上下文 + 解析请求体"的公共前置（避免每个创建接口重复 8 行样板）。
+func bindScoped[T any](c *gin.Context) (database.Scope, T, bool) {
+	var zero T
+	scope, ok := scopeFromContext(c)
+	if !ok {
+		dto.FailWithCode(c, apperr.CodeAuthUnauthorized, "未登录")
+		return database.Scope{}, zero, false
+	}
+	var req T
+	if err := c.ShouldBindJSON(&req); err != nil {
+		dto.FailWithCode(c, apperr.CodeCommonInvalidArgument, "请求体非法: "+err.Error())
+		return database.Scope{}, zero, false
+	}
+	return scope, req, true
+}

@@ -6,15 +6,28 @@
  * 模板编辑与闭包发布预览属后续实现（发布接口 `POST /qc/templates/{id}/publish` 已在 M4 落地，
  * 页面暂未接线，详见 README「未实现」清单）。
  */
-import { Refresh, Search } from '@element-plus/icons-vue'
-import { ElMessage } from 'element-plus'
-import { onMounted, reactive, ref } from 'vue'
+import { Refresh, Search, Plus, Edit, Delete, CopyDocument, Lock } from '@element-plus/icons-vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { computed, onMounted, reactive, ref } from 'vue'
 
-import { listTemplates, RULE_STATUSES, type TemplateVersion } from '@/api/qcConfig'
+import {
+  createTemplate,
+  deleteTemplate,
+  duplicateTemplate,
+  listTemplates,
+  lockTemplate,
+  RULE_STATUSES,
+  updateTemplate,
+  type TemplateVersion,
+} from '@/api/qcConfig'
 import StatusTag from '@/components/StatusTag.vue'
 import { enumLabel, RULE_STATUS_LABELS } from '@/utils/enums'
+import { useAuthStore } from '@/stores/auth'
 import type { ApiError } from '@/types/api'
 import { formatDateTime } from '@/utils/format'
+
+const authStore = useAuthStore()
+const canEditTemplate = computed(() => authStore.hasPermission('qc_template:edit'))
 
 const templates = ref<TemplateVersion[]>([])
 const total = ref(0)
@@ -46,6 +59,109 @@ async function load(resetPage = false): Promise<void> {
   }
 }
 
+/** 新建/编辑模板。 */
+const tplDialog = reactive({ visible: false, saving: false, editingID: 0 })
+const tplForm = reactive({ templateCode: '', templateName: '', category: '', description: '' })
+
+function openCreateTemplate(): void {
+  Object.assign(tplForm, { templateCode: '', templateName: '', category: '', description: '' })
+  tplDialog.editingID = 0
+  tplDialog.visible = true
+}
+
+function openEditTemplate(row: TemplateVersion): void {
+  Object.assign(tplForm, {
+    templateCode: row.template_code,
+    templateName: row.template_name,
+    category: row.category ?? '',
+    description: '',
+  })
+  tplDialog.editingID = row.template_version_id
+  tplDialog.visible = true
+}
+
+async function saveTemplate(): Promise<void> {
+  if (!tplForm.templateName.trim()) {
+    ElMessage.warning('模板名称必填')
+    return
+  }
+  const payload = {
+    template_name: tplForm.templateName.trim(),
+    category: tplForm.category.trim() || undefined,
+    description: tplForm.description.trim() || undefined,
+    ...(tplForm.templateCode.trim() ? { template_code: tplForm.templateCode.trim() } : {}),
+  }
+  tplDialog.saving = true
+  try {
+    if (tplDialog.editingID > 0) {
+      await updateTemplate(tplDialog.editingID, payload)
+      ElMessage.success('模板草稿已更新')
+    } else {
+      const created = await createTemplate(payload)
+      ElMessage.success(`模板已新建：${created.template_code}（草稿）`)
+    }
+    tplDialog.visible = false
+    await load()
+  } catch (error) {
+    ElMessage.error((error as ApiError).message)
+  } finally {
+    tplDialog.saving = false
+  }
+}
+
+/** 复制模板（含成员关系）为新草稿——新域上线最常用操作。 */
+async function copyTemplate(row: TemplateVersion): Promise<void> {
+  try {
+    await ElMessageBox.confirm(
+      `复制模板「${row.template_name}」为新草稿？\n将连同其成员（规则/规则组）一起复制，可改名后调整。`,
+      '复制模板',
+      { type: 'info' },
+    )
+  } catch {
+    return
+  }
+  try {
+    const copied = await duplicateTemplate(row.template_version_id)
+    ElMessage.success(`已复制为「${copied.template_name}」（${copied.template_code}）`)
+    await load()
+  } catch (error) {
+    ElMessage.error((error as ApiError).message)
+  }
+}
+
+/** 锁定/解锁模板（锁定后在用模板不会被误改）。 */
+async function toggleLock(row: TemplateVersion & { is_locked?: boolean }): Promise<void> {
+  const next = !row.is_locked
+  try {
+    await lockTemplate(row.template_version_id, next)
+    ElMessage.success(next ? '模板已锁定（不可编辑/增删成员）' : '模板已解锁')
+    await load()
+  } catch (error) {
+    ElMessage.error((error as ApiError).message)
+  }
+}
+
+async function removeTemplate(row: TemplateVersion): Promise<void> {
+  if (row.status !== 'draft') {
+    ElMessage.warning('仅草稿可删除；已发布模板请用停用')
+    return
+  }
+  try {
+    await ElMessageBox.confirm(`删除模板草稿「${row.template_name}」？`, '删除模板', {
+      type: 'warning',
+    })
+  } catch {
+    return
+  }
+  try {
+    await deleteTemplate(row.template_version_id)
+    ElMessage.success('已删除')
+    await load()
+  } catch (error) {
+    ElMessage.error((error as ApiError).message)
+  }
+}
+
 onMounted(() => load())
 </script>
 
@@ -54,6 +170,14 @@ onMounted(() => load())
     <template #header>
       <div class="templates__header">
         <span>质控模板（{{ total }}）</span>
+        <el-button
+          type="primary"
+          size="small"
+          :icon="Plus"
+          :disabled="!canEditTemplate"
+          @click="openCreateTemplate"
+          >新建模板</el-button
+        >
         <el-button size="small" :icon="Refresh" :loading="loading" @click="load()">刷新</el-button>
       </div>
     </template>
@@ -114,6 +238,47 @@ onMounted(() => load())
           </el-tag>
         </template>
       </el-table-column>
+      <el-table-column label="操作" width="250" fixed="right">
+        <template #default="{ row }">
+          <el-button
+            v-if="row.status === 'draft'"
+            link
+            type="primary"
+            size="small"
+            :icon="Edit"
+            :disabled="!canEditTemplate"
+            @click.stop="openEditTemplate(row)"
+            >编辑</el-button
+          >
+          <el-button
+            link
+            type="primary"
+            size="small"
+            :icon="CopyDocument"
+            :disabled="!canEditTemplate"
+            @click.stop="copyTemplate(row)"
+            >复制</el-button
+          >
+          <el-button
+            link
+            size="small"
+            :icon="Lock"
+            :disabled="!canEditTemplate"
+            @click.stop="toggleLock(row)"
+            >{{ row.is_locked ? '解锁' : '锁定' }}</el-button
+          >
+          <el-button
+            v-if="row.status === 'draft'"
+            link
+            type="danger"
+            size="small"
+            :icon="Delete"
+            :disabled="!canEditTemplate"
+            @click.stop="removeTemplate(row)"
+            >删除</el-button
+          >
+        </template>
+      </el-table-column>
       <el-table-column label="发布时间" width="180">
         <template #default="{ row }">{{ formatDateTime(row.published_at) }}</template>
       </el-table-column>
@@ -129,6 +294,39 @@ onMounted(() => load())
       @current-change="load()"
     />
   </el-card>
+
+  <el-dialog
+    v-model="tplDialog.visible"
+    :title="tplDialog.editingID > 0 ? '编辑模板草稿' : '新建模板'"
+    width="620px"
+  >
+    <el-form label-width="120px" size="small">
+      <el-form-item label="模板名称" required>
+        <el-input v-model="tplForm.templateName" placeholder="如 居民健康档案质控模板" />
+      </el-form-item>
+      <el-form-item label="模板编号">
+        <el-input v-model="tplForm.templateCode" placeholder="留空由系统生成（T0001）" />
+      </el-form-item>
+      <el-form-item label="分类">
+        <el-input v-model="tplForm.category" placeholder="如 居民档案 / 老年人管理" />
+      </el-form-item>
+      <el-form-item label="描述">
+        <el-input v-model="tplForm.description" type="textarea" :rows="3" />
+      </el-form-item>
+    </el-form>
+    <el-alert
+      type="info"
+      :closable="false"
+      show-icon
+      title="新建为草稿：可先用「复制」从既有模板派生（含成员），再增删成员并发布；发布后不可改，可用「锁定」防误改。"
+    />
+    <template #footer>
+      <el-button @click="tplDialog.visible = false">取消</el-button>
+      <el-button type="primary" :loading="tplDialog.saving" @click="saveTemplate"
+        >保存草稿</el-button
+      >
+    </template>
+  </el-dialog>
 </template>
 
 <style scoped>

@@ -145,3 +145,49 @@ func NewQcIssueBriefs(issues []entity.QcIssue) []QcIssueBrief {
 	}
 	return result
 }
+
+// CreateRuleRequest 是 POST /api/v1/qc/rules 与 PUT /api/v1/qc/rules/{id} 请求体。
+//
+// rule_code 可空：为空时由服务端生成 `R0001` 形式编号（参考实现经验：编号不该让人手填）。
+type CreateRuleRequest struct {
+	RuleCode             string         `json:"rule_code" binding:"max=100"`
+	RuleName             string         `json:"rule_name" binding:"required,max=200"`
+	RuleType             string         `json:"rule_type" binding:"required,max=50"`
+	TargetFieldCode      string         `json:"target_field_code" binding:"max=100"`
+	RuleConfig           map[string]any `json:"rule_config" binding:"required"`
+	ErrorMessageTemplate string         `json:"error_message_template" binding:"max=500"`
+	Severity             string         `json:"severity" binding:"max=20"`
+	Category             string         `json:"category" binding:"max=50"`
+	ScoreDeduction       float64        `json:"score_deduction"`
+	RemediationStrategy  string         `json:"remediation_strategy" binding:"max=50"`
+}
+
+// CreateRuleGroupRequest 是规则组新建/编辑请求体。
+type CreateRuleGroupRequest struct {
+	GroupCode           string  `json:"group_code" binding:"max=100"`
+	GroupName           string  `json:"group_name" binding:"required,max=200"`
+	LogicOperator       string  `json:"logic_operator" binding:"max=10"`
+	TargetFieldCode     string  `json:"target_field_code" binding:"max=100"`
+	GroupScoreDeduction float64 `json:"group_score_deduction"`
+}
+
+// CreateTemplateRequest 是模板新建/编辑请求体。
+type CreateTemplateRequest struct {
+	TemplateCode string `json:"template_code" binding:"max=100"`
+	TemplateName string `json:"template_name" binding:"required,max=200"`
+	Category     string `json:"category" binding:"max=50"`
+	Description  string `json:"description" binding:"max=2000"`
+}
+
+// DuplicateTemplateRequest 是复制模板请求体（可空：默认"原名（副本）"+ 1.0）。
+type DuplicateTemplateRequest struct {
+	TemplateName string `json:"template_name" binding:"max=200"`
+	Version      string `json:"version" binding:"max=50"`
+}
+
+// QcMemberRequest 是成员操作请求体（模板成员二选一；规则组成员只用 rule_version_id）。
+type QcMemberRequest struct {
+	RuleVersionID      int64 `json:"rule_version_id"`
+	RuleGroupVersionID int64 `json:"rule_group_version_id"`
+	RuleOrder          int   `json:"rule_order"`
+}

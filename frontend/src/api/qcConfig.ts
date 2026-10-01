@@ -198,6 +198,8 @@ export interface RuleGroupVersion {
   group_name: string
   version: string
   logic_operator?: string
+  /** 字段级规则组的目标字段（000016 新增；参考实现 FieldRuleGroup 经验）。 */
+  target_field_code?: string
   group_score_deduction: number
   status: string
   needs_verify: boolean
@@ -228,3 +230,156 @@ export function listRuleGroupMembers(
 
 /** 规则组逻辑运算枚举（21 §二）。 */
 export const GROUP_LOGIC_OPERATORS = ['AND', 'OR'] as const
+
+// ---------------------------------------------------------------------------
+// 质控配置"可新增"写路径（21 §二；后端 handler/qc_config_edit.go）
+//
+// 此前规则/规则组/模板只能靠规则包导入产生，界面只读；这里补齐创建/编辑/删除与成员管理。
+// 关键约定：
+//   - **编号可留空**：服务端生成 `R0001/G0001/T0001`（人工编号易冲突且不可读）；
+//   - **规则类型接受业务别名**：required/regex/range/unique/enum 等会被服务端归一化为
+//     规范类型（not_null/field_regex/field_range/...），界面直接给业务叫法；
+//   - 只有 **draft** 可编辑/删除；已发布版本需发布新版本（21 §二 C-1）。
+// ---------------------------------------------------------------------------
+
+/** 规则新建/编辑请求体。 */
+export interface SaveRuleInput {
+  rule_code?: string
+  rule_name: string
+  rule_type: string
+  target_field_code?: string
+  rule_config: Record<string, unknown>
+  error_message_template?: string
+  severity?: string
+  category?: string
+  score_deduction?: number
+  remediation_strategy?: string
+}
+
+/** 规则组新建/编辑请求体。 */
+export interface SaveRuleGroupInput {
+  group_code?: string
+  group_name: string
+  logic_operator?: string
+  /** 字段级规则组的目标字段（参考实现经验：组绑定字段，组级扣分与提示才有落点）。 */
+  target_field_code?: string
+  group_score_deduction?: number
+}
+
+/** 模板新建/编辑请求体。 */
+export interface SaveTemplateInput {
+  template_code?: string
+  template_name: string
+  category?: string
+  description?: string
+}
+
+/** 业务侧规则类型（含别名说明，界面下拉用）。 */
+export const RULE_TYPE_OPTIONS: Array<{ label: string; value: string; hint: string }> = [
+  { label: '非空检查（required）', value: 'required', hint: '字段必须有值' },
+  { label: '格式检查（regex）', value: 'regex', hint: '需提供 pattern' },
+  { label: '范围检查（range）', value: 'range', hint: '需提供 min/max' },
+  { label: '枚举检查（enum）', value: 'enum', hint: '需提供 allowed 列表' },
+  { label: '唯一性检查（unique）', value: 'unique', hint: '字段值不得重复' },
+  { label: '自定义 SQL（custom_sql）', value: 'custom_sql', hint: '高级：需提供 sql' },
+]
+
+/** 新建规则（POST /qc/rules，需 qc_rule:create）。 */
+export function createRule(payload: SaveRuleInput): Promise<RuleVersion> {
+  return api.post<RuleVersion>('/qc/rules', payload)
+}
+
+/** 编辑规则草稿（PUT /qc/rules/{id}，需 qc_rule:edit）。 */
+export function updateRule(ruleVersionId: number, payload: SaveRuleInput): Promise<RuleVersion> {
+  return api.put<RuleVersion>(`/qc/rules/${ruleVersionId}`, payload)
+}
+
+/** 删除规则草稿（DELETE /qc/rules/{id}，仅 draft）。 */
+export function deleteRule(ruleVersionId: number): Promise<{ deleted: boolean }> {
+  return api.delete<{ deleted: boolean }>(`/qc/rules/${ruleVersionId}`)
+}
+
+/** 新建规则组（POST /qc/rule-groups，需 qc_rule_group:edit）。 */
+export function createRuleGroup(payload: SaveRuleGroupInput): Promise<RuleGroupVersion> {
+  return api.post<RuleGroupVersion>('/qc/rule-groups', payload)
+}
+
+/** 编辑规则组草稿。 */
+export function updateRuleGroup(
+  groupVersionId: number,
+  payload: SaveRuleGroupInput,
+): Promise<RuleGroupVersion> {
+  return api.put<RuleGroupVersion>(`/qc/rule-groups/${groupVersionId}`, payload)
+}
+
+/** 删除规则组草稿。 */
+export function deleteRuleGroup(groupVersionId: number): Promise<{ deleted: boolean }> {
+  return api.delete<{ deleted: boolean }>(`/qc/rule-groups/${groupVersionId}`)
+}
+
+/** 规则组加入成员（规则）。 */
+export function addRuleGroupMember(
+  groupVersionId: number,
+  ruleVersionId: number,
+  ruleOrder = 0,
+): Promise<unknown> {
+  return api.post(`/qc/rule-groups/${groupVersionId}/rules`, {
+    rule_version_id: ruleVersionId,
+    rule_order: ruleOrder,
+  })
+}
+
+/** 规则组移除成员。 */
+export function removeRuleGroupMember(
+  groupVersionId: number,
+  ruleVersionId: number,
+): Promise<unknown> {
+  return api.delete(`/qc/rule-groups/${groupVersionId}/rules/${ruleVersionId}`)
+}
+
+/** 新建模板（POST /qc/templates，需 qc_template:edit）。 */
+export function createTemplate(payload: SaveTemplateInput): Promise<TemplateVersion> {
+  return api.post<TemplateVersion>('/qc/templates', payload)
+}
+
+/** 编辑模板草稿。 */
+export function updateTemplate(
+  templateVersionId: number,
+  payload: SaveTemplateInput,
+): Promise<TemplateVersion> {
+  return api.put<TemplateVersion>(`/qc/templates/${templateVersionId}`, payload)
+}
+
+/** 删除模板草稿。 */
+export function deleteTemplate(templateVersionId: number): Promise<{ deleted: boolean }> {
+  return api.delete<{ deleted: boolean }>(`/qc/templates/${templateVersionId}`)
+}
+
+/** 锁定/解锁模板（锁定后不可编辑与增删成员）。 */
+export function lockTemplate(templateVersionId: number, locked: boolean): Promise<TemplateVersion> {
+  return api.post<TemplateVersion>(`/qc/templates/${templateVersionId}/lock`, { locked })
+}
+
+/** 复制模板（含成员关系）为新草稿。 */
+export function duplicateTemplate(
+  templateVersionId: number,
+  payload: { template_name?: string; version?: string } = {},
+): Promise<TemplateVersion> {
+  return api.post<TemplateVersion>(`/qc/templates/${templateVersionId}/duplicate`, payload)
+}
+
+/** 模板加入成员（规则或规则组二选一）。 */
+export function addTemplateMember(
+  templateVersionId: number,
+  payload: { rule_version_id?: number; rule_group_version_id?: number; rule_order?: number },
+): Promise<unknown> {
+  return api.post(`/qc/templates/${templateVersionId}/members`, payload)
+}
+
+/** 模板移除成员（按成员行 id）。 */
+export function removeTemplateMember(
+  templateVersionId: number,
+  memberId: number,
+): Promise<unknown> {
+  return api.delete(`/qc/templates/${templateVersionId}/members/${memberId}`)
+}

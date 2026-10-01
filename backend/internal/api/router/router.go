@@ -165,6 +165,23 @@ func New(opts Options) *gin.Engine {
 		qcGroup.GET("/qc/rule-groups/:group_version_id/rules", middleware.RequirePermission("qc_rule_group:view"), opts.QcHandler.ListRuleGroupMembers)
 		// 21 §二/§三：规则版本写路径（草稿保存 / 发布闸口 / 废弃），逐对象写变更历史（11 §4.5）。
 		qcGroup.PUT("/qc/rules/:rule_version_id/draft", middleware.RequirePermission("qc_rule:edit"), opts.QcHandler.SaveRuleDraft)
+		// 质控配置"可新增"（21 §二；此前只能靠规则包导入）：
+		//   规则：新建/编辑草稿/删除草稿；规则组与模板：新建/编辑/删除 + 成员增删；模板另支持复制与锁定。
+		qcGroup.POST("/qc/rules", middleware.RequirePermission("qc_rule:create"), opts.QcHandler.CreateRule)
+		qcGroup.PUT("/qc/rules/:rule_version_id", middleware.RequirePermission("qc_rule:edit"), opts.QcHandler.UpdateRuleDraft)
+		qcGroup.DELETE("/qc/rules/:rule_version_id", middleware.RequirePermission("qc_rule:edit"), opts.QcHandler.DeleteRule)
+		qcGroup.POST("/qc/rule-groups", middleware.RequirePermission("qc_rule_group:edit"), opts.QcHandler.CreateRuleGroup)
+		qcGroup.PUT("/qc/rule-groups/:group_version_id", middleware.RequirePermission("qc_rule_group:edit"), opts.QcHandler.UpdateRuleGroup)
+		qcGroup.DELETE("/qc/rule-groups/:group_version_id", middleware.RequirePermission("qc_rule_group:edit"), opts.QcHandler.DeleteRuleGroup)
+		qcGroup.POST("/qc/rule-groups/:group_version_id/rules", middleware.RequirePermission("qc_rule_group:edit"), opts.QcHandler.AddRuleGroupMember)
+		qcGroup.DELETE("/qc/rule-groups/:group_version_id/rules/:rule_version_id", middleware.RequirePermission("qc_rule_group:edit"), opts.QcHandler.RemoveRuleGroupMember)
+		qcGroup.POST("/qc/templates", middleware.RequirePermission("qc_template:edit"), opts.QcHandler.CreateTemplate)
+		qcGroup.PUT("/qc/templates/:template_version_id", middleware.RequirePermission("qc_template:edit"), opts.QcHandler.UpdateTemplate)
+		qcGroup.DELETE("/qc/templates/:template_version_id", middleware.RequirePermission("qc_template:edit"), opts.QcHandler.DeleteTemplate)
+		qcGroup.POST("/qc/templates/:template_version_id/lock", middleware.RequirePermission("qc_template:edit"), opts.QcHandler.LockTemplate)
+		qcGroup.POST("/qc/templates/:template_version_id/duplicate", middleware.RequirePermission("qc_template:edit"), opts.QcHandler.DuplicateTemplate)
+		qcGroup.POST("/qc/templates/:template_version_id/members", middleware.RequirePermission("qc_template:edit"), opts.QcHandler.AddTemplateMember)
+		qcGroup.DELETE("/qc/templates/:template_version_id/members/:member_id", middleware.RequirePermission("qc_template:edit"), opts.QcHandler.RemoveTemplateMember)
 		qcGroup.POST("/qc/rules/:rule_version_id/publish", middleware.RequirePermission("qc_rule:publish"), opts.QcHandler.PublishRule)
 		qcGroup.POST("/qc/rules/:rule_version_id/deprecate", middleware.RequirePermission("qc_rule:deprecate"), opts.QcHandler.DeprecateRule)
 		qcGroup.POST("/qc/templates/:template_version_id/publish",

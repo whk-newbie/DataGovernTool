@@ -182,7 +182,10 @@ type TemplateVersionView struct {
 	TemplateName string
 	Version      string
 	Category     string
+	Description  string
 	Status       string
+	// IsLocked 表示模板已锁定（000016 新增；锁定后不可编辑/增删成员）。
+	IsLocked     bool
 	PublishedAt  *time.Time
 	PublishedBy  string
 	DeprecatedAt *time.Time
@@ -223,6 +226,7 @@ func (r *QcConfigRepository) ListTemplateVersions(ctx context.Context, tx pgx.Tx
 	// 绑定关系用聚合子查询一次取回，避免逐行查询。
 	const query = `
 		SELECT t.id, t.tenant_id, t.template_code, t.template_name, t.version, COALESCE(t.category, ''),
+		       COALESCE(t.description, ''), COALESCE(t.is_locked, FALSE),
 		       t.status, t.published_at, COALESCE(t.published_by, ''), t.deprecated_at,
 		       COALESCE(t.deprecated_by, ''), COALESCE(t.needs_verify, FALSE),
 		       t.created_at, t.updated_at, COALESCE(t.updated_by, ''),
@@ -245,7 +249,8 @@ func (r *QcConfigRepository) ListTemplateVersions(ctx context.Context, tx pgx.Tx
 	for rows.Next() {
 		var version TemplateVersionView
 		if err := rows.Scan(&version.ID, &version.TenantID, &version.TemplateCode, &version.TemplateName,
-			&version.Version, &version.Category, &version.Status, &version.PublishedAt, &version.PublishedBy,
+			&version.Version, &version.Category, &version.Description, &version.IsLocked,
+			&version.Status, &version.PublishedAt, &version.PublishedBy,
 			&version.DeprecatedAt, &version.DeprecatedBy, &version.NeedsVerify, &version.CreatedAt,
 			&version.UpdatedAt, &version.UpdatedBy, &version.RuleCount, &version.AssetCodes); err != nil {
 			return nil, 0, fmt.Errorf("扫描模板版本失败: %w", err)
@@ -274,12 +279,14 @@ func scanRuleVersionView(row pgx.Row) (RuleVersionView, error) {
 
 // RuleGroupVersionView 是规则组版本读取视图。
 type RuleGroupVersionView struct {
-	ID                  int64
-	TenantID            int64
-	GroupCode           string
-	GroupName           string
-	Version             string
-	LogicOperator       string
+	ID            int64
+	TenantID      int64
+	GroupCode     string
+	GroupName     string
+	Version       string
+	LogicOperator string
+	// TargetFieldCode 是字段级规则组的目标字段（000016 新增；为空表示跨字段组合规则）。
+	TargetFieldCode     string
 	GroupScoreDeduction float64
 	Status              string
 	NeedsVerify         bool
@@ -319,7 +326,8 @@ func (r *QcConfigRepository) ListRuleGroupVersions(ctx context.Context, tx pgx.T
 
 	const query = `
 		SELECT g.id, g.tenant_id, g.group_code, g.group_name, g.version,
-		       COALESCE(g.logic_operator, ''), COALESCE(g.group_score_deduction, 0), g.status,
+		       COALESCE(g.logic_operator, ''), COALESCE(g.target_field_code, ''),
+		       COALESCE(g.group_score_deduction, 0), g.status,
 		       COALESCE(g.needs_verify, FALSE), g.published_at, COALESCE(g.published_by, ''),
 		       g.deprecated_at, COALESCE(g.deprecated_by, ''), g.created_at, g.updated_at,
 		       COALESCE(g.updated_by, ''),
@@ -339,7 +347,7 @@ func (r *QcConfigRepository) ListRuleGroupVersions(ctx context.Context, tx pgx.T
 	for rows.Next() {
 		var group RuleGroupVersionView
 		if err := rows.Scan(&group.ID, &group.TenantID, &group.GroupCode, &group.GroupName,
-			&group.Version, &group.LogicOperator, &group.GroupScoreDeduction, &group.Status,
+			&group.Version, &group.LogicOperator, &group.TargetFieldCode, &group.GroupScoreDeduction, &group.Status,
 			&group.NeedsVerify, &group.PublishedAt, &group.PublishedBy, &group.DeprecatedAt,
 			&group.DeprecatedBy, &group.CreatedAt, &group.UpdatedAt, &group.UpdatedBy,
 			&group.RuleCount, &group.EnabledRuleCount); err != nil {

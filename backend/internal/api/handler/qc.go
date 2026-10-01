@@ -24,6 +24,8 @@ type QcHandler struct {
 	qc       *service.QcRunService
 	config   *service.QcConfigService
 	versions *service.QcVersionService
+	// qcEdit 提供"可新增"写路径（规则/规则组/模板的增删改与成员、复制）。
+	qcEdit *service.QcConfigEditService
 }
 
 // NewQcHandler 构造处理器。
@@ -31,6 +33,9 @@ func NewQcHandler(qc *service.QcRunService, config *service.QcConfigService,
 	versions *service.QcVersionService) *QcHandler {
 	return &QcHandler{qc: qc, config: config, versions: versions}
 }
+
+// SetQcEdit 注入质控配置写路径服务（装配顺序解耦：其构造依赖 config 服务）。
+func (h *QcHandler) SetQcEdit(edit *service.QcConfigEditService) { h.qcEdit = edit }
 
 // RunQc 处理 POST /api/v1/qc/runs（正式运行或沙盒试跑）。
 func (h *QcHandler) RunQc(c *gin.Context) {

@@ -97,7 +97,10 @@ describe('动作可用性（与后端终态语义一致）', () => {
 
 describe('凭证过期提示', () => {
   it('按剩余天数给出不同口径（含已过期与建议轮换）', () => {
-    const inDays = (days: number): string => new Date(Date.now() + days * 86_400_000).toISOString()
+    // 加 +1 小时偏移：构造与断言各自调用 Date.now()，正好取整到天时可能跨毫秒边界
+    // 导致 59.9999 天 → 取整后变成 59 天（实测出现的偶发失败）。偏移后不再依赖时序。
+    const inDays = (days: number): string =>
+      new Date(Date.now() + days * 86_400_000 + 3_600_000).toISOString()
     expect(credentialExpiryText(inDays(60))).toContain('60 天后过期')
     expect(credentialExpiryText(inDays(10))).toContain('建议轮换')
     expect(credentialExpiryText(inDays(-3))).toContain('已过期')
