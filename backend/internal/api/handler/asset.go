@@ -29,6 +29,7 @@ import (
 	"github.com/whk-newbie/data-governance-platform/backend/internal/domain/entity"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/apperr"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/logger"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/repository"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/service"
 )
 
@@ -78,7 +79,11 @@ func (h *AssetHandler) CreateAsset(c *gin.Context) {
 func (h *AssetHandler) ListAssets(c *gin.Context) {
 	page := parseIntDefault(c.Query("page"), 1)
 	pageSize := parseIntDefault(c.Query("page_size"), 20)
-	assets, total, err := h.assets.ListAssets(c.Request.Context(), c.Query("keyword"), page, pageSize)
+	assets, total, err := h.assets.ListAssets(c.Request.Context(), repository.AssetListFilter{
+		Keyword:        c.Query("keyword"),
+		Category:       c.Query("category"),
+		BusinessDomain: c.Query("business_domain"),
+	}, page, pageSize)
 	if err != nil {
 		dto.Fail(c, err)
 		return

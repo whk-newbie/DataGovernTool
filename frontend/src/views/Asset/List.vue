@@ -40,14 +40,22 @@ const rows = ref<DataAsset[]>([])
 const total = ref(0)
 // 分页状态统一由 usePagination 管理（默认 20、记忆、越界钳制）。
 const pager = usePagination('assets')
-const filters = reactive({ keyword: '' })
+const filters = reactive({ keyword: '', category: '', businessDomain: '' })
+
+/** 类别/业务域下拉选项：从已加载的资产里聚合去重（没有独立字典接口，避免写死枚举）。 */
+const categoryOptions = ref<string[]>([])
+const domainOptions = ref<string[]>([])
 
 /** 是否处于筛选状态（决定空态文案）。 */
-const hasFilter = computed(() => Boolean(filters.keyword))
+const hasFilter = computed(() =>
+  Boolean(filters.keyword || filters.category || filters.businessDomain),
+)
 
 /** 重置：清空筛选并回到第 1 页。 */
 function resetFilters(): void {
   filters.keyword = ''
+  filters.category = ''
+  filters.businessDomain = ''
   pager.resetToFirstPage()
   void load()
 }
@@ -71,10 +79,25 @@ async function load(): Promise<void> {
   try {
     const result = await listAssets({
       keyword: filters.keyword || undefined,
+      category: filters.category || undefined,
+      business_domain: filters.businessDomain || undefined,
       page: pager.page.value,
       page_size: pager.pageSize.value,
     })
     rows.value = result.items ?? []
+    // 下拉选项从结果聚合（并保留历史已选项，避免"筛选后选项消失、无法切回"）
+    const categories = new Set(categoryOptions.value)
+    const domains = new Set(domainOptions.value)
+    for (const item of rows.value) {
+      if (item.category) {
+        categories.add(item.category)
+      }
+      if (item.business_domain) {
+        domains.add(item.business_domain)
+      }
+    }
+    categoryOptions.value = [...categories].sort()
+    domainOptions.value = [...domains].sort()
     total.value = result.total ?? 0
     pager.setTotal(total.value)
     void loadContracts(rows.value)
@@ -173,6 +196,32 @@ onMounted(load)
       </template>
 
       <el-form inline class="asset-list__filters">
+        <el-form-item label="所属类别">
+          <el-select
+            v-model="filters.category"
+            clearable
+            filterable
+            allow-create
+            default-first-option
+            placeholder="全部"
+            style="width: 150px"
+          >
+            <el-option v-for="item in categoryOptions" :key="item" :label="item" :value="item" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="业务域">
+          <el-select
+            v-model="filters.businessDomain"
+            clearable
+            filterable
+            allow-create
+            default-first-option
+            placeholder="全部"
+            style="width: 150px"
+          >
+            <el-option v-for="item in domainOptions" :key="item" :label="item" :value="item" />
+          </el-select>
+        </el-form-item>
         <el-form-item label="关键字">
           <el-input
             v-model="filters.keyword"

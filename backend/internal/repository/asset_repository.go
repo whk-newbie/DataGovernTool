@@ -39,12 +39,21 @@ func (r *AssetRepository) FindAssetByID(ctx context.Context, tx pgx.Tx, id int64
 }
 
 // ListAssets 分页列出资产（按 code 排序）。
-func (r *AssetRepository) ListAssets(ctx context.Context, tx pgx.Tx, keyword string, page, pageSize int) ([]entity.DataAsset, int64, error) {
+// AssetListFilter 是资产列表的筛选条件（新增筛选项请同时补 service/handler/dto 与用例）。
+type AssetListFilter struct {
+	Keyword        string
+	Category       string
+	BusinessDomain string
+}
+
+func (r *AssetRepository) ListAssets(ctx context.Context, tx pgx.Tx, filter AssetListFilter, page, pageSize int) ([]entity.DataAsset, int64, error) {
 	const countQuery = `
 		SELECT COUNT(*) FROM data_assets
-		WHERE ($1 = '' OR code ILIKE '%' || $1 || '%' OR name ILIKE '%' || $1 || '%')`
+		WHERE ($1 = '' OR code ILIKE '%' || $1 || '%' OR name ILIKE '%' || $1 || '%')
+		  AND ($2 = '' OR category = $2)
+		  AND ($3 = '' OR business_domain = $3)`
 	var total int64
-	if err := tx.QueryRow(ctx, countQuery, keyword).Scan(&total); err != nil {
+	if err := tx.QueryRow(ctx, countQuery, filter.Keyword, filter.Category, filter.BusinessDomain).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("统计资产失败: %w", err)
 	}
 
@@ -53,9 +62,12 @@ func (r *AssetRepository) ListAssets(ctx context.Context, tx pgx.Tx, keyword str
 		       COALESCE(business_domain, ''), is_system, COALESCE(created_by, ''), created_at, updated_at
 		FROM data_assets
 		WHERE ($1 = '' OR code ILIKE '%' || $1 || '%' OR name ILIKE '%' || $1 || '%')
+		  AND ($2 = '' OR category = $2)
+		  AND ($3 = '' OR business_domain = $3)
 		ORDER BY code
-		LIMIT $2 OFFSET $3`
-	rows, err := tx.Query(ctx, listQuery, keyword, pageSize, (page-1)*pageSize)
+		LIMIT $4 OFFSET $5`
+	rows, err := tx.Query(ctx, listQuery, filter.Keyword, filter.Category, filter.BusinessDomain,
+		pageSize, (page-1)*pageSize)
 	if err != nil {
 		return nil, 0, fmt.Errorf("查询资产失败: %w", err)
 	}

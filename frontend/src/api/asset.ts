@@ -183,7 +183,15 @@ export interface AssetUpdateRequest {
 
 /** GET /api/v1/assets（需 asset:view）。 */
 export function listAssets(
-  query: { keyword?: string; page?: number; page_size?: number } = {},
+  query: {
+    keyword?: string
+    /** 所属类别（精确匹配，2026-10 新增后端筛选参数）。 */
+    category?: string
+    /** 业务域（精确匹配，2026-10 新增后端筛选参数）。 */
+    business_domain?: string
+    page?: number
+    page_size?: number
+  } = {},
 ): Promise<PageResult<DataAsset>> {
   return api.get<PageResult<DataAsset>>('/assets', { ...query })
 }

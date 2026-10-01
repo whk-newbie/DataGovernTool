@@ -635,13 +635,13 @@ func (s *AssetService) transition(ctx context.Context, contractVersionID int64, 
 }
 
 // ListAssets 列出资产。
-func (s *AssetService) ListAssets(ctx context.Context, keyword string, page, pageSize int) ([]entity.DataAsset, int64, error) {
+func (s *AssetService) ListAssets(ctx context.Context, filter repository.AssetListFilter, page, pageSize int) ([]entity.DataAsset, int64, error) {
 	var (
 		assets []entity.DataAsset
 		total  int64
 	)
 	err := database.WithTx(ctx, s.pool, database.PlatformScope(), func(tx pgx.Tx) error {
-		list, count, err := s.repo.ListAssets(ctx, tx, keyword, page, pageSize)
+		list, count, err := s.repo.ListAssets(ctx, tx, filter, page, pageSize)
 		if err != nil {
 			return err
 		}
