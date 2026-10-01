@@ -19,10 +19,10 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/whk-newbie/data-governance-platform/backend/internal/api/dto"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/api/middleware"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/domain/entity"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/domain/rulespkg"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/apperr"
-	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/database"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/service"
 )
 
@@ -216,12 +216,14 @@ func (h *QcPackageHandler) ExportPackage(c *gin.Context) {
 			return
 		}
 	}
-	// 平台管理员无租户上下文：此前直接拿 0 去写 tenant_id 外键 → 500 且无原因（实测缺陷）。
-	tenantID, err := database.RequireTenantID(scope)
+	// 目标租户解析（19 §4.4）：平台管理员按请求指定的租户操作；租户账号锁自身租户。
+	// 此前平台管理员拿 TenantID=0 去写外键 → 500（实测缺陷），现改为"显式选择目标租户即可用"。
+	tenantID, _, _, err := middleware.ResolveTenant(c)
 	if err != nil {
 		dto.Fail(c, err)
 		return
 	}
+	_ = scope
 	result, err := h.packages.ExportPackage(c.Request.Context(), service.ExportInput{
 		TenantID:      tenantID,
 		TemplateCodes: req.TemplateCodes,
