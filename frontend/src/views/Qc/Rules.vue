@@ -11,7 +11,7 @@
 import { Delete, Edit, Plus, Refresh, Search } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { computed, onMounted, reactive, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 
 import {
   createRule,
@@ -42,6 +42,15 @@ import {
 import { useAuthStore } from '@/stores/auth'
 
 const router = useRouter()
+const route = useRoute()
+
+/**
+ * 模板/规则组上下文（`/qc/rules?template_version_id=X&rule_group_version_id=Y`）：
+ * 从模板页点"新增规则"进来时，父级链自动填好并锁定——严格父子模型下，
+ * 让用户重新选一遍父级既啰嗦又容易选错。
+ */
+const contextTemplateId = computed(() => Number(route.query.template_version_id ?? 0))
+const contextGroupId = computed(() => Number(route.query.rule_group_version_id ?? 0))
 const authStore = useAuthStore()
 /** 写权限（19 §二）：无权限时按钮置灰，避免点了才报错。 */
 const canCreate = computed(() => authStore.hasPermission('qc_rule:create'))
@@ -191,12 +200,15 @@ async function openCreate(): Promise<void> {
   await loadParentOptions()
   fieldOptions.value = []
   groupOptions.value = []
-  selectedTemplateId.value = 0
+  selectedTemplateId.value = contextTemplateId.value
+  if (contextTemplateId.value) {
+    groupOptions.value = await loadGroupOptions(contextTemplateId.value).catch(() => [])
+  }
   Object.assign(form, {
     ruleCode: '',
     ruleName: '',
     ruleType: 'required',
-    ruleGroupVersionId: 0,
+    ruleGroupVersionId: contextGroupId.value,
     targetAssetCode: '',
     targetFieldCode: '',
     errorMessageTemplate: '',

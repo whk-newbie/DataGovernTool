@@ -8,6 +8,7 @@
 import { Refresh, Search, View, Plus, Edit, Delete } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { computed, onMounted, reactive, ref } from 'vue'
+import { useRoute } from 'vue-router'
 
 import {
   createRuleGroup,
@@ -37,6 +38,13 @@ import type { ApiError } from '@/types/api'
 import { formatDateTime } from '@/utils/format'
 
 const authStore = useAuthStore()
+const route = useRoute()
+
+/**
+ * 模板上下文（`/qc/rule-groups?template_version_id=X`）：从模板页点"新增规则组"进来时，
+ * 模板归属自动填好并**锁定**（避免在多模板间选错父级）；直接进本页则为空、由用户选。
+ */
+const contextTemplateId = computed(() => Number(route.query.template_version_id ?? 0))
 
 const groups = ref<RuleGroupVersion[]>([])
 const total = ref(0)
@@ -389,6 +397,7 @@ onMounted(() => load())
           filterable
           placeholder="选择模板（必选）"
           style="width: 100%"
+          :disabled="contextTemplateId > 0"
         >
           <el-option
             v-for="item in templateOptions"
@@ -447,6 +456,13 @@ onMounted(() => load())
       <el-form-item label="组扣分">
         <el-input-number v-model="groupForm.groupScoreDeduction" :min="0" :step="1" />
       </el-form-item>
+      <el-alert
+        v-if="contextTemplateId > 0"
+        type="info"
+        :closable="false"
+        show-icon
+        title="模板归属已按模板页上下文自动填写并锁定（严格父子：规则组必属一个模板）；如需换模板请回到模板列表操作。"
+      />
     </el-form>
     <el-alert
       type="info"

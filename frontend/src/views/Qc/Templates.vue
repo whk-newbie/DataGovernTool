@@ -9,6 +9,7 @@
 import { Refresh, Search, Plus, Edit, Delete, CopyDocument, Lock } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { computed, onMounted, reactive, ref } from 'vue'
+import { useRouter } from 'vue-router'
 
 import {
   createTemplate,
@@ -27,6 +28,7 @@ import type { ApiError } from '@/types/api'
 import { formatDateTime } from '@/utils/format'
 
 const authStore = useAuthStore()
+const router = useRouter()
 const canEditTemplate = computed(() => authStore.hasPermission('qc_template:edit'))
 
 const templates = ref<TemplateVersion[]>([])
@@ -239,7 +241,7 @@ onMounted(() => load())
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="250" fixed="right">
+      <el-table-column label="操作" width="340" fixed="right">
         <template #default="{ row }">
           <el-button
             v-if="row.status === 'draft'"
@@ -250,6 +252,34 @@ onMounted(() => load())
             :disabled="!canEditTemplate"
             @click.stop="openEditTemplate(row)"
             >编辑</el-button
+          >
+          <el-button
+            link
+            type="primary"
+            size="small"
+            :icon="Plus"
+            :disabled="!canEditTemplate"
+            @click.stop="
+              router.push({
+                path: '/qc/rule-groups',
+                query: { template_version_id: row.template_version_id },
+              })
+            "
+            >加规则组</el-button
+          >
+          <el-button
+            link
+            type="primary"
+            size="small"
+            :icon="Plus"
+            :disabled="!canEditTemplate"
+            @click.stop="
+              router.push({
+                path: '/qc/rules',
+                query: { template_version_id: row.template_version_id },
+              })
+            "
+            >加规则</el-button
           >
           <el-button
             link
