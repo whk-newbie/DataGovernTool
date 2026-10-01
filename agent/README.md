@@ -93,6 +93,31 @@ DGP_WORKFLOW_CODE=<wf_code> python3 -m dgp_agent run
 | `DGP_WORKER_RESTART_LIMIT` | `3` | 单槽位最大重启次数，超过则放弃并告警 |
 | `DGP_WORKER_STOP_TIMEOUT` | `30` | 优雅停止时等待 worker 收尾的秒数 |
 
+## 日志 spool：配额与限速（11 §十二）
+
+后端不可用时日志落本地 JSONL 批次（`<spool_dir>/<时间戳>-<序号>.jsonl`），恢复后补报、成功即删。
+**四道空间闸 + 一道时间闸**，避免"日志兜底"本身变成故障：
+
+| 变量 | 默认 | 作用 |
+| --- | --- | --- |
+| `DGP_SPOOL_MAX_BATCHES` | 200 | 批次数上限 |
+| `DGP_SPOOL_MAX_BYTES` | 64 MiB | 目录总字节上限（与批次数双约束，先到者淘汰） |
+| `DGP_SPOOL_MAX_BATCH_BYTES` | 4 MiB | 单批次上限：超限**按条截断**（保留尽可能多日志）并计数 |
+| `DGP_SPOOL_MIN_FREE_BYTES` | 256 MiB | 磁盘余量下限：低于则**停止落盘**并计数告警（宁可丢兜底，也不能写满节点磁盘） |
+| `DGP_SPOOL_REPLAY_INTERVAL` | 5 s | 补报最小间隔；连续失败按 2 倍指数退避（上限 60 s） |
+| `DGP_SPOOL_REPLAY_MAX_BATCHES` | 5 | 每轮最多补报批次数（不让补报拖慢主循环） |
+
+行为要点：
+
+1. **一律丢最旧**：新日志价值高于旧日志（排障看的是最近一次运行）；每次丢弃/截断都计数。
+2. **计数器随心跳上报**：`spool_batches/spool_entries/spool_bytes/spool_enabled`（可选
+   `spool_dropped_batches/spool_dropped_entries/spool_trimmed_entries/spool_replay_failures`）。
+   **静默丢日志是不可接受的**——平台侧据此告警"某 Agent 的日志兜底已在丢数据"。
+3. **写入原子化**：先写 `.tmp` 再 `os.replace`，进程被杀不会留下半截批次；补报时仍会跳过损坏行。
+4. **崩溃恢复**：进程重启后先扫描目录（`rescan`）把已有积压计入配额，否则新进程会以为目录是空的。
+5. **失败保留**：补报失败**不删**批次（磁盘是最后一道防线），只退避重试。
+6. `python3 -m dgp_agent doctor` 会打印 `spool` 现状与 `spool_limits`，是排查磁盘问题的第一入口。
+
 ## 机器面 mTLS（16 §4.1：生产主方案）
 
 Agent 支持用**客户端证书**证明身份（无需 API Key）：

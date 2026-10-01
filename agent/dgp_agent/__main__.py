@@ -42,6 +42,15 @@ def cmd_doctor(config: AgentConfig) -> int:
         "workflow_code": config.workflow_code,
         "handlers": registered_codes(),
         "spool": runtime.spool.stats().__dict__,
+        # spool 配额（11 §十二）：运维一眼看出"能用多少磁盘、已经丢了多少"。
+        "spool_limits": {
+            "max_batches": config.spool_max_batches,
+            "max_bytes": config.spool_max_bytes,
+            "max_batch_bytes": config.spool_max_batch_bytes,
+            "min_free_bytes": config.spool_min_free_bytes,
+            "replay_interval_seconds": config.spool_replay_interval,
+            "replay_max_batches_per_round": config.spool_replay_max_batches,
+        },
         "resources": runtime.heartbeat_payload(),
     }
     print(json.dumps(info, ensure_ascii=False, indent=2))

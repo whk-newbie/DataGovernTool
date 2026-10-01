@@ -127,7 +127,14 @@ def worker_main(worker_id: int, config: AgentConfig, stats_queue: "mp.Queue[dict
     client = AgentClient(config)
     stats = WorkerStats(worker_id=worker_id, pid=os.getpid(), status=WORKER_IDLE)
     # 子进程各自的 spool 兜底：父进程不可达时至少把日志落到同一 spool 目录（与父进程一致）。
-    spool = LogSpool(spool_dir or config.spool_dir, config.spool_max_batches)
+    spool = LogSpool(
+        spool_dir or config.spool_dir,
+        max_batches=config.spool_max_batches,
+        max_bytes=config.spool_max_bytes,
+        max_batch_bytes=config.spool_max_batch_bytes,
+        min_free_bytes=config.spool_min_free_bytes,
+        replay_interval=config.spool_replay_interval,
+    )
     seq = 0
     claim_errors = 0
     backoff = config.poll_interval

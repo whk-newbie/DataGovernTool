@@ -97,7 +97,14 @@ class AgentRuntime:
                  worker_factory: Callable[[int, Any, Any, Any], Any] | None = None) -> None:
         self.config = config
         self.client = client or AgentClient(config)
-        self.spool = LogSpool(config.spool_dir, config.spool_max_batches)
+        self.spool = LogSpool(
+            config.spool_dir,
+            max_batches=config.spool_max_batches,
+            max_bytes=config.spool_max_bytes,
+            max_batch_bytes=config.spool_max_batch_bytes,
+            min_free_bytes=config.spool_min_free_bytes,
+            replay_interval=config.spool_replay_interval,
+        )
         self.draining = False
         self._task_log_seq = 0
         # ---------- 多进程 worker 池状态（07 §三） ----------
@@ -144,10 +151,17 @@ class AgentRuntime:
             self.spool.append(entries)
             return 0, len(entries)
 
-    def replay_spool(self, limit: int = 10) -> int:
-        """补报本地积压日志（成功即删除批次）。"""
+    def replay_spool(self, limit: int | None = None) -> int:
+        """补报本地积压日志（成功即删除批次）。
+
+        限速（11 §十二）：调用前先看 `should_replay()`——后端不可达时按指数退避，
+        避免"每轮心跳都重试"把后端打爆、把 Agent 日志刷屏；失败时**保留**批次（磁盘是最后防线）。
+        """
+        if not self.spool.should_replay():
+            return 0
         replayed = 0
-        for path, entries in self.spool.drain(limit):
+        failed = False
+        for path, entries in self.spool.drain(limit if limit is not None else self.config.spool_replay_max_batches):
             if not entries:
                 self.spool.delete(path)
                 continue
@@ -155,9 +169,11 @@ class AgentRuntime:
                 self.client.report_logs(entries)
             except (AgentAPIError, AgentAuthError) as error:
                 logger.warning("spool 补报失败，保留批次 %s：%s", path.name, error)
+                failed = True
                 break
             self.spool.delete(path)
             replayed += 1
+        self.spool.note_replay_result(ok=not failed)
         return replayed
 
     # ---------- 单轮 ----------
@@ -192,7 +208,24 @@ class AgentRuntime:
         if current_run_id:
             payload["current_run_id"] = current_run_id
         # 父进程本地 spool 积压（跨 worker 共享同一目录）随心跳暴露，便于平台侧发现日志积压。
-        payload["spool_batches"] = self.spool.stats().batches
+        # 除批次数外还上报字节与**丢弃/截断计数**：静默丢日志是不可接受的（11 §五 可观测性），
+        # 平台侧据此告警"某 Agent 的日志兜底已在丢数据"。
+        spool_stats = self.spool.stats()
+        payload["spool_batches"] = spool_stats.batches
+        payload["spool_entries"] = spool_stats.entries
+        payload["spool_bytes"] = spool_stats.bytes
+        payload["spool_enabled"] = spool_stats.enabled
+        if not spool_stats.enabled and spool_stats.disabled_reason:
+            payload["spool_disabled_reason"] = spool_stats.disabled_reason
+        if spool_stats.dropped_batches or spool_stats.trimmed_entries:
+            payload["spool_dropped_batches"] = spool_stats.dropped_batches
+            payload["spool_dropped_entries"] = spool_stats.dropped_entries
+            payload["spool_trimmed_entries"] = spool_stats.trimmed_entries
+            logger.warning("spool 已丢弃 %s 批 / %s 条、截断 %s 条（配额或磁盘余量不足）",
+                           spool_stats.dropped_batches, spool_stats.dropped_entries,
+                           spool_stats.trimmed_entries)
+        if spool_stats.replay_failures:
+            payload["spool_replay_failures"] = spool_stats.replay_failures
         return payload
 
     def worker_snapshot(self) -> list[dict[str, Any]]:
@@ -404,7 +437,7 @@ class AgentRuntime:
                     except AgentAPIError as error:
                         logger.warning("心跳失败：%s", error)
                     # 心跳成功顺便补报 spool（多进程模式下由父进程统一负责）。
-                    replayed = self.replay_spool(limit=5)
+                    replayed = self.replay_spool()
                     if replayed:
                         logger.info("补报 spool %s 批", replayed)
                     next_heartbeat = now + self.config.heartbeat_interval
@@ -416,7 +449,7 @@ class AgentRuntime:
             # 退出前最后一次心跳 + 尽力补报（16 §3.3 排空语义）。
             try:
                 self.client.heartbeat(self.heartbeat_payload(status="draining"))
-                replayed = self.replay_spool(limit=50)
+                replayed = self.replay_spool(limit=self.config.spool_replay_max_batches)
                 logger.info("排空完成：补报 %s 批日志（强制终止 worker %s 个）", replayed, alive)
             except (AgentAPIError, AgentAuthError) as error:
                 logger.warning("排空补报失败（保留 spool 待下次启动补报）：%s", error)

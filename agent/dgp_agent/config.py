@@ -75,6 +75,27 @@ class AgentConfig:
         default_factory=lambda: Path(_env("DGP_SPOOL_DIR", str(Path.home() / ".dgp-agent" / "spool")))
     )
     spool_max_batches: int = field(default_factory=lambda: _env_int("DGP_SPOOL_MAX_BATCHES", 200))
+    # ---- spool 空间配额（11 §十二；防止写爆节点磁盘）----
+    # 目录总字节上限（默认 64 MiB）：与批次数双约束，取先到者淘汰最旧批次。
+    spool_max_bytes: int = field(
+        default_factory=lambda: _env_int("DGP_SPOOL_MAX_BYTES", 64 * 1024 * 1024)
+    )
+    # 单批次上限（默认 4 MiB）：超限按条截断并计数（保留尽可能多的日志）。
+    spool_max_batch_bytes: int = field(
+        default_factory=lambda: _env_int("DGP_SPOOL_MAX_BATCH_BYTES", 4 * 1024 * 1024)
+    )
+    # 磁盘剩余空间下限（默认 256 MiB）：低于则停止落盘并告警（宁可丢兜底也不能写满节点）。
+    spool_min_free_bytes: int = field(
+        default_factory=lambda: _env_int("DGP_SPOOL_MIN_FREE_BYTES", 256 * 1024 * 1024)
+    )
+    # 补报最小间隔（秒）：配合指数退避，避免后端不可达时每轮都重试。
+    spool_replay_interval: float = field(
+        default_factory=lambda: _env_float("DGP_SPOOL_REPLAY_INTERVAL", 5.0)
+    )
+    # 每轮最多补报批次数（避免一次心跳处理过多批次拖慢主循环）。
+    spool_replay_max_batches: int = field(
+        default_factory=lambda: _env_int("DGP_SPOOL_REPLAY_MAX_BATCHES", 5)
+    )
     http_timeout: float = field(default_factory=lambda: _env_float("DGP_HTTP_TIMEOUT", 15.0))
     # 单轮执行后退出（用于验收/冒烟，不进入常驻循环）。
     once: bool = field(default_factory=lambda: _env("DGP_ONCE", "false").lower() in {"1", "true", "yes"})

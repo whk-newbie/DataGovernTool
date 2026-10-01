@@ -137,7 +137,7 @@ agent-image: ## 构建 Agent 运行镜像（离线可用 AGENT_BASE_IMAGE 指定
 	@echo "镜像：$(AGENT_IMAGE)（探针：docker run --rm $(AGENT_IMAGE) doctor）"
 
 .PHONY: agent-test
-agent-test: ## Agent 运行时离线单测（假后端，28 用例：含多进程 worker 池与监督者）
+agent-test: ## Agent 运行时离线单测（假后端，38 用例：多进程 worker 池、spool 配额与限速）
 	cd $(AGENT_DIR) && python3 -m unittest discover -s tests
 
 .PHONY: agent-doctor
