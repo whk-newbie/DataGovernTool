@@ -25,6 +25,11 @@ export interface RuleVersion {
   remediation_strategy?: string
   status: string
   needs_verify: boolean
+  /** 父级链路（模板 › 规则组）：000017 严格父子，列表页展示归属。 */
+  parent_group_code?: string
+  parent_group_name?: string
+  parent_template_code?: string
+  parent_template_name?: string
   published_at?: string
   published_by?: string
   deprecated_at?: string

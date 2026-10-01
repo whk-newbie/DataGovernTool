@@ -31,7 +31,12 @@ type RuleVersionResponse struct {
 	DeprecatedBy        string         `json:"deprecated_by,omitempty"`
 	CreatedAt           time.Time      `json:"created_at"`
 	UpdatedAt           time.Time      `json:"updated_at"`
-	UpdatedBy           string         `json:"updated_by,omitempty"`
+	// 父级链路（模板 › 规则组）：列表页展示"这条规则属于谁"（000017 严格父子）。
+	ParentGroupCode    string `json:"parent_group_code,omitempty"`
+	ParentGroupName    string `json:"parent_group_name,omitempty"`
+	ParentTemplateCode string `json:"parent_template_code,omitempty"`
+	ParentTemplateName string `json:"parent_template_name,omitempty"`
+	UpdatedBy          string `json:"updated_by,omitempty"`
 }
 
 // NewRuleVersionResponse 转换规则版本。
@@ -47,6 +52,8 @@ func NewRuleVersionResponse(version repository.RuleVersionView) RuleVersionRespo
 		PublishedBy: version.PublishedBy, DeprecatedAt: version.DeprecatedAt,
 		DeprecatedBy: version.DeprecatedBy, CreatedAt: version.CreatedAt,
 		UpdatedAt: version.UpdatedAt, UpdatedBy: version.UpdatedBy,
+		ParentGroupCode: version.ParentGroupCode, ParentGroupName: version.ParentGroupName,
+		ParentTemplateCode: version.ParentTemplateCode, ParentTemplateName: version.ParentTemplateName,
 	}
 }
 

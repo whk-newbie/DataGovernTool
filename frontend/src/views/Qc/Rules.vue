@@ -446,6 +446,14 @@ onMounted(() => load())
         <template #default="{ row }">{{ formatDateTime(row.updated_at) }}</template>
       </el-table-column>
       <el-table-column prop="updated_by" label="更新人" width="120" />
+      <el-table-column label="归属（模板 › 规则组）" min-width="220">
+        <template #default="{ row }">
+          <span v-if="row.parent_template_name || row.parent_group_name">
+            {{ row.parent_template_name || '—' }} › {{ row.parent_group_name || '—' }}
+          </span>
+          <span v-else class="rules__muted">未归属（历史数据）</span>
+        </template>
+      </el-table-column>
       <el-table-column label="操作" width="90" fixed="right">
         <template #default="{ row }">
           <el-button link type="primary" size="small" @click.stop="openRule(row)">详情</el-button>

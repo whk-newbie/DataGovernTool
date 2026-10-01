@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -45,6 +46,12 @@ type RuleVersionView struct {
 	CreatedAt            time.Time
 	UpdatedAt            time.Time
 	UpdatedBy            string
+	// 父级链路（模板 › 规则组）：列表页要显示"这条规则属于谁"，
+	// 否则改完规则不知道该去哪个模板下验证。历史数据可能为空（无父）。
+	ParentGroupCode    string
+	ParentGroupName    string
+	ParentTemplateCode string
+	ParentTemplateName string
 }
 
 // SQLTemplate 从 rule_config 取 SQL 模板（custom_sql 规则）。
@@ -98,8 +105,23 @@ func (r *QcConfigRepository) ListRuleVersions(ctx context.Context, tx pgx.Tx, te
 		return nil, 0, fmt.Errorf("统计规则版本失败: %w", err)
 	}
 
-	rows, err := tx.Query(ctx, `SELECT `+ruleVersionColumns+` FROM qc_rule_versions`+where+`
-		ORDER BY id DESC LIMIT $8 OFFSET $9`,
+	// 父级链路（模板 › 规则组）用**标量关联子查询**取：
+	// ruleVersionColumns 是无别名列常量且被多处查询共用，改成 JOIN 会引入列名歧义、
+	// 而要整体加前缀就得动所有调用点（风险大于收益）。
+	const listQuery = `SELECT ` + ruleVersionColumns + `,
+		       COALESCE((SELECT g.group_code FROM qc_rule_group_versions g
+		                  WHERE g.id = qc_rule_versions.rule_group_version_id), ''),
+		       COALESCE((SELECT g.group_name FROM qc_rule_group_versions g
+		                  WHERE g.id = qc_rule_versions.rule_group_version_id), ''),
+		       COALESCE((SELECT tpl.template_code FROM qc_template_versions tpl
+		                  WHERE tpl.id = (SELECT g2.template_version_id FROM qc_rule_group_versions g2
+		                                   WHERE g2.id = qc_rule_versions.rule_group_version_id)), ''),
+		       COALESCE((SELECT tpl.template_name FROM qc_template_versions tpl
+		                  WHERE tpl.id = (SELECT g2.template_version_id FROM qc_rule_group_versions g2
+		                                   WHERE g2.id = qc_rule_versions.rule_group_version_id)), '')
+		FROM qc_rule_versions` + where + `
+		ORDER BY id DESC LIMIT $8 OFFSET $9`
+	rows, err := tx.Query(ctx, listQuery,
 		tenantID, filter.Status, filter.Severity, filter.Category, filter.RuleType,
 		filter.RuleCode, filter.Keyword, filter.PageSize, (filter.Page-1)*filter.PageSize)
 	if err != nil {
@@ -109,13 +131,32 @@ func (r *QcConfigRepository) ListRuleVersions(ctx context.Context, tx pgx.Tx, te
 
 	versions := make([]RuleVersionView, 0, filter.PageSize)
 	for rows.Next() {
-		version, err := scanRuleVersionView(rows)
+		version, err := scanRuleVersionWithParent(rows)
 		if err != nil {
 			return nil, 0, err
 		}
 		versions = append(versions, version)
 	}
 	return versions, total, rows.Err()
+}
+
+// scanRuleVersionWithParent 扫描"规则版本 + 父级链路"（列表专用）。
+func scanRuleVersionWithParent(row pgx.Row) (RuleVersionView, error) {
+	var version RuleVersionView
+	err := row.Scan(&version.ID, &version.TenantID, &version.RuleCode, &version.RuleName, &version.Version,
+		&version.RuleType, &version.TargetFieldCode, &version.RuleConfig, &version.ErrorMessageTemplate,
+		&version.Severity, &version.Category, &version.ScoreDeduction, &version.RemediationStrategy,
+		&version.Status, &version.PublishedAt, &version.PublishedBy, &version.DeprecatedAt,
+		&version.DeprecatedBy, &version.NeedsVerify, &version.CreatedAt, &version.UpdatedAt, &version.UpdatedBy,
+		&version.ParentGroupCode, &version.ParentGroupName,
+		&version.ParentTemplateCode, &version.ParentTemplateName)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return RuleVersionView{}, ErrNotFound
+	}
+	if err != nil {
+		return RuleVersionView{}, fmt.Errorf("查询规则版本（含父级）失败: %w", err)
+	}
+	return version, nil
 }
 
 // FindRuleVersion 读取单个规则版本（含租户校验）。
