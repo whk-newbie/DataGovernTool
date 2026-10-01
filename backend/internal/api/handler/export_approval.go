@@ -35,9 +35,9 @@ func NewExportApprovalHandler(approvals *service.ExportApprovalService) *ExportA
 
 // List 处理 GET /api/v1/export-approvals。
 func (h *ExportApprovalHandler) List(c *gin.Context) {
-	scope, ok := scopeFromContext(c)
-	if !ok {
-		dto.FailWithCode(c, apperr.CodeAuthUnauthorized, "未登录")
+	tenantID, _, _, tenantErr := middleware.ResolveTenant(c)
+	if tenantErr != nil {
+		dto.Fail(c, tenantErr)
 		return
 	}
 	page := parseIntDefault(c.Query("page"), 1)
@@ -48,7 +48,7 @@ func (h *ExportApprovalHandler) List(c *gin.Context) {
 		dto.FailWithCode(c, apperr.CodePermissionDenied, "查看全部导出申请需要 export:approve 权限")
 		return
 	}
-	items, total, err := h.approvals.ListExportApprovals(c.Request.Context(), scope.TenantID,
+	items, total, err := h.approvals.ListExportApprovals(c.Request.Context(), tenantID,
 		c.Query("status"), actorFrom(c), mineOnly, page, pageSize)
 	if err != nil {
 		dto.Fail(c, err)
@@ -63,16 +63,16 @@ func (h *ExportApprovalHandler) List(c *gin.Context) {
 
 // Get 处理 GET /api/v1/export-approvals/{approval_id}。
 func (h *ExportApprovalHandler) Get(c *gin.Context) {
-	scope, ok := scopeFromContext(c)
-	if !ok {
-		dto.FailWithCode(c, apperr.CodeAuthUnauthorized, "未登录")
+	tenantID, _, _, tenantErr := middleware.ResolveTenant(c)
+	if tenantErr != nil {
+		dto.Fail(c, tenantErr)
 		return
 	}
 	approvalID, ok := parsePathID(c, "approval_id")
 	if !ok {
 		return
 	}
-	item, err := h.approvals.GetExportApproval(c.Request.Context(), scope.TenantID, approvalID, actorFrom(c), h.canApprove(c))
+	item, err := h.approvals.GetExportApproval(c.Request.Context(), tenantID, approvalID, actorFrom(c), h.canApprove(c))
 	if err != nil {
 		dto.Fail(c, err)
 		return
@@ -82,9 +82,9 @@ func (h *ExportApprovalHandler) Get(c *gin.Context) {
 
 // Submit 处理 POST /api/v1/export-approvals。
 func (h *ExportApprovalHandler) Submit(c *gin.Context) {
-	scope, ok := scopeFromContext(c)
-	if !ok {
-		dto.FailWithCode(c, apperr.CodeAuthUnauthorized, "未登录")
+	tenantID, _, _, tenantErr := middleware.ResolveTenant(c)
+	if tenantErr != nil {
+		dto.Fail(c, tenantErr)
 		return
 	}
 	var req dto.ExportApprovalRequest
@@ -93,7 +93,7 @@ func (h *ExportApprovalHandler) Submit(c *gin.Context) {
 		return
 	}
 	item, err := h.approvals.SubmitExportApproval(c.Request.Context(), service.SubmitExportApprovalInput{
-		TenantID:        scope.TenantID,
+		TenantID:        tenantID,
 		ResourceType:    req.ResourceType,
 		ResourceID:      req.ResourceID,
 		ResourceName:    req.ResourceName,
@@ -122,16 +122,16 @@ func (h *ExportApprovalHandler) Reject(c *gin.Context) {
 
 // Cancel 处理 POST /api/v1/export-approvals/{approval_id}/cancel。
 func (h *ExportApprovalHandler) Cancel(c *gin.Context) {
-	scope, ok := scopeFromContext(c)
-	if !ok {
-		dto.FailWithCode(c, apperr.CodeAuthUnauthorized, "未登录")
+	tenantID, _, _, tenantErr := middleware.ResolveTenant(c)
+	if tenantErr != nil {
+		dto.Fail(c, tenantErr)
 		return
 	}
 	approvalID, ok := parsePathID(c, "approval_id")
 	if !ok {
 		return
 	}
-	item, err := h.approvals.CancelExportApproval(c.Request.Context(), scope.TenantID, approvalID, actorFrom(c))
+	item, err := h.approvals.CancelExportApproval(c.Request.Context(), tenantID, approvalID, actorFrom(c))
 	if err != nil {
 		dto.Fail(c, err)
 		return
@@ -141,9 +141,9 @@ func (h *ExportApprovalHandler) Cancel(c *gin.Context) {
 
 // decide 复用批准/驳回流程。
 func (h *ExportApprovalHandler) decide(c *gin.Context, approve bool) {
-	scope, ok := scopeFromContext(c)
-	if !ok {
-		dto.FailWithCode(c, apperr.CodeAuthUnauthorized, "未登录")
+	tenantID, _, _, tenantErr := middleware.ResolveTenant(c)
+	if tenantErr != nil {
+		dto.Fail(c, tenantErr)
 		return
 	}
 	approvalID, ok := parsePathID(c, "approval_id")
@@ -156,7 +156,7 @@ func (h *ExportApprovalHandler) decide(c *gin.Context, approve bool) {
 		return
 	}
 	item, err := h.approvals.DecideExportApproval(c.Request.Context(), service.DecideExportApprovalInput{
-		TenantID:   scope.TenantID,
+		TenantID:   tenantID,
 		ApprovalID: approvalID,
 		Approve:    approve,
 		Comment:    req.Comment,
