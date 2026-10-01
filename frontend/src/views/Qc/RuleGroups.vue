@@ -26,6 +26,12 @@ import {
   RULE_STATUS_LABELS,
   SEVERITY_LABELS,
 } from '@/utils/enums'
+import {
+  loadAssetOptions,
+  loadFieldOptions,
+  loadTemplateOptions,
+  type Option,
+} from '@/views/Qc/parentOptions'
 import { useAuthStore } from '@/stores/auth'
 import type { ApiError } from '@/types/api'
 import { formatDateTime } from '@/utils/format'
@@ -86,13 +92,44 @@ const groupDialog = reactive({ visible: false, saving: false, editingID: 0 })
 const groupForm = reactive({
   groupCode: '',
   groupName: '',
+  templateVersionId: 0,
   logicOperator: 'AND',
+  targetAssetCode: '',
   targetFieldCode: '',
   groupScoreDeduction: 0,
 })
+/** 父级下拉数据（模板 / 资产 / 字段）。 */
+const templateOptions = ref<Option[]>([])
+const assetOptions = ref<Option[]>([])
+const fieldOptions = ref<Option[]>([])
+
+/** 载入模板与资产下拉（首次或强制刷新时请求）。 */
+async function loadParentOptions(force = false): Promise<void> {
+  if (!force && templateOptions.value.length > 0) {
+    return
+  }
+  try {
+    const [templates, assets] = await Promise.all([loadTemplateOptions(), loadAssetOptions()])
+    templateOptions.value = templates
+    assetOptions.value = assets
+  } catch (error) {
+    ElMessage.error((error as ApiError).message)
+  }
+}
+
+/** 切换资产 → 重新加载该资产已发布契约的字段清单。 */
+async function onAssetChange(assetCode: string): Promise<void> {
+  groupForm.targetFieldCode = ''
+  try {
+    fieldOptions.value = assetCode ? await loadFieldOptions(assetCode) : []
+  } catch {
+    fieldOptions.value = []
+  }
+}
 const canEditGroup = computed(() => authStore.hasPermission('qc_rule_group:edit'))
 
 function openCreateGroup(): void {
+  void loadParentOptions()
   Object.assign(groupForm, {
     groupCode: '',
     groupName: '',
@@ -112,6 +149,7 @@ function openEditGroup(row: {
   target_field_code?: string
   group_score_deduction: number
 }): void {
+  void loadParentOptions()
   Object.assign(groupForm, {
     groupCode: row.group_code,
     groupName: row.group_name,
@@ -128,10 +166,24 @@ async function saveGroup(): Promise<void> {
     ElMessage.warning('规则组名称必填')
     return
   }
+  if (!groupForm.templateVersionId) {
+    ElMessage.warning('请选择所属模板（规则组必须归属一个模板）')
+    return
+  }
+  if (!groupForm.targetAssetCode) {
+    ElMessage.warning('请选择目标资产（表）')
+    return
+  }
+  if (!groupForm.targetFieldCode) {
+    ElMessage.warning('请选择目标字段')
+    return
+  }
   const payload = {
     group_name: groupForm.groupName.trim(),
+    template_version_id: groupForm.templateVersionId,
     logic_operator: groupForm.logicOperator,
-    target_field_code: groupForm.targetFieldCode.trim() || undefined,
+    target_asset_code: groupForm.targetAssetCode,
+    target_field_code: groupForm.targetFieldCode,
     group_score_deduction: groupForm.groupScoreDeduction,
     ...(groupForm.groupCode.trim() ? { group_code: groupForm.groupCode.trim() } : {}),
   }
@@ -187,14 +239,6 @@ onMounted(() => load())
       <template #header>
         <div class="groups__header">
           <span>规则组（{{ total }}）</span>
-          <el-button
-            type="primary"
-            size="small"
-            :icon="Plus"
-            :disabled="!canEditGroup"
-            @click="openCreateGroup"
-            >新建规则组</el-button
-          >
           <el-button size="small" :icon="Refresh" :loading="loading" @click="load()"
             >刷新</el-button
           >
@@ -229,6 +273,14 @@ onMounted(() => load())
           />
         </el-form-item>
         <el-form-item>
+          <el-button
+            type="primary"
+            size="small"
+            :icon="Plus"
+            :disabled="!canEditGroup"
+            @click="openCreateGroup"
+            >新建规则组</el-button
+          >
           <el-button type="primary" :icon="Search" :loading="loading" @click="load(true)"
             >查询</el-button
           >
@@ -325,16 +377,59 @@ onMounted(() => load())
     width="600px"
   >
     <el-form label-width="140px" size="small">
+      <el-form-item label="所属模板" required>
+        <el-select
+          v-model="groupForm.templateVersionId"
+          filterable
+          placeholder="选择模板（必选）"
+          style="width: 100%"
+        >
+          <el-option
+            v-for="item in templateOptions"
+            :key="item.value"
+            :label="item.label"
+            :value="item.value"
+          />
+        </el-select>
+      </el-form-item>
       <el-form-item label="规则组名称" required>
         <el-input v-model="groupForm.groupName" placeholder="如 身份证字段校验组" />
       </el-form-item>
       <el-form-item label="规则组编号">
         <el-input v-model="groupForm.groupCode" placeholder="留空由系统生成（G0001）" />
       </el-form-item>
-      <el-form-item label="目标字段">
-        <el-input v-model="groupForm.targetFieldCode" placeholder="如 id_card_no（字段级规则组）" />
+      <el-form-item label="目标资产（表）" required>
+        <el-select
+          v-model="groupForm.targetAssetCode"
+          filterable
+          placeholder="选择数据资产"
+          style="width: 100%"
+          @change="onAssetChange"
+        >
+          <el-option
+            v-for="item in assetOptions"
+            :key="item.value"
+            :label="item.label"
+            :value="item.value"
+          />
+        </el-select>
+      </el-form-item>
+      <el-form-item label="目标字段" required>
+        <el-select
+          v-model="groupForm.targetFieldCode"
+          filterable
+          placeholder="先选资产，再从已发布契约字段中选择"
+          style="width: 100%"
+        >
+          <el-option
+            v-for="item in fieldOptions"
+            :key="item.value"
+            :label="item.label"
+            :value="item.value"
+          />
+        </el-select>
         <div class="groups__muted">
-          填写后为「字段级规则组」：组内规则校验同一字段，组级扣分与失败提示指向该字段。
+          字段来自该资产已发布契约的字段清单（只有已纳管字段才能跑质控）。
         </div>
       </el-form-item>
       <el-form-item label="组内逻辑">

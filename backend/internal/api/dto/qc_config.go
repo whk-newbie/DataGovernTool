@@ -166,7 +166,11 @@ type RuleGroupVersionResponse struct {
 	Version            string `json:"version"`
 	LogicOperator      string `json:"logic_operator,omitempty"`
 	// TargetFieldCode 是字段级规则组的目标字段（000016 新增；为空表示跨字段组合规则）。
-	TargetFieldCode     string     `json:"target_field_code,omitempty"`
+	TargetFieldCode string `json:"target_field_code,omitempty"`
+	// ParentTemplateVersionID 是所属模板（000017 严格父子：规则组必属一个模板）。
+	ParentTemplateVersionID int64 `json:"parent_template_version_id,omitempty"`
+	// TargetAssetCode 是目标资产（"表"维度）。
+	TargetAssetCode     string     `json:"target_asset_code,omitempty"`
 	GroupScoreDeduction float64    `json:"group_score_deduction"`
 	Status              string     `json:"status"`
 	NeedsVerify         bool       `json:"needs_verify"`
@@ -186,8 +190,10 @@ func NewRuleGroupVersionResponse(group repository.RuleGroupVersionView) RuleGrou
 	return RuleGroupVersionResponse{
 		RuleGroupVersionID: group.ID, GroupCode: group.GroupCode, GroupName: group.GroupName,
 		Version: group.Version, LogicOperator: group.LogicOperator,
-		TargetFieldCode:     group.TargetFieldCode,
-		GroupScoreDeduction: group.GroupScoreDeduction, Status: group.Status,
+		TargetFieldCode:         group.TargetFieldCode,
+		TargetAssetCode:         group.TargetAssetCode,
+		ParentTemplateVersionID: group.TemplateVersionID,
+		GroupScoreDeduction:     group.GroupScoreDeduction, Status: group.Status,
 		NeedsVerify: group.NeedsVerify, RuleCount: group.RuleCount,
 		EnabledRuleCount: group.EnabledRuleCount, PublishedAt: group.PublishedAt,
 		PublishedBy: group.PublishedBy, DeprecatedAt: group.DeprecatedAt,

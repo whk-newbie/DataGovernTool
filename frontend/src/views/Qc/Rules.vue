@@ -213,14 +213,6 @@ onMounted(() => load())
           <el-tag v-for="(count, status) in stats" :key="status" effect="plain" size="small">
             {{ status }}: {{ count }}
           </el-tag>
-          <el-button
-            type="primary"
-            size="small"
-            :icon="Plus"
-            :disabled="!canCreate"
-            @click="openCreate"
-            >新建规则</el-button
-          >
           <el-button size="small" :icon="Refresh" :loading="loading" @click="load()"
             >刷新</el-button
           >
@@ -268,6 +260,14 @@ onMounted(() => load())
         />
       </el-form-item>
       <el-form-item>
+        <el-button
+          type="primary"
+          size="small"
+          :icon="Plus"
+          :disabled="!canCreate"
+          @click="openCreate"
+          >新建规则</el-button
+        >
         <el-button type="primary" :icon="Search" :loading="loading" @click="load(true)"
           >查询</el-button
         >

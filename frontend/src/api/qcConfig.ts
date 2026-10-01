@@ -200,6 +200,10 @@ export interface RuleGroupVersion {
   logic_operator?: string
   /** 字段级规则组的目标字段（000016 新增；参考实现 FieldRuleGroup 经验）。 */
   target_field_code?: string
+  /** 所属模板（000017 严格父子：规则组必属一个模板）。 */
+  parent_template_version_id?: number
+  /** 目标资产（"表"维度，000017 新增）。 */
+  target_asset_code?: string
   group_score_deduction: number
   status: string
   needs_verify: boolean

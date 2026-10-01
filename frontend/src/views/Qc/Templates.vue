@@ -170,14 +170,6 @@ onMounted(() => load())
     <template #header>
       <div class="templates__header">
         <span>质控模板（{{ total }}）</span>
-        <el-button
-          type="primary"
-          size="small"
-          :icon="Plus"
-          :disabled="!canEditTemplate"
-          @click="openCreateTemplate"
-          >新建模板</el-button
-        >
         <el-button size="small" :icon="Refresh" :loading="loading" @click="load()">刷新</el-button>
       </div>
     </template>
@@ -202,6 +194,14 @@ onMounted(() => load())
         />
       </el-form-item>
       <el-form-item>
+        <el-button
+          type="primary"
+          size="small"
+          :icon="Plus"
+          :disabled="!canEditTemplate"
+          @click="openCreateTemplate"
+          >新建模板</el-button
+        >
         <el-button type="primary" :icon="Search" :loading="loading" @click="load(true)"
           >查询</el-button
         >

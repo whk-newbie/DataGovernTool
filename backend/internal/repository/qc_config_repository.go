@@ -286,7 +286,11 @@ type RuleGroupVersionView struct {
 	Version       string
 	LogicOperator string
 	// TargetFieldCode 是字段级规则组的目标字段（000016 新增；为空表示跨字段组合规则）。
-	TargetFieldCode     string
+	TargetFieldCode string
+	// TemplateVersionID 是所属模板（000017 严格父子）。
+	TemplateVersionID int64
+	// TargetAssetCode 是目标资产（"表"维度）。
+	TargetAssetCode     string
 	GroupScoreDeduction float64
 	Status              string
 	NeedsVerify         bool
@@ -327,6 +331,7 @@ func (r *QcConfigRepository) ListRuleGroupVersions(ctx context.Context, tx pgx.T
 	const query = `
 		SELECT g.id, g.tenant_id, g.group_code, g.group_name, g.version,
 		       COALESCE(g.logic_operator, ''), COALESCE(g.target_field_code, ''),
+		       COALESCE(g.template_version_id, 0), COALESCE(g.target_asset_code, ''),
 		       COALESCE(g.group_score_deduction, 0), g.status,
 		       COALESCE(g.needs_verify, FALSE), g.published_at, COALESCE(g.published_by, ''),
 		       g.deprecated_at, COALESCE(g.deprecated_by, ''), g.created_at, g.updated_at,
@@ -347,7 +352,8 @@ func (r *QcConfigRepository) ListRuleGroupVersions(ctx context.Context, tx pgx.T
 	for rows.Next() {
 		var group RuleGroupVersionView
 		if err := rows.Scan(&group.ID, &group.TenantID, &group.GroupCode, &group.GroupName,
-			&group.Version, &group.LogicOperator, &group.TargetFieldCode, &group.GroupScoreDeduction, &group.Status,
+			&group.Version, &group.LogicOperator, &group.TargetFieldCode, &group.TemplateVersionID,
+			&group.TargetAssetCode, &group.GroupScoreDeduction, &group.Status,
 			&group.NeedsVerify, &group.PublishedAt, &group.PublishedBy, &group.DeprecatedAt,
 			&group.DeprecatedBy, &group.CreatedAt, &group.UpdatedAt, &group.UpdatedBy,
 			&group.RuleCount, &group.EnabledRuleCount); err != nil {

@@ -448,9 +448,12 @@ var allowedQcCodeTargets = map[string]bool{
 }
 
 // 写路径列集合（比读路径少统计列，避免为写操作附带子查询）。
+// 注意：写路径列必须与 scanRuleGroupWriteRow 一一对应；漏列会让接口返回空值
+// （实测：创建规则组后响应里 parent_template_version_id/target_asset_code 为 null，界面回显不了父级）。
 const ruleGroupWriteColumns = `
 	id, tenant_id, group_code, group_name, version, COALESCE(logic_operator, 'AND'),
-	COALESCE(target_field_code, ''), COALESCE(group_score_deduction, 0), status, created_at, updated_at`
+	COALESCE(target_field_code, ''), COALESCE(template_version_id, 0), COALESCE(target_asset_code, ''),
+	COALESCE(group_score_deduction, 0), status, created_at, updated_at`
 
 const templateWriteColumns = `
 	id, tenant_id, template_code, template_name, version, COALESCE(category, ''),
@@ -460,8 +463,8 @@ const templateWriteColumns = `
 func scanRuleGroupWriteRow(row pgx.Row) (RuleGroupVersionView, error) {
 	var view RuleGroupVersionView
 	err := row.Scan(&view.ID, &view.TenantID, &view.GroupCode, &view.GroupName, &view.Version,
-		&view.LogicOperator, &view.TargetFieldCode, &view.GroupScoreDeduction, &view.Status,
-		&view.CreatedAt, &view.UpdatedAt)
+		&view.LogicOperator, &view.TargetFieldCode, &view.TemplateVersionID, &view.TargetAssetCode,
+		&view.GroupScoreDeduction, &view.Status, &view.CreatedAt, &view.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return RuleGroupVersionView{}, ErrNotFound
 	}
