@@ -221,14 +221,18 @@ type ContractListRow struct {
 //
 // 用途：契约变更审批页的"待审列表"（19 §二 asset:contract.review）与跨资产契约浏览。
 // 排序：待审/草稿按提交时间升序（先提交先审），其余按创建时间倒序（最新在前）。
-func (r *AssetRepository) ListContracts(ctx context.Context, tx pgx.Tx, status string, page, pageSize int) ([]ContractListRow, int64, error) {
+func (r *AssetRepository) ListContracts(ctx context.Context, tx pgx.Tx, status, keyword string, page, pageSize int) ([]ContractListRow, int64, error) {
+	// keyword 匹配资产编码 / 资产名（审批页按资产定位待审契约）。
+	// count 与 list 共用同一条件，避免"总数与数据口径不一致"。
+	const where = `
+		WHERE ($1 = '' OR v.status = $1)
+		  AND ($2 = '' OR a.code ILIKE '%' || $2 || '%' OR a.name ILIKE '%' || $2 || '%')`
 	const countQuery = `
 		SELECT COUNT(*)
 		FROM data_contract_versions v
-		JOIN data_assets a ON a.id = v.data_asset_id
-		WHERE ($1 = '' OR v.status = $1)`
+		JOIN data_assets a ON a.id = v.data_asset_id` + where
 	var total int64
-	if err := tx.QueryRow(ctx, countQuery, status).Scan(&total); err != nil {
+	if err := tx.QueryRow(ctx, countQuery, status, keyword).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("统计契约列表失败: %w", err)
 	}
 
@@ -240,12 +244,11 @@ func (r *AssetRepository) ListContracts(ctx context.Context, tx pgx.Tx, status s
 		       COALESCE(v.deprecated_by, ''), v.previous_version_id, v.created_at, v.updated_at,
 		       a.code, a.name
 		FROM data_contract_versions v
-		JOIN data_assets a ON a.id = v.data_asset_id
-		WHERE ($1 = '' OR v.status = $1)
+		JOIN data_assets a ON a.id = v.data_asset_id` + where + `
 		ORDER BY CASE WHEN v.status IN ('in_review', 'draft') THEN v.created_at END ASC NULLS LAST,
 		         v.created_at DESC, v.id DESC
-		LIMIT $2 OFFSET $3`
-	rows, err := tx.Query(ctx, query, status, pageSize, (page-1)*pageSize)
+		LIMIT $3 OFFSET $4`
+	rows, err := tx.Query(ctx, query, status, keyword, pageSize, (page-1)*pageSize)
 	if err != nil {
 		return nil, 0, fmt.Errorf("查询契约列表失败: %w", err)
 	}

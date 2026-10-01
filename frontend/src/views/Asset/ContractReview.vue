@@ -12,7 +12,7 @@
  * 职责分离（19 §3.2）：后端拒绝"评审人 = 提交人"，本页对这类行禁用批准按钮并说明原因，
  * 避免用户点下去才报错。
  */
-import { Refresh } from '@element-plus/icons-vue'
+import { Refresh, Search } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { computed, onMounted, reactive, ref } from 'vue'
 
@@ -28,6 +28,8 @@ import { useAuthStore } from '@/stores/auth'
 import type { ApiError } from '@/types/api'
 import { formatDateTime } from '@/utils/format'
 import { changeGradeLabel, fieldTypeLabel, sensitivityLabel } from '@/views/Asset/contract'
+import { usePagination } from '@/composables/usePagination'
+import ListPagination from '@/components/ListPagination.vue'
 
 const authStore = useAuthStore()
 const canReview = computed(() => authStore.hasPermission('asset:contract.review'))
@@ -35,7 +37,19 @@ const canReview = computed(() => authStore.hasPermission('asset:contract.review'
 const loading = ref(false)
 const rows = ref<ContractVersion[]>([])
 const total = ref(0)
-const filters = reactive({ page: 1, pageSize: 20 })
+// 分页状态统一由 usePagination 管理（默认 20、记忆、越界钳制）。
+const pager = usePagination('contract-review')
+const filters = reactive({ keyword: '' })
+
+/** 是否处于筛选状态（决定空态文案）。 */
+const hasFilter = computed(() => Boolean(filters.keyword.trim()))
+
+/** 重置：清空筛选并回到第 1 页。 */
+function resetFilters(): void {
+  filters.keyword = ''
+  pager.resetToFirstPage()
+  void load()
+}
 /** 展开行的字段明细缓存：contract_version_id → 字段。 */
 const fields = ref<Record<number, ContractField[]>>({})
 
@@ -48,11 +62,13 @@ async function load(): Promise<void> {
   try {
     const result = await listContracts({
       status: 'review',
-      page: filters.page,
-      page_size: filters.pageSize,
+      keyword: filters.keyword.trim() || undefined,
+      page: pager.page.value,
+      page_size: pager.pageSize.value,
     })
     rows.value = result.items ?? []
     total.value = result.total ?? 0
+    pager.setTotal(total.value)
   } catch (error) {
     ElMessage.error((error as ApiError).message)
   } finally {
@@ -142,7 +158,19 @@ onMounted(load)
       <template #header>
         <div class="contract-review__header">
           <span>契约变更审批（待审 {{ total }}）</span>
+          <el-input
+            v-model="filters.keyword"
+            placeholder="资产编码 / 名称"
+            clearable
+            size="small"
+            style="width: 200px"
+            @keyup.enter="load()"
+          />
+          <el-button size="small" type="primary" :icon="Search" :loading="loading" @click="load()"
+            >查询</el-button
+          >
           <el-button size="small" :icon="Refresh" @click="load">刷新</el-button>
+          <el-button size="small" :disabled="!hasFilter" @click="resetFilters">重置</el-button>
         </div>
       </template>
 
@@ -170,6 +198,9 @@ onMounted(load)
         border
         row-key="contract_version_id"
         @expand-change="onExpand"
+        :empty-text="
+          hasFilter ? '没有符合筛选条件的待审契约，可点「重置」清空条件' : '暂无待审契约'
+        "
       >
         <el-table-column type="expand">
           <template #default="{ row }">
@@ -249,13 +280,14 @@ onMounted(load)
 
       <el-empty v-if="rows.length === 0 && !loading" description="没有待审契约" :image-size="70" />
 
-      <el-pagination
-        v-model:current-page="filters.page"
-        v-model:page-size="filters.pageSize"
-        class="contract-review__pager"
-        layout="total, prev, pager, next"
+      <ListPagination
         :total="total"
-        @current-change="load"
+        :page="pager.page.value"
+        :page-size="pager.pageSize.value"
+        :disabled="loading"
+        @update:page="pager.onPageChange"
+        @update:page-size="pager.onSizeChange"
+        @change="load()"
       />
     </el-card>
   </div>

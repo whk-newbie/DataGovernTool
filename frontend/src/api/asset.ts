@@ -234,7 +234,13 @@ export function verifyFields(
 
 /** GET /api/v1/contracts（需 asset:view）：契约列表，status 为空表示全部。 */
 export function listContracts(
-  query: { status?: string; page?: number; page_size?: number } = {},
+  query: {
+    status?: string
+    /** 关键字：资产编码 / 资产名（服务端筛选，审批页按资产定位待审契约）。 */
+    keyword?: string
+    page?: number
+    page_size?: number
+  } = {},
 ): Promise<PageResult<ContractVersion>> {
   return api.get<PageResult<ContractVersion>>('/contracts', { ...query })
 }

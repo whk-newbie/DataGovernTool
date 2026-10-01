@@ -681,13 +681,13 @@ func (s *AssetService) GetAsset(ctx context.Context, assetID int64) (*entity.Dat
 // ListContracts 按状态分页查询契约（status 为空表示全部），供审批页与契约浏览（19 §二）。
 //
 // 权限说明：查看用 `asset:view`；审批动作仍各自校验 `asset:contract.review`（在 handler 层）。
-func (s *AssetService) ListContracts(ctx context.Context, status string, page, pageSize int) ([]repository.ContractListRow, int64, error) {
+func (s *AssetService) ListContracts(ctx context.Context, status, keyword string, page, pageSize int) ([]repository.ContractListRow, int64, error) {
 	var (
 		list  []repository.ContractListRow
 		total int64
 	)
 	err := database.WithTx(ctx, s.pool, database.PlatformScope(), func(tx pgx.Tx) error {
-		rows, count, err := s.repo.ListContracts(ctx, tx, strings.TrimSpace(status), page, pageSize)
+		rows, count, err := s.repo.ListContracts(ctx, tx, strings.TrimSpace(status), strings.TrimSpace(keyword), page, pageSize)
 		if err != nil {
 			return err
 		}

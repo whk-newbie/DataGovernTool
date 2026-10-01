@@ -215,7 +215,7 @@ func (h *AssetHandler) ListContracts(c *gin.Context) {
 func (h *AssetHandler) ListAllContracts(c *gin.Context) {
 	page := parseIntDefault(c.Query("page"), 1)
 	pageSize := parseIntDefault(c.Query("page_size"), 20)
-	rows, total, err := h.assets.ListContracts(c.Request.Context(), c.Query("status"), page, pageSize)
+	rows, total, err := h.assets.ListContracts(c.Request.Context(), c.Query("status"), c.Query("keyword"), page, pageSize)
 	if err != nil {
 		dto.Fail(c, err)
 		return
