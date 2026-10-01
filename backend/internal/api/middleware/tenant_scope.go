@@ -30,8 +30,11 @@ const HeaderTargetTenant = "X-Dgp-Tenant"
 //   - 平台管理员未指定目标租户 → 400（提示怎么指定）；
 //   - 非平台管理员指定了他人租户 → 403（越权尝试，调用方应记审计）。
 //
-// 返回的 `crossTenant=true` 表示"平台管理员正在跨租户操作"，调用方据此在审计里补
-// `target_tenant_id`（19 §4.3 追责口径：平台账号动了租户数据必须查得出动了谁）。
+// 返回值契约（有表驱动用例固化，见 tenant_scope_test.go）：
+//   - `target` 仅在**平台管理员**解析成功时非 nil（即使目标等于自身租户）；
+//     租户账号锁自身租户，不涉及跨租户语义，故为 nil；
+//   - `crossTenant=true` 表示"平台管理员正在操作**别的**租户"，调用方据此在审计里补
+//     `target_tenant_id`（19 §4.3：平台账号动了租户数据必须查得出动了谁）。
 func ResolveTenant(c *gin.Context) (tenantID int64, target *int64, crossTenant bool, err error) {
 	claims := ClaimsFrom(c)
 	if claims == nil {
