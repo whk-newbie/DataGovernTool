@@ -8,7 +8,7 @@
 import { Refresh, Search, View, Plus, Edit, Delete } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { computed, onMounted, reactive, ref } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute } from 'vue-router'
 
 import {
   setRuleGroupEnabled,
@@ -39,10 +39,10 @@ import { usePagination } from '@/composables/usePagination'
 import { useAuthStore } from '@/stores/auth'
 import type { ApiError } from '@/types/api'
 import { formatDateTime } from '@/utils/format'
+import Rules from '@/views/Qc/Rules.vue'
 
 const authStore = useAuthStore()
 const route = useRoute()
-const router = useRouter()
 
 /**
  * 模板上下文（`/qc/rule-groups?template_version_id=X`）：从模板页点"新增规则组"进来时，
@@ -256,6 +256,23 @@ async function removeGroup(row: {
 }
 
 /**
+ * 「+ 规则」就地弹窗（业务方反馈：不应跳转到规则页）。
+ *
+ * 规则表单不复制：嵌入规则页组件并传入锁定的模板与规则组，
+ * 使规则表单/参数/校验始终只有一份实现。
+ */
+const ruleDialogVisible = ref(false)
+const ruleDialogTemplateId = ref(0)
+const ruleDialogGroupId = ref(0)
+
+/** 打开"新建规则"对话框（模板与规则组由本行上下文锁定）。 */
+function openCreateRule(row: RuleGroupVersion): void {
+  ruleDialogTemplateId.value = row.parent_template_version_id ?? 0
+  ruleDialogGroupId.value = row.rule_group_version_id
+  ruleDialogVisible.value = true
+}
+
+/**
  * 切换启用开关（000019）：以后端返回值为准回写；失败回滚行状态并提示，
  * 避免"界面显示已停用、实际仍在执行"的错觉。
  */
@@ -388,16 +405,7 @@ onMounted(async () => {
               type="primary"
               size="small"
               :disabled="!canEditGroup"
-              @click.stop="
-                router.push({
-                  path: '/qc/rules',
-                  query: {
-                    template_version_id: row.parent_template_version_id,
-                    rule_group_version_id: row.rule_group_version_id,
-                    create: '1',
-                  },
-                })
-              "
+              @click.stop="openCreateRule(row)"
               >+ 规则</el-button
             >
             <el-button link type="primary" size="small" :icon="View" @click="openMembers(row)"
@@ -548,6 +556,14 @@ onMounted(async () => {
         >保存草稿</el-button
       >
     </template>
+  </el-dialog>
+
+  <!-- 「+ 规则」就地弹窗：嵌入规则页表单，父级（模板/规则组）锁定 -->
+  <el-dialog v-model="ruleDialogVisible" title="新建规则" width="760px" destroy-on-close>
+    <Rules
+      :embedded-template-id="ruleDialogTemplateId"
+      :embedded-rule-group-id="ruleDialogGroupId"
+    />
   </el-dialog>
 </template>
 

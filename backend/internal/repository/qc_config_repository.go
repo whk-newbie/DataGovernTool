@@ -76,9 +76,15 @@ type RuleVersionFilter struct {
 	// RuleCode 为精确匹配（前端"查看某编码版本历史"复用列表接口）。
 	RuleCode string
 	// Keyword 匹配 rule_code 或 rule_name（包含匹配）。
-	Keyword  string
-	Page     int
-	PageSize int
+	Keyword string
+	// Enabled 为启用状态筛选（nil=不限；true/false 精确匹配 is_enabled，000019）。
+	Enabled *bool
+	// RuleGroupVersionID 为所属规则组筛选（0=不限；严格父子下规则的归属是单值）。
+	RuleGroupVersionID int64
+	// TargetAssetCode 为目标资产筛选（空=不限）。
+	TargetAssetCode string
+	Page            int
+	PageSize        int
 }
 
 // ruleVersionColumns 是规则版本查询列（保证列表/详情/历史三处一致）。
@@ -98,12 +104,16 @@ func (r *QcConfigRepository) ListRuleVersions(ctx context.Context, tx pgx.Tx, te
 		  AND ($4 = '' OR category = $4)
 		  AND ($5 = '' OR rule_type = $5)
 		  AND ($6 = '' OR rule_code = $6)
-		  AND ($7 = '' OR rule_code ILIKE '%' || $7 || '%' OR rule_name ILIKE '%' || $7 || '%')`
+		  AND ($7 = '' OR rule_code ILIKE '%' || $7 || '%' OR rule_name ILIKE '%' || $7 || '%')
+		  AND ($8::bool IS NULL OR is_enabled = $8)
+		  AND ($9 = 0 OR rule_group_version_id = $9)
+		  AND ($10 = '' OR target_asset_code = $10)`
 
 	var total int64
 	if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM qc_rule_versions`+where,
 		tenantID, filter.Status, filter.Severity, filter.Category, filter.RuleType,
-		filter.RuleCode, filter.Keyword).Scan(&total); err != nil {
+		filter.RuleCode, filter.Keyword, filter.Enabled, filter.RuleGroupVersionID,
+		filter.TargetAssetCode).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("统计规则版本失败: %w", err)
 	}
 
@@ -122,10 +132,11 @@ func (r *QcConfigRepository) ListRuleVersions(ctx context.Context, tx pgx.Tx, te
 		                  WHERE tpl.id = (SELECT g2.template_version_id FROM qc_rule_group_versions g2
 		                                   WHERE g2.id = qc_rule_versions.rule_group_version_id)), '')
 		FROM qc_rule_versions` + where + `
-		ORDER BY id DESC LIMIT $8 OFFSET $9`
+		ORDER BY id DESC LIMIT $11 OFFSET $12`
 	rows, err := tx.Query(ctx, listQuery,
 		tenantID, filter.Status, filter.Severity, filter.Category, filter.RuleType,
-		filter.RuleCode, filter.Keyword, filter.PageSize, (filter.Page-1)*filter.PageSize)
+		filter.RuleCode, filter.Keyword, filter.Enabled, filter.RuleGroupVersionID,
+		filter.TargetAssetCode, filter.PageSize, (filter.Page-1)*filter.PageSize)
 	if err != nil {
 		return nil, 0, fmt.Errorf("查询规则版本失败: %w", err)
 	}

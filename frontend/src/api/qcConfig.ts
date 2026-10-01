@@ -81,8 +81,27 @@ export interface RuleQuery {
 }
 
 /** GET /api/v1/qc/rules（需 qc_rule:view）。 */
-export function listRules(query: RuleQuery = {}): Promise<RuleListResult> {
-  return api.get<RuleListResult>('/qc/rules', { ...query })
+export function listRules(
+  query: {
+    status?: string
+    severity?: string
+    category?: string
+    rule_type?: string
+    rule_code?: string
+    keyword?: string
+    /** 启用状态筛选：true=仅启用 / false=仅停用 / 省略=不限（000019）。 */
+    enabled?: boolean
+    /** 所属规则组筛选（严格父子下规则归属为单值）。 */
+    rule_group_version_id?: number
+    /** 目标资产筛选。 */
+    target_asset_code?: string
+    page?: number
+    page_size?: number
+  } = {},
+): Promise<PageResult<RuleVersion> & { status_stats?: Record<string, number> }> {
+  return api.get<PageResult<RuleVersion> & { status_stats?: Record<string, number> }>('/qc/rules', {
+    ...query,
+  })
 }
 
 /** GET /api/v1/qc/rules/{rule_version_id}（需 qc_rule:view）。 */

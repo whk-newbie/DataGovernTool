@@ -98,7 +98,11 @@ function resetFilters(): void {
   filters.status = ''
   filters.severity = ''
   filters.ruleType = ''
+  filters.category = ''
   filters.keyword = ''
+  filters.enabled = ''
+  filters.ruleGroupVersionId = 0
+  filters.targetAssetCode = ''
   pager.resetToFirstPage()
   void load()
 }
@@ -110,8 +114,20 @@ const filters = reactive({
   status: '',
   severity: '',
   ruleType: '',
+  category: '',
   keyword: '',
+  /** 启用状态：''=不限 / 'true'=仅启用 / 'false'=仅停用（000019）。 */
+  enabled: '',
+  /** 所属规则组（0=不限）。 */
+  ruleGroupVersionId: 0,
+  /** 目标资产（空=不限）。 */
+  targetAssetCode: '',
 })
+
+/** 筛选用的规则组下拉（进入页面时加载；严格父子下规则只属于一个组）。 */
+const filterGroupOptions = ref<Option[]>([])
+/** 筛选用的资产下拉。 */
+const filterAssetOptions = ref<Option[]>([])
 
 /** 加载规则列表。 */
 async function load(resetPage = false): Promise<void> {
@@ -182,6 +198,21 @@ const groupOptions = ref<Option[]>([])
 const selectedTemplateId = ref(0)
 
 /** 载入模板与资产下拉。 */
+/** 载入筛选行用的下拉（规则组 / 资产）。 */
+async function loadFilterOptions(): Promise<void> {
+  if (filterGroupOptions.value.length > 0) {
+    return
+  }
+  try {
+    const [groups, assets] = await Promise.all([loadGroupOptions(), loadAssetOptions()])
+    filterGroupOptions.value = groups
+    filterAssetOptions.value = assets
+  } catch {
+    filterGroupOptions.value = []
+    filterAssetOptions.value = []
+  }
+}
+
 async function loadParentOptions(): Promise<void> {
   if (templateOptions.value.length > 0) {
     return
@@ -461,6 +492,7 @@ onMounted(async () => {
     await openCreate()
     return
   }
+  await loadFilterOptions()
   await load()
   // 从规则组/模板页的「+规则」入口跳转而来：直接弹出新建对话框，
   // 归属模板与规则组由 URL 上下文预填并锁定（19 §4.4 之外的父子口径见 21 §二）。
@@ -515,6 +547,52 @@ onMounted(async () => {
             :value="type"
           />
         </el-select>
+      </el-form-item>
+      <el-form-item label="启用状态">
+        <el-select v-model="filters.enabled" clearable placeholder="全部" style="width: 120px">
+          <el-option label="已启用" value="true" />
+          <el-option label="已停用" value="false" />
+        </el-select>
+      </el-form-item>
+      <el-form-item label="所属规则组">
+        <el-select
+          v-model="filters.ruleGroupVersionId"
+          clearable
+          filterable
+          placeholder="全部"
+          style="width: 220px"
+        >
+          <el-option
+            v-for="item in filterGroupOptions"
+            :key="item.value"
+            :label="item.label"
+            :value="item.value"
+          />
+        </el-select>
+      </el-form-item>
+      <el-form-item label="目标资产">
+        <el-select
+          v-model="filters.targetAssetCode"
+          clearable
+          filterable
+          placeholder="全部"
+          style="width: 200px"
+        >
+          <el-option
+            v-for="item in filterAssetOptions"
+            :key="item.value"
+            :label="item.label"
+            :value="item.value"
+          />
+        </el-select>
+      </el-form-item>
+      <el-form-item label="分类">
+        <el-input
+          v-model="filters.category"
+          placeholder="如 格式规范校验"
+          clearable
+          style="width: 160px"
+        />
       </el-form-item>
       <el-form-item label="关键字">
         <el-input

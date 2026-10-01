@@ -37,8 +37,14 @@ type ListRulesInput struct {
 	// RuleCode 为精确匹配（与 Keyword 的模糊匹配互补）。
 	RuleCode string
 	Keyword  string
-	Page     int
-	PageSize int
+	// Enabled 启用状态（nil=不限，000019）。
+	Enabled *bool
+	// RuleGroupVersionID 所属规则组（0=不限）。
+	RuleGroupVersionID int64
+	// TargetAssetCode 目标资产（空=不限）。
+	TargetAssetCode string
+	Page            int
+	PageSize        int
 }
 
 // ListRules 分页查询规则版本，并返回状态统计。
@@ -53,7 +59,9 @@ func (s *QcConfigService) ListRules(ctx context.Context, input ListRulesInput) (
 		list, count, err := s.config.ListRuleVersions(ctx, tx, input.TenantID, repository.RuleVersionFilter{
 			Status: input.Status, Severity: input.Severity, Category: input.Category,
 			RuleType: input.RuleType, RuleCode: input.RuleCode, Keyword: input.Keyword,
-			Page: input.Page, PageSize: input.PageSize,
+			Enabled: input.Enabled, RuleGroupVersionID: input.RuleGroupVersionID,
+			TargetAssetCode: input.TargetAssetCode,
+			Page:            input.Page, PageSize: input.PageSize,
 		})
 		if err != nil {
 			return err

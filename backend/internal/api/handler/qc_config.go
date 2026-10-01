@@ -12,6 +12,7 @@ package handler
 
 import (
 	"github.com/gin-gonic/gin"
+	"strings"
 
 	"github.com/whk-newbie/data-governance-platform/backend/internal/api/dto"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/apperr"
@@ -31,7 +32,10 @@ func (h *QcHandler) ListRules(c *gin.Context) {
 		TenantID: scope.TenantID, Status: c.Query("status"), Severity: c.Query("severity"),
 		Category: c.Query("category"), RuleType: c.Query("rule_type"),
 		RuleCode: c.Query("rule_code"), Keyword: c.Query("keyword"),
-		Page: page, PageSize: pageSize,
+		Enabled:            parseBoolFilter(c.Query("enabled")),
+		RuleGroupVersionID: int64(parseIntDefault(c.Query("rule_group_version_id"), 0)),
+		TargetAssetCode:    c.Query("target_asset_code"),
+		Page:               page, PageSize: pageSize,
 	})
 	if err != nil {
 		dto.Fail(c, err)
@@ -233,4 +237,20 @@ func (h *QcHandler) ListRuleGroupMembers(c *gin.Context) {
 		return
 	}
 	dto.OK(c, gin.H{"items": dto.NewRuleVersionResponses(members), "total": len(members)})
+}
+
+// parseBoolFilter 解析"启用状态"筛选：空串=不限（返回 nil），仅接受 true/false/1/0，
+// 其他输入按"不限"处理（避免拼错参数导致静默返回全量却看起来像筛选生效）。
+func parseBoolFilter(raw string) *bool {
+	value := strings.ToLower(strings.TrimSpace(raw))
+	switch value {
+	case "true", "1":
+		enabled := true
+		return &enabled
+	case "false", "0":
+		disabled := false
+		return &disabled
+	default:
+		return nil
+	}
 }
