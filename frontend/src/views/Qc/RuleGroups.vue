@@ -33,6 +33,8 @@ import {
   loadTemplateOptions,
   type Option,
 } from '@/views/Qc/parentOptions'
+import ListPagination from '@/components/ListPagination.vue'
+import { usePagination } from '@/composables/usePagination'
 import { useAuthStore } from '@/stores/auth'
 import type { ApiError } from '@/types/api'
 import { formatDateTime } from '@/utils/format'
@@ -48,8 +50,20 @@ const contextTemplateId = computed(() => Number(route.query.template_version_id 
 
 const groups = ref<RuleGroupVersion[]>([])
 const total = ref(0)
+/** 是否处于筛选状态（决定空态文案）。 */
+const hasFilter = computed(() => Boolean(filters.status || filters.keyword))
+
+/** 重置：清空筛选并回到第 1 页。 */
+function resetFilters(): void {
+  filters.status = ''
+  filters.keyword = ''
+  pager.resetToFirstPage()
+  void load()
+}
 const loading = ref(false)
-const filters = reactive({ status: '', keyword: '', page: 1, pageSize: 20 })
+// 分页状态统一由 usePagination 管理（默认 20、记忆、越界钳制）。
+const pager = usePagination('qc-rule-groups')
+const filters = reactive({ status: '', keyword: '' })
 
 const drawer = reactive({ visible: false, group: null as RuleGroupVersion | null })
 const members = ref<RuleVersion[]>([])
@@ -58,18 +72,19 @@ const membersLoading = ref(false)
 /** 加载规则组列表。 */
 async function load(resetPage = false): Promise<void> {
   if (resetPage) {
-    filters.page = 1
+    pager.resetToFirstPage()
   }
   loading.value = true
   try {
     const result = await listRuleGroups({
       status: filters.status || undefined,
       keyword: filters.keyword || undefined,
-      page: filters.page,
-      page_size: filters.pageSize,
+      page: pager.page.value,
+      page_size: pager.pageSize.value,
     })
     groups.value = result.items ?? []
     total.value = result.total ?? 0
+    pager.setTotal(total.value)
   } catch (error) {
     const apiError = error as ApiError
     ElMessage.error(
@@ -295,9 +310,8 @@ onMounted(() => load())
             @click="load(true)"
             >查询</el-button
           >
-          <el-button size="small" :icon="Refresh" :loading="loading" @click="load()"
-            >刷新</el-button
-          >
+          <el-button size="small" :icon="Refresh" :loading="loading" @click="load()">刷新</el-button
+          ><el-button size="small" :disabled="!hasFilter" @click="resetFilters">重置</el-button>
         </el-form-item>
       </el-form>
 
@@ -305,7 +319,13 @@ onMounted(() => load())
         v-if="!loading && groups.length === 0"
         description="当前租户暂无规则组（规则组随规则包导入产生）"
       />
-      <el-table v-else v-loading="loading" :data="groups" stripe>
+      <el-table
+        v-else
+        v-loading="loading"
+        :data="groups"
+        stripe
+        :empty-text="hasFilter ? '没有符合筛选条件的结果，可点「重置」清空条件' : '暂无数据'"
+      >
         <el-table-column prop="group_code" label="组编码" min-width="180" />
         <el-table-column prop="group_name" label="组名" min-width="160" />
         <el-table-column prop="version" label="版本" width="90" />
@@ -356,13 +376,14 @@ onMounted(() => load())
         </el-table-column>
       </el-table>
 
-      <el-pagination
-        v-model:current-page="filters.page"
-        :page-size="filters.pageSize"
+      <ListPagination
         :total="total"
-        layout="total, prev, pager, next"
-        class="groups__pager"
-        @current-change="load()"
+        :page="pager.page.value"
+        :page-size="pager.pageSize.value"
+        :disabled="loading"
+        @update:page="pager.onPageChange"
+        @update:page-size="pager.onSizeChange"
+        @change="load()"
       />
     </el-card>
 
