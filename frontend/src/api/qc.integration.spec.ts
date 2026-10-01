@@ -49,7 +49,7 @@ describe('质控运行与问题联调', () => {
     }
     expect(await loginAs('admin', 'Admin@12345')).toBe(true)
 
-    const runs = await listRuns(1, 5)
+    const runs = await listRuns({ page: 1, page_size: 5 })
     expect(runs.total).toBeGreaterThan(0)
     const first = runs.items[0]
     expect(first?.run_no).toBeTruthy()
@@ -89,7 +89,7 @@ describe('质控运行与问题联调', () => {
     expect(store.hasPermission('audit:view')).toBe(false)
 
     // 有权限：放行
-    await expect(listRuns(1, 1)).resolves.toBeTruthy()
+    await expect(listRuns({ page: 1, page_size: 1 })).resolves.toBeTruthy()
 
     // 无权限：后端 403（前端不会显示该菜单，但直连接口同样被拒 → 前端不是唯一防线）
     const denied = await api.get('/audit/logs?page_size=1').then(

@@ -95,8 +95,17 @@ export function normalizeIssueQuery(query: QcIssueQuery): Record<string, string 
 }
 
 /** GET /api/v1/qc/runs（需 qc_run:view）。 */
-export function listRuns(page = 1, pageSize = 20): Promise<PageResult<QcRunBrief>> {
-  return api.get<PageResult<QcRunBrief>>('/qc/runs', { page, page_size: pageSize })
+export function listRuns(
+  query: {
+    /** 运行状态筛（精确匹配）。 */
+    status?: string
+    /** 关键字：运行号 / 执行人（服务端筛选，跨页有效）。 */
+    keyword?: string
+    page?: number
+    page_size?: number
+  } = {},
+): Promise<PageResult<QcRunBrief>> {
+  return api.get<PageResult<QcRunBrief>>('/qc/runs', { ...query })
 }
 
 /** GET /api/v1/qc/runs/{run_id}（需 qc_run:view）。 */

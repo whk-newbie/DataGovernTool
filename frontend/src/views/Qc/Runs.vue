@@ -5,24 +5,28 @@
  * 能力：运行分页列表、状态色板、跳转结果页；「实时」订阅 qc_run_progress 频道，
  * 收到进度事件即提示（异步运行的阶段/进度由服务端推送，24 §6.1）。
  */
-import { Refresh } from '@element-plus/icons-vue'
+import { Refresh, Search } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
-import { listRuns, type QcRunBrief } from '@/api/qc'
+import { listRuns, QC_RUN_STATUSES, type QcRunBrief } from '@/api/qc'
 import StatusTag from '@/components/StatusTag.vue'
-import { enumLabel, EXECUTION_MODE_LABELS } from '@/utils/enums'
+import { enumLabel, EXECUTION_MODE_LABELS, RUN_STATUS_LABELS } from '@/utils/enums'
 import { useSseChannel } from '@/composables/useSseChannel'
 import { formatDateTime, formatDuration } from '@/utils/format'
 import type { ApiError } from '@/types/api'
+import { usePagination } from '@/composables/usePagination'
+import ListPagination from '@/components/ListPagination.vue'
 
 const router = useRouter()
 
 const runs = ref<QcRunBrief[]>([])
 const total = ref(0)
-const page = ref(1)
-const pageSize = ref(20)
+// 分页状态统一由 usePagination 管理（默认 20、记忆、越界钳制）。
+const pager = usePagination('qc-runs')
+// 筛选：状态（精确）+ 关键字（运行号/执行人，服务端筛选）。
+const filters = reactive({ status: '', keyword: '' })
 const loading = ref(false)
 
 /** 实时进度（qc_run_progress 为租户级广播频道）。 */
@@ -40,9 +44,15 @@ const live = useSseChannel({
 async function load(): Promise<void> {
   loading.value = true
   try {
-    const result = await listRuns(page.value, pageSize.value)
+    const result = await listRuns({
+      status: filters.status || undefined,
+      keyword: filters.keyword.trim() || undefined,
+      page: pager.page.value,
+      page_size: pager.pageSize.value,
+    })
     runs.value = result.items ?? []
     total.value = result.total ?? 0
+    pager.setTotal(total.value)
   } catch (error) {
     const apiError = error as ApiError
     ElMessage.error(
@@ -65,6 +75,24 @@ function toggleLive(): void {
     return
   }
   live.close()
+}
+
+/**
+ * 是否处于筛选状态（决定空态文案与重置按钮可用性）。
+ */
+const hasFilter = computed(() => Boolean(filters.status || filters.keyword.trim()))
+
+/** 运行状态中文标签（界面不展示英文枚举）。 */
+function runStatusLabel(status: string): string {
+  return enumLabel(RUN_STATUS_LABELS, status)
+}
+
+/** 重置：清空筛选并回到第 1 页。 */
+function resetFilters(): void {
+  filters.status = ''
+  filters.keyword = ''
+  pager.resetToFirstPage()
+  void load()
 }
 
 onMounted(load)
@@ -103,7 +131,41 @@ onMounted(load)
       </div>
     </template>
 
-    <el-table v-loading="loading" :data="runs" stripe @row-click="openResult">
+    <el-form inline class="qc-runs__filter" @submit.prevent>
+      <el-form-item label="状态">
+        <el-select v-model="filters.status" clearable placeholder="全部" style="width: 130px">
+          <el-option
+            v-for="item in QC_RUN_STATUSES"
+            :key="item"
+            :label="runStatusLabel(item)"
+            :value="item"
+          />
+        </el-select>
+      </el-form-item>
+      <el-form-item label="关键字">
+        <el-input
+          v-model="filters.keyword"
+          placeholder="运行号 / 执行人"
+          clearable
+          style="width: 200px"
+          @keyup.enter="load()"
+        />
+      </el-form-item>
+      <el-form-item>
+        <el-button size="small" type="primary" :icon="Search" :loading="loading" @click="load()"
+          >查询</el-button
+        >
+        <el-button size="small" :disabled="!hasFilter" @click="resetFilters">重置</el-button>
+      </el-form-item>
+    </el-form>
+
+    <el-table
+      v-loading="loading"
+      :data="runs"
+      stripe
+      @row-click="openResult"
+      :empty-text="hasFilter ? '没有符合筛选条件的运行记录，可点「重置」清空条件' : '暂无质控运行'"
+    >
       <el-table-column prop="run_no" label="运行号" min-width="220" />
       <el-table-column label="状态" width="110">
         <template #default="{ row }"><StatusTag :status="row.status" /></template>
@@ -137,13 +199,14 @@ onMounted(load)
       </el-table-column>
     </el-table>
 
-    <el-pagination
-      v-model:current-page="page"
-      :page-size="pageSize"
+    <ListPagination
       :total="total"
-      layout="total, prev, pager, next"
-      class="qc-runs__pager"
-      @current-change="load"
+      :page="pager.page.value"
+      :page-size="pager.pageSize.value"
+      :disabled="loading"
+      @update:page="pager.onPageChange"
+      @update:page-size="pager.onSizeChange"
+      @change="load()"
     />
   </el-card>
 </template>

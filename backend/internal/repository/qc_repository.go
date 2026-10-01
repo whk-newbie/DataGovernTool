@@ -350,10 +350,21 @@ func (r *QcRepository) InsertQcIssues(ctx context.Context, tx pgx.Tx, tenantID, 
 }
 
 // ListQcRuns 列出质控运行。
-func (r *QcRepository) ListQcRuns(ctx context.Context, tx pgx.Tx, tenantID int64, page, pageSize int) ([]entity.QcRun, int64, error) {
-	const countQuery = `SELECT COUNT(*) FROM qc_runs WHERE tenant_id = $1`
+// QcRunFilter 是质控运行列表的筛选条件（新增筛选项请同时补 service/handler 与用例）。
+type QcRunFilter struct {
+	Status  string // 运行状态精确匹配
+	Keyword string // 运行号 / 执行人模糊匹配
+}
+
+func (r *QcRepository) ListQcRuns(ctx context.Context, tx pgx.Tx, tenantID int64, filter QcRunFilter, page, pageSize int) ([]entity.QcRun, int64, error) {
+	// count 与 list 共用同一条件，避免"总数带条件、数据不带"这类不一致。
+	const where = `
+		WHERE tenant_id = $1
+		  AND ($2 = '' OR status = $2)
+		  AND ($3 = '' OR run_no ILIKE '%' || $3 || '%' OR COALESCE(created_by, '') ILIKE '%' || $3 || '%')`
 	var total int64
-	if err := tx.QueryRow(ctx, countQuery, tenantID).Scan(&total); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM qc_runs`+where,
+		tenantID, filter.Status, filter.Keyword).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("统计质控运行失败: %w", err)
 	}
 
@@ -361,9 +372,10 @@ func (r *QcRepository) ListQcRuns(ctx context.Context, tx pgx.Tx, tenantID int64
 		SELECT id, tenant_id, qc_snapshot_id, run_no, status, COALESCE(execution_mode, ''),
 		       started_at, completed_at, COALESCE(timeout_seconds, 0), COALESCE(max_issues, 0),
 		       COALESCE(created_by, ''), created_at
-		FROM qc_runs WHERE tenant_id = $1
-		ORDER BY id DESC LIMIT $2 OFFSET $3`
-	rows, err := tx.Query(ctx, query, tenantID, pageSize, (page-1)*pageSize)
+		FROM qc_runs` + where + `
+		ORDER BY id DESC LIMIT $4 OFFSET $5`
+	rows, err := tx.Query(ctx, query, tenantID, filter.Status, filter.Keyword,
+		pageSize, (page-1)*pageSize)
 	if err != nil {
 		return nil, 0, fmt.Errorf("查询质控运行失败: %w", err)
 	}

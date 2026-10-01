@@ -641,14 +641,14 @@ func (s *QcRunService) writeTemplatePublishChange(ctx context.Context, tx pgx.Tx
 }
 
 // ListRuns 列出质控运行。
-func (s *QcRunService) ListRuns(ctx context.Context, tenantID int64, page, pageSize int) ([]entity.QcRun, int64, error) {
+func (s *QcRunService) ListRuns(ctx context.Context, tenantID int64, filter repository.QcRunFilter, page, pageSize int) ([]entity.QcRun, int64, error) {
 	normalizePaging(&page, &pageSize)
 	var (
 		runs  []entity.QcRun
 		total int64
 	)
 	if err := database.WithTx(ctx, s.pool, database.TenantScope(tenantID), func(tx pgx.Tx) error {
-		list, count, err := s.qc.ListQcRuns(ctx, tx, tenantID, page, pageSize)
+		list, count, err := s.qc.ListQcRuns(ctx, tx, tenantID, filter, page, pageSize)
 		if err != nil {
 			return err
 		}

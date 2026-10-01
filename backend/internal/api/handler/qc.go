@@ -85,7 +85,10 @@ func (h *QcHandler) ListRuns(c *gin.Context) {
 	}
 	page := parseIntDefault(c.Query("page"), 1)
 	pageSize := parseIntDefault(c.Query("page_size"), 20)
-	runs, total, err := h.qc.ListRuns(c.Request.Context(), scope.TenantID, page, pageSize)
+	runs, total, err := h.qc.ListRuns(c.Request.Context(), scope.TenantID, repository.QcRunFilter{
+		Status:  c.Query("status"),
+		Keyword: c.Query("keyword"),
+	}, page, pageSize)
 	if err != nil {
 		dto.Fail(c, err)
 		return
