@@ -23,6 +23,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/whk-newbie/data-governance-platform/backend/internal/api/dto"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/api/middleware"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/apperr"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/database"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/service"
@@ -388,5 +389,14 @@ func bindScoped[T any](c *gin.Context) (database.Scope, T, bool) {
 		dto.FailWithCode(c, apperr.CodeCommonInvalidArgument, "请求体非法: "+err.Error())
 		return database.Scope{}, zero, false
 	}
+	// 目标租户解析（19 §4.4）收口在此：平台管理员用请求头 X-Dgp-Tenant 指定目标租户，
+	// 租户账号锁自身租户（显式指定他人租户 → 403）。
+	// 放在统一入口而不是每个 handler 里：写接口最容易漏，漏掉就是"平台管理员点了 500"。
+	tenantID, _, _, tenantErr := middleware.ResolveTenant(c)
+	if tenantErr != nil {
+		dto.Fail(c, tenantErr)
+		return database.Scope{}, zero, false
+	}
+	scope = database.TenantScope(tenantID, scope.OrgUnitIDs...)
 	return scope, req, true
 }
