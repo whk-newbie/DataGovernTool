@@ -1,0 +1,80 @@
+/**
+ * 全局样式基线（UI 一致性）：统一 Element Plus 的尺寸与常用块级布局。
+ *
+ * 背景：各页面在 M7 分批实现时，按钮/表单/卡片的尺寸与间距是"各写各的"——
+ * 同一个查询行里出现 default 与 small 两种按钮、卡片头有的左对齐有的两端对齐、
+ * 分页有的居中有的靠右。逐页改既费时又会再次漂移，故把**共通约定**收敛到本文件：
+ *   1. 组件默认尺寸统一为 small（见 main.ts 的 ElementPlus 注册项）；
+ *   2. 卡片头/工具行/分页/对话框脚注的布局写死为同一套；
+ *   3. 只放"跨页面通用"的规则，页面私有样式仍留在各自的 <style scoped> 中。
+ */
+
+/* ---------- 卡片与区块 ---------- */
+
+/* 卡片头部统一：14px 常规字重 + 两端对齐（标题在左、操作在右）。 */
+.el-card__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 16px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+/* 头部内的操作区：按钮之间保持 8px 间距，换行时也不挤在一起。 */
+.el-card__header > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* ---------- 表单与工具行 ---------- */
+
+/* 行内查询表单：底部留白收紧（默认 18px 会让工具栏与表格离得过远）。 */
+.el-form--inline {
+  margin-bottom: 4px;
+}
+
+.el-form--inline .el-form-item {
+  margin-right: 12px;
+  margin-bottom: 8px;
+}
+
+/* 查询行里的按钮与输入框同高对齐（此前 default 尺寸按钮比输入框高）。 */
+.el-form--inline .el-form-item .el-button {
+  vertical-align: middle;
+}
+
+/* ---------- 表格与分页 ---------- */
+
+.el-table {
+  font-size: 13px;
+}
+
+/* 分页统一靠右，与表格右边界对齐。 */
+.el-pagination {
+  margin-top: 12px;
+  justify-content: flex-end;
+}
+
+/* ---------- 对话框 ---------- */
+
+.el-dialog__body .el-form-item:last-child {
+  margin-bottom: 0;
+}
+
+/* 脚注按钮统一右对齐、间距一致（取消在左、主操作在右）。 */
+.el-dialog__footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* ---------- 标签与描述 ---------- */
+
+/* 状态标签统一描边风格，避免实心色块在表格里过于抢眼。 */
+.el-table .el-tag {
+  font-size: 12px;
+}

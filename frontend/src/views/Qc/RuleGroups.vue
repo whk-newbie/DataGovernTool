@@ -470,12 +470,6 @@ onMounted(() => load())
   margin-left: 8px;
 }
 
-.groups__header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
 .groups__notice {
   margin-bottom: 12px;
 }

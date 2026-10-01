@@ -331,12 +331,6 @@ onMounted(() => load())
 </template>
 
 <style scoped>
-.templates__header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
 .templates__tag {
   margin-right: 4px;
 }

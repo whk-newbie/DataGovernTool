@@ -7,6 +7,7 @@
 import ElementPlus from 'element-plus'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import 'element-plus/dist/index.css'
+import './styles/index.css'
 import { createPinia } from 'pinia'
 import { createApp } from 'vue'
 
@@ -22,7 +23,9 @@ app.use(createPinia())
 // 令牌刷新实现注册到 API 客户端（单飞）：必须早于任何请求发出。
 registerRefresher(() => useAuthStore().refreshSession())
 app.use(router)
-app.use(ElementPlus, { locale: zhCn })
+// size: 'small' 是**全局默认尺寸**：此前各页面有的写 size="small"、有的用默认（default），
+// 同一行里就出现两种按钮高度。默认统一后，即使某页漏写 size 也不会与其它页不一致。
+app.use(ElementPlus, { locale: zhCn, size: 'small' })
 app.directive('permission', permission)
 
 app.mount('#app')

@@ -403,18 +403,6 @@ onMounted(() => load())
   margin-left: 8px;
 }
 
-.rules__header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.rules__stats {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
 .rules__pager {
   margin-top: 12px;
   justify-content: flex-end;
