@@ -20,6 +20,8 @@ import { useAuthStore } from '@/stores/auth'
 import { enumLabel, LOG_LEVEL_LABELS, LOG_TASK_TYPE_LABELS } from '@/utils/enums'
 import type { ApiError } from '@/types/api'
 import { downloadFile } from '@/utils/download'
+import { usePagination } from '@/composables/usePagination'
+import ListPagination from '@/components/ListPagination.vue'
 
 const router = useRouter()
 const authStore = useAuthStore()
@@ -38,8 +40,8 @@ const query = reactive({
 const entries = ref<TaskLogEntry[]>([])
 const total = ref(0)
 const source = ref('')
-const page = ref(1)
-const pageSize = ref(50)
+// 分页状态统一由 usePagination 管理（默认 20；本页维持 50 的初始记忆值由用户切换决定）。
+const pager = usePagination('task-logs')
 const loading = ref(false)
 const searched = ref(false)
 
@@ -96,7 +98,7 @@ async function search(resetPage = true): Promise<void> {
     return
   }
   if (resetPage) {
-    page.value = 1
+    pager.resetToFirstPage()
   }
   loading.value = true
   try {
@@ -109,11 +111,12 @@ async function search(resetPage = true): Promise<void> {
       keyword: query.keyword || undefined,
       from: query.timeRange?.[0],
       to: query.timeRange?.[1],
-      page: page.value,
-      page_size: pageSize.value,
+      page: pager.page.value,
+      page_size: pager.pageSize.value,
     })
     entries.value = result.items ?? []
     total.value = result.total ?? 0
+    pager.setTotal(total.value)
     source.value = result.source ?? ''
     searched.value = true
   } catch (error) {
@@ -277,14 +280,14 @@ onBeforeUnmount(() => live.close())
 
       <LogTimeline v-else :entries="entries" live />
 
-      <el-pagination
-        v-if="searched && total > pageSize"
-        v-model:current-page="page"
-        :page-size="pageSize"
+      <ListPagination
         :total="total"
-        layout="total, prev, pager, next"
-        class="task-logs__pager"
-        @current-change="search(false)"
+        :page="pager.page.value"
+        :page-size="pager.pageSize.value"
+        :disabled="loading"
+        @update:page="pager.onPageChange"
+        @update:page-size="pager.onSizeChange"
+        @change="search(false)"
       />
     </el-card>
   </div>
