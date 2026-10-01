@@ -528,7 +528,7 @@ func TestListContractsForReview(t *testing.T) {
 	contractID := submitted.ContractVersion.ID
 
 	// 草稿态：不在待审列表里。
-	pending, total, err := env.service.ListContracts(ctx, entity.ContractReview, 1, 20)
+	pending, total, err := env.service.ListContracts(ctx, entity.ContractReview, "", 1, 20)
 	if err != nil {
 		t.Fatalf("查询待审契约失败: %v", err)
 	}
@@ -540,7 +540,7 @@ func TestListContractsForReview(t *testing.T) {
 	if _, err := env.service.ReviewContract(ctx, contractID, "开始复核", actor); err != nil {
 		t.Fatalf("送审失败: %v", err)
 	}
-	pending, total, err = env.service.ListContracts(ctx, entity.ContractReview, 1, 20)
+	pending, total, err = env.service.ListContracts(ctx, entity.ContractReview, "", 1, 20)
 	if err != nil {
 		t.Fatalf("查询待审契约失败: %v", err)
 	}
@@ -562,7 +562,7 @@ func TestListContractsForReview(t *testing.T) {
 	if _, err := env.service.RejectContract(ctx, contractID, "字段命名不规范", actor); err != nil {
 		t.Fatalf("驳回失败: %v", err)
 	}
-	pending, _, err = env.service.ListContracts(ctx, entity.ContractReview, 1, 20)
+	pending, _, err = env.service.ListContracts(ctx, entity.ContractReview, "", 1, 20)
 	if err != nil {
 		t.Fatalf("查询待审契约失败: %v", err)
 	}
@@ -571,7 +571,7 @@ func TestListContractsForReview(t *testing.T) {
 	}
 
 	// 不带状态筛选：返回全部，且能查到该版本（draft）。
-	all, totalAll, err := env.service.ListContracts(ctx, "", 1, 200)
+	all, totalAll, err := env.service.ListContracts(ctx, "", "", 1, 200)
 	if err != nil {
 		t.Fatalf("查询全部契约失败: %v", err)
 	}
@@ -583,7 +583,7 @@ func TestListContractsForReview(t *testing.T) {
 	}
 
 	// 分页：page_size=1 时每页 1 条。
-	first, _, err := env.service.ListContracts(ctx, "draft", 1, 1)
+	first, _, err := env.service.ListContracts(ctx, "draft", "", 1, 1)
 	if err != nil {
 		t.Fatalf("分页查询失败: %v", err)
 	}
