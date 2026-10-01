@@ -30,6 +30,8 @@ import {
   EXECUTION_LIMITS,
   type DispatchForm,
 } from '@/views/Task/dispatch'
+import { usePagination } from '@/composables/usePagination'
+import ListPagination from '@/components/ListPagination.vue'
 
 const authStore = useAuthStore()
 const canDispatch = computed(() => authStore.hasPermission('task:dispatch'))
@@ -38,7 +40,8 @@ const loading = ref(false)
 const rows = ref<DispatchTemplate[]>([])
 const total = ref(0)
 const workflows = ref<WorkflowVersion[]>([])
-const filters = reactive({ page: 1, pageSize: 20 })
+// 分页状态统一由 usePagination 管理（默认 20、记忆、越界钳制）。
+const pager = usePagination('dispatch-templates')
 
 /** 编辑对话框（新建与编辑共用；editingID=0 表示新建）。 */
 const dialog = reactive({ visible: false, saving: false, editingID: 0, name: '' })
@@ -48,9 +51,13 @@ const form = reactive<DispatchForm>(defaultDispatchForm())
 async function load(): Promise<void> {
   loading.value = true
   try {
-    const result = await listDispatchTemplates({ page: filters.page, page_size: filters.pageSize })
+    const result = await listDispatchTemplates({
+      page: pager.page.value,
+      page_size: pager.pageSize.value,
+    })
     rows.value = result.items ?? []
     total.value = result.total ?? 0
+    pager.setTotal(total.value)
   } catch (error) {
     ElMessage.error((error as ApiError).message)
   } finally {
@@ -210,13 +217,14 @@ onMounted(async () => {
         :image-size="70"
       />
 
-      <el-pagination
-        v-model:current-page="filters.page"
-        v-model:page-size="filters.pageSize"
-        class="templates__pager"
-        layout="total, prev, pager, next"
+      <ListPagination
         :total="total"
-        @current-change="load"
+        :page="pager.page.value"
+        :page-size="pager.pageSize.value"
+        :disabled="loading"
+        @update:page="pager.onPageChange"
+        @update:page-size="pager.onSizeChange"
+        @change="load()"
       />
     </el-card>
 

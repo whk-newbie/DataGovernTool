@@ -39,6 +39,8 @@ import {
   RESOURCE_PRESETS,
   sensitiveLevelsText,
 } from '@/views/Approval/inbox'
+import { usePagination } from '@/composables/usePagination'
+import ListPagination from '@/components/ListPagination.vue'
 
 const authStore = useAuthStore()
 const canApprove = computed(() => authStore.hasPermission('export:approve'))
@@ -58,7 +60,8 @@ const resourceType = ref('')
 const loading = ref(false)
 const rows = ref<ExportApproval[]>([])
 const total = ref(0)
-const page = reactive({ current: 1, size: 20 })
+// 分页状态统一由 usePagination 管理（默认 20、记忆、越界钳制）。
+const pager = usePagination('export-approvals')
 
 /** 提交申请对话框。 */
 const dialog = reactive({ visible: false, saving: false })
@@ -79,8 +82,8 @@ async function load(): Promise<void> {
     const result = await listExportApprovals({
       status: status.value || undefined,
       scope: view.value,
-      page: page.current,
-      page_size: page.size,
+      page: pager.page.value,
+      page_size: pager.pageSize.value,
     })
     if (!policies.value) {
       try {
@@ -92,6 +95,7 @@ async function load(): Promise<void> {
     }
     rows.value = result.items ?? []
     total.value = result.total ?? 0
+    pager.setTotal(total.value)
   } catch (error) {
     ElMessage.error((error as ApiError).message)
   } finally {
@@ -102,7 +106,7 @@ async function load(): Promise<void> {
 /** 切换视角（回第一页）。 */
 function switchView(next: 'mine' | 'all'): void {
   view.value = next
-  page.current = 1
+  pager.page.value = 1
   void load()
 }
 
@@ -396,13 +400,14 @@ onMounted(load)
         :image-size="70"
       />
 
-      <el-pagination
-        v-model:current-page="page.current"
-        v-model:page-size="page.size"
-        class="inbox__pager"
-        layout="total, prev, pager, next"
+      <ListPagination
         :total="total"
-        @current-change="load"
+        :page="pager.page.value"
+        :page-size="pager.pageSize.value"
+        :disabled="loading"
+        @update:page="pager.onPageChange"
+        @update:page-size="pager.onSizeChange"
+        @change="load()"
       />
     </el-card>
 
