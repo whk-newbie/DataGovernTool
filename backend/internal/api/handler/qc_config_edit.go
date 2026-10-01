@@ -36,6 +36,7 @@ func (h *QcHandler) CreateRule(c *gin.Context) {
 	}
 	created, err := h.qcEdit.CreateRule(c.Request.Context(), service.CreateRuleInput{
 		TenantID: scope.TenantID, RuleCode: req.RuleCode, RuleName: req.RuleName, RuleType: req.RuleType,
+		RuleGroupVersionID: req.RuleGroupVersionID, TargetAssetCode: req.TargetAssetCode,
 		TargetFieldCode: req.TargetFieldCode, RuleConfig: req.RuleConfig,
 		ErrorMessageTemplate: req.ErrorMessageTemplate, Severity: req.Severity, Category: req.Category,
 		ScoreDeduction: req.ScoreDeduction, RemediationStrategy: req.RemediationStrategy, Actor: actorFrom(c),
@@ -102,6 +103,7 @@ func (h *QcHandler) CreateRuleGroup(c *gin.Context) {
 	}
 	created, err := h.qcEdit.CreateRuleGroup(c.Request.Context(), service.CreateRuleGroupInput{
 		TenantID: scope.TenantID, GroupCode: req.GroupCode, GroupName: req.GroupName,
+		TemplateVersionID: req.TemplateVersionID, TargetAssetCode: req.TargetAssetCode,
 		LogicOperator: req.LogicOperator, TargetFieldCode: req.TargetFieldCode,
 		GroupScoreDeduction: req.GroupScoreDeduction, Actor: actorFrom(c),
 	})

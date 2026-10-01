@@ -150,9 +150,13 @@ func NewQcIssueBriefs(issues []entity.QcIssue) []QcIssueBrief {
 //
 // rule_code 可空：为空时由服务端生成 `R0001` 形式编号（参考实现经验：编号不该让人手填）。
 type CreateRuleRequest struct {
-	RuleCode             string         `json:"rule_code" binding:"max=100"`
-	RuleName             string         `json:"rule_name" binding:"required,max=200"`
-	RuleType             string         `json:"rule_type" binding:"required,max=50"`
+	RuleCode string `json:"rule_code" binding:"max=100"`
+	RuleName string `json:"rule_name" binding:"required,max=200"`
+	// RuleType 用业务叫法（required/regex/range/enum/not_in/eq/ne/…），服务端翻译为规范类型。
+	RuleType string `json:"rule_type" binding:"required,max=50"`
+	// RuleGroupVersionID 是所属规则组（业务方口径：必选，模板←规则组←规则）。
+	RuleGroupVersionID   int64          `json:"rule_group_version_id" binding:"required"`
+	TargetAssetCode      string         `json:"target_asset_code" binding:"max=100"`
 	TargetFieldCode      string         `json:"target_field_code" binding:"max=100"`
 	RuleConfig           map[string]any `json:"rule_config" binding:"required"`
 	ErrorMessageTemplate string         `json:"error_message_template" binding:"max=500"`
@@ -164,9 +168,12 @@ type CreateRuleRequest struct {
 
 // CreateRuleGroupRequest 是规则组新建/编辑请求体。
 type CreateRuleGroupRequest struct {
-	GroupCode           string  `json:"group_code" binding:"max=100"`
-	GroupName           string  `json:"group_name" binding:"required,max=200"`
+	GroupCode string `json:"group_code" binding:"max=100"`
+	GroupName string `json:"group_name" binding:"required,max=200"`
+	// TemplateVersionID 是所属模板（业务方口径：必选，模板←规则组←规则）。
+	TemplateVersionID   int64   `json:"template_version_id" binding:"required"`
 	LogicOperator       string  `json:"logic_operator" binding:"max=10"`
+	TargetAssetCode     string  `json:"target_asset_code" binding:"max=100"`
 	TargetFieldCode     string  `json:"target_field_code" binding:"max=100"`
 	GroupScoreDeduction float64 `json:"group_score_deduction"`
 }

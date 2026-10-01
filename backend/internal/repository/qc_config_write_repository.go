@@ -33,6 +33,10 @@ type QcRuleDraft struct {
 	ScoreDeduction       float64
 	RemediationStrategy  string
 	UpdatedBy            string
+	// RuleGroupVersionID 是所属规则组（000017：严格父子，创建必填）。
+	RuleGroupVersionID int64
+	// TargetAssetCode 是目标资产（"表"维度：capture_<asset_code>）。
+	TargetAssetCode string
 }
 
 // QcRuleGroupDraft 是新建/编辑规则组草稿的字段集合。
@@ -45,6 +49,10 @@ type QcRuleGroupDraft struct {
 	TargetFieldCode     string
 	GroupScoreDeduction float64
 	UpdatedBy           string
+	// TemplateVersionID 是所属模板（000017：严格父子，创建必填）。
+	TemplateVersionID int64
+	// TargetAssetCode 是目标资产（"表"维度）。
+	TargetAssetCode string
 }
 
 // QcTemplateDraft 是新建/编辑模板草稿的字段集合。
@@ -70,13 +78,14 @@ func (r *QcConfigRepository) InsertRuleVersion(ctx context.Context, tx pgx.Tx, d
 		INSERT INTO qc_rule_versions
 			(tenant_id, rule_code, rule_name, version, rule_type, target_field_code, rule_config,
 			 error_message_template, severity, category, score_deduction, remediation_strategy,
-			 status, updated_by)
+			 status, updated_by, rule_group_version_id, target_asset_code)
 		VALUES ($1, $2, $3, $4, $5, NULLIF($6, ''), $7::jsonb, NULLIF($8, ''), $9, NULLIF($10, ''),
-		        $11, NULLIF($12, ''), 'draft', NULLIF($13, ''))
+		        $11, NULLIF($12, ''), 'draft', NULLIF($13, ''), NULLIF($14, 0), NULLIF($15, ''))
 		RETURNING ` + ruleVersionColumns
 	created, err := scanRuleVersionView(tx.QueryRow(ctx, query, draft.TenantID, draft.RuleCode, draft.RuleName,
 		draft.Version, draft.RuleType, draft.TargetFieldCode, string(configJSON), draft.ErrorMessageTemplate,
-		draft.Severity, draft.Category, draft.ScoreDeduction, draft.RemediationStrategy, draft.UpdatedBy))
+		draft.Severity, draft.Category, draft.ScoreDeduction, draft.RemediationStrategy, draft.UpdatedBy,
+		draft.RuleGroupVersionID, draft.TargetAssetCode))
 	if err != nil {
 		if isUniqueViolation(err) {
 			return nil, ErrConflict
@@ -114,6 +123,14 @@ func (r *QcConfigRepository) UpdateRuleDraft(ctx context.Context, tx pgx.Tx, ver
 
 // DeleteRuleDraft 删除规则草稿（仅 draft；已发布版本只能 deprecate，21 §二）。
 func (r *QcConfigRepository) DeleteRuleDraft(ctx context.Context, tx pgx.Tx, tenantID, versionID int64) error {
+	// 先清理成员关系：连接表没有 ON DELETE CASCADE，直接删父行会撞 FK（实测 SQLSTATE 23503）。
+	// 成员关系是派生数据，随对象删除一并清理是正确的语义。
+	if _, err := tx.Exec(ctx, `DELETE FROM qc_rule_group_rules WHERE rule_version_id = $1`, versionID); err != nil {
+		return fmt.Errorf("清理规则组成员失败: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM qc_template_rules WHERE rule_version_id = $1`, versionID); err != nil {
+		return fmt.Errorf("清理模板成员失败: %w", err)
+	}
 	tag, err := tx.Exec(ctx, `DELETE FROM qc_rule_versions WHERE id = $1 AND tenant_id = $2 AND status = 'draft'`,
 		versionID, tenantID)
 	if err != nil {
@@ -132,11 +149,12 @@ func (r *QcConfigRepository) InsertRuleGroupVersion(ctx context.Context, tx pgx.
 	const query = `
 		INSERT INTO qc_rule_group_versions
 			(tenant_id, group_code, group_name, version, logic_operator, target_field_code,
-			 group_score_deduction, status)
-		VALUES ($1, $2, $3, $4, $5, NULLIF($6, ''), $7, 'draft')
+			 group_score_deduction, status, template_version_id, target_asset_code)
+		VALUES ($1, $2, $3, $4, $5, NULLIF($6, ''), $7, 'draft', NULLIF($8, 0), NULLIF($9, ''))
 		RETURNING ` + ruleGroupWriteColumns
 	created, err := scanRuleGroupWriteRow(tx.QueryRow(ctx, query, draft.TenantID, draft.GroupCode,
-		draft.GroupName, draft.Version, draft.LogicOperator, draft.TargetFieldCode, draft.GroupScoreDeduction))
+		draft.GroupName, draft.Version, draft.LogicOperator, draft.TargetFieldCode, draft.GroupScoreDeduction,
+		draft.TemplateVersionID, draft.TargetAssetCode))
 	if err != nil {
 		if isUniqueViolation(err) {
 			return nil, ErrConflict
@@ -167,6 +185,13 @@ func (r *QcConfigRepository) UpdateRuleGroupDraft(ctx context.Context, tx pgx.Tx
 
 // DeleteRuleGroupDraft 删除规则组草稿（仅 draft）。
 func (r *QcConfigRepository) DeleteRuleGroupDraft(ctx context.Context, tx pgx.Tx, tenantID, versionID int64) error {
+	// 同上：先清理模板成员与组内成员，避免 FK 23503。
+	if _, err := tx.Exec(ctx, `DELETE FROM qc_template_rules WHERE rule_group_version_id = $1`, versionID); err != nil {
+		return fmt.Errorf("清理模板成员失败: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM qc_rule_group_rules WHERE rule_group_version_id = $1`, versionID); err != nil {
+		return fmt.Errorf("清理组内成员失败: %w", err)
+	}
 	tag, err := tx.Exec(ctx, `DELETE FROM qc_rule_group_versions WHERE id = $1 AND tenant_id = $2 AND status = 'draft'`,
 		versionID, tenantID)
 	if err != nil {
@@ -260,6 +285,10 @@ func (r *QcConfigRepository) SetTemplateLocked(ctx context.Context, tx pgx.Tx, t
 
 // DeleteTemplateDraft 删除模板草稿（仅 draft）。
 func (r *QcConfigRepository) DeleteTemplateDraft(ctx context.Context, tx pgx.Tx, tenantID, versionID int64) error {
+	// 同上：先清理模板成员。
+	if _, err := tx.Exec(ctx, `DELETE FROM qc_template_rules WHERE template_version_id = $1`, versionID); err != nil {
+		return fmt.Errorf("清理模板成员失败: %w", err)
+	}
 	tag, err := tx.Exec(ctx, `DELETE FROM qc_template_versions WHERE id = $1 AND tenant_id = $2 AND status = 'draft'`,
 		versionID, tenantID)
 	if err != nil {

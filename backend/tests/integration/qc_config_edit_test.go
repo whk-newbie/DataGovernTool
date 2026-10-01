@@ -43,9 +43,29 @@ func TestQcRuleCreateEditDelete(t *testing.T) {
 	ctx := context.Background()
 	actor := testActor()
 
+	// 0) 父子必选：先建模板，再建规则组（挂模板），最后建规则（挂规则组）。
+	template, err := svc.CreateTemplate(ctx, service.CreateTemplateInput{
+		TenantID: 1, TemplateName: uniqueCode("e2e_tpl_parent"), Actor: actor,
+	})
+	if err != nil {
+		t.Fatalf("建模板失败: %v", err)
+	}
+	group, err := svc.CreateRuleGroup(ctx, service.CreateRuleGroupInput{
+		TenantID: 1, TemplateVersionID: template.ID, GroupName: uniqueCode("e2e_group_parent"),
+		TargetAssetCode: "demo_asset", TargetFieldCode: "person_name", Actor: actor,
+	})
+	if err != nil {
+		t.Fatalf("建规则组失败: %v", err)
+	}
+	defer func() {
+		_ = svc.DeleteRuleGroup(ctx, 1, group.ID, actor)
+		_ = svc.DeleteTemplate(ctx, 1, template.ID, actor)
+	}()
+
 	// 1) 新建：不填编号 → 服务端生成 R 前缀编号（参考实现经验：编号不该手填）。
 	created, err := svc.CreateRule(ctx, service.CreateRuleInput{
 		TenantID: 1, RuleName: uniqueCode("e2e_rule"), RuleType: "required",
+		RuleGroupVersionID: group.ID, TargetAssetCode: "demo_asset",
 		TargetFieldCode: "person_name", RuleConfig: map[string]any{"field": "person_name"},
 		ErrorMessageTemplate: "姓名不能为空", Severity: "error", Category: "非空校验",
 		ScoreDeduction: 2, Actor: actor,
@@ -61,21 +81,37 @@ func TestQcRuleCreateEditDelete(t *testing.T) {
 	}
 
 	// 2) 校验：类型非法 / 严重度非法 / 参数为空 / 名称空 —— 都要给出可操作提示。
+	// 父必选：不带规则组直接建规则必须被拒（业务方口径）。
 	if _, err := svc.CreateRule(ctx, service.CreateRuleInput{
-		TenantID: 1, RuleName: "bad", RuleType: "not_a_type", RuleConfig: map[string]any{"a": 1}, Actor: actor,
-	}); err == nil || !strings.Contains(err.Error(), "规则类型非法") {
-		t.Fatalf("非法规则类型应被拒，实际: %v", err)
+		TenantID: 1, RuleName: "no_parent", RuleType: "required", RuleConfig: map[string]any{"field": "x"},
+		Actor: actor,
+	}); err == nil || !strings.Contains(err.Error(), "必须归属于一个规则组") {
+		t.Fatalf("缺父规则组应被拒，实际: %v", err)
 	}
+	// 未知类型 / 暂不支持类型 / 参数缺失：都要给明确提示（不静默降级）。
 	if _, err := svc.CreateRule(ctx, service.CreateRuleInput{
-		TenantID: 1, RuleName: "bad", RuleType: "required", Severity: "fatal",
+		TenantID: 1, RuleName: "bad", RuleType: "not_a_type", RuleGroupVersionID: group.ID,
 		RuleConfig: map[string]any{"a": 1}, Actor: actor,
-	}); err == nil || !strings.Contains(err.Error(), "严重度非法") {
-		t.Fatalf("非法严重度应被拒，实际: %v", err)
+	}); err == nil || !strings.Contains(err.Error(), "未知规则类型") {
+		t.Fatalf("未知类型应被拒，实际: %v", err)
 	}
 	if _, err := svc.CreateRule(ctx, service.CreateRuleInput{
-		TenantID: 1, RuleName: "bad", RuleType: "required", Actor: actor,
-	}); err == nil || !strings.Contains(err.Error(), "规则参数不能为空") {
-		t.Fatalf("空参数应被拒，实际: %v", err)
+		TenantID: 1, RuleName: "cmp", RuleType: "compare", RuleGroupVersionID: group.ID,
+		RuleConfig: map[string]any{"operator": "gt", "compare_field": "age"}, Actor: actor,
+	}); err == nil || !strings.Contains(err.Error(), "暂未支持") {
+		t.Fatalf("未支持类型应显式拒绝，实际: %v", err)
+	}
+	if _, err := svc.CreateRule(ctx, service.CreateRuleInput{
+		TenantID: 1, RuleName: "regex_no_pattern", RuleType: "regex", RuleGroupVersionID: group.ID,
+		RuleConfig: map[string]any{"allow_empty": true}, Actor: actor,
+	}); err == nil || !strings.Contains(err.Error(), "pattern") {
+		t.Fatalf("regex 缺 pattern 应被拒，实际: %v", err)
+	}
+	// 目标字段必选（界面下拉选，手填/漏填都要拒绝）。
+	if _, err := svc.CreateRule(ctx, service.CreateRuleInput{
+		TenantID: 1, RuleName: "no_field", RuleType: "required", RuleGroupVersionID: group.ID, Actor: actor,
+	}); err == nil || !strings.Contains(err.Error(), "target_field_code 必填") {
+		t.Fatalf("缺目标字段应被拒，实际: %v", err)
 	}
 
 	// 3) 编辑草稿。
@@ -98,9 +134,29 @@ func TestQcRuleCreateEditDelete(t *testing.T) {
 	// 4) 显式编号冲突要报"编号已存在"（而不是笼统冲突）。
 	if _, err := svc.CreateRule(ctx, service.CreateRuleInput{
 		TenantID: 1, RuleCode: created.RuleCode, RuleName: "dup", RuleType: "required",
-		RuleConfig: map[string]any{"a": 1}, Actor: actor,
+		RuleGroupVersionID: group.ID, TargetFieldCode: "person_name",
+		RuleConfig: map[string]any{}, Actor: actor,
 	}); err == nil || !strings.Contains(err.Error(), "已存在") {
 		t.Fatalf("重复编号应给出明确提示，实际: %v", err)
+	}
+
+	// 4.5) 参数翻译：业务参数 → 规范 rule_config（编译器零改动）。
+	translated, err := svc.CreateRule(ctx, service.CreateRuleInput{
+		TenantID: 1, RuleName: uniqueCode("range_rule"), RuleType: "range",
+		RuleGroupVersionID: group.ID, TargetFieldCode: "age",
+		RuleConfig: map[string]any{"min": "0", "max": "150", "allow_empty": false}, Actor: actor,
+	})
+	if err != nil {
+		t.Fatalf("range 规则创建失败: %v", err)
+	}
+	if translated.RuleType != "field_range" {
+		t.Fatalf("range 应翻译为 field_range，实际 %s", translated.RuleType)
+	}
+	if translated.RuleConfig["min"] != "0" || translated.RuleConfig["max"] != "150" {
+		t.Fatalf("翻译后的参数不正确: %+v", translated.RuleConfig)
+	}
+	if err := svc.DeleteRule(ctx, 1, translated.ID, actor); err != nil {
+		t.Fatalf("清理翻译用例失败: %v", err)
 	}
 
 	// 5) 删除草稿。
@@ -118,17 +174,18 @@ func TestQcRuleGroupAndTemplateEditable(t *testing.T) {
 	ctx := context.Background()
 	actor := testActor()
 
-	rule, err := svc.CreateRule(ctx, service.CreateRuleInput{
-		TenantID: 1, RuleName: uniqueCode("grp_member_rule"), RuleType: "required",
-		TargetFieldCode: "person_name", RuleConfig: map[string]any{"field": "person_name"}, Actor: actor,
+	// 父必选：先模板 → 再规则组 → 再规则（本用例主线即验证这条链）。
+	parentTemplate, err := svc.CreateTemplate(ctx, service.CreateTemplateInput{
+		TenantID: 1, TemplateName: uniqueCode("tpl_for_group"), Actor: actor,
 	})
 	if err != nil {
-		t.Fatalf("建规则失败: %v", err)
+		t.Fatalf("建模板失败: %v", err)
 	}
-
-	// 1) 字段级规则组（参考实现 FieldRuleGroup 经验：组绑定目标字段 + AND/OR + 组扣分）。
+	// 1) 字段级规则组（参考实现 FieldRuleGroup 经验：组绑定目标字段 + AND/OR + 组扣分），
+	//    父模板必选。
 	group, err := svc.CreateRuleGroup(ctx, service.CreateRuleGroupInput{
-		TenantID: 1, GroupName: uniqueCode("e2e_group"), LogicOperator: "or",
+		TenantID: 1, TemplateVersionID: parentTemplate.ID, GroupName: uniqueCode("e2e_group"),
+		LogicOperator: "or", TargetAssetCode: "demo_asset",
 		TargetFieldCode: "person_name", GroupScoreDeduction: 3, Actor: actor,
 	})
 	if err != nil {
@@ -141,10 +198,27 @@ func TestQcRuleGroupAndTemplateEditable(t *testing.T) {
 		t.Fatalf("字段级规则组的目标字段未落库：%+v", group)
 	}
 	if _, err := svc.CreateRuleGroup(ctx, service.CreateRuleGroupInput{
-		TenantID: 1, GroupName: "bad", LogicOperator: "XOR", Actor: actor,
+		TenantID: 1, TemplateVersionID: parentTemplate.ID, GroupName: "bad", LogicOperator: "XOR",
+		TargetAssetCode: "demo_asset", Actor: actor,
 	}); err == nil || !strings.Contains(err.Error(), "AND 或 OR") {
 		t.Fatalf("非法逻辑应被拒，实际: %v", err)
 	}
+	// 规则组缺父模板必须被拒（业务方口径）。
+	if _, err := svc.CreateRuleGroup(ctx, service.CreateRuleGroupInput{
+		TenantID: 1, GroupName: "no_parent", Actor: actor,
+	}); err == nil || !strings.Contains(err.Error(), "必须归属于一个模板") {
+		t.Fatalf("缺父模板应被拒，实际: %v", err)
+	}
+
+	rule, err := svc.CreateRule(ctx, service.CreateRuleInput{
+		TenantID: 1, RuleName: uniqueCode("grp_member_rule"), RuleType: "required",
+		RuleGroupVersionID: group.ID, TargetAssetCode: "demo_asset", TargetFieldCode: "person_name",
+		RuleConfig: map[string]any{}, Actor: actor,
+	})
+	if err != nil {
+		t.Fatalf("建规则失败: %v", err)
+	}
+	defer func() { _ = svc.DeleteRule(ctx, 1, rule.ID, actor) }()
 
 	// 2) 组内成员增删（draft 允许）。
 	if err := svc.AddRuleGroupMember(ctx, 1, group.ID, rule.ID, 1, actor); err != nil {
@@ -220,6 +294,9 @@ func TestQcRuleGroupAndTemplateEditable(t *testing.T) {
 	}
 	if err := svc.DeleteRuleGroup(ctx, 1, group.ID, actor); err != nil {
 		t.Fatalf("删除规则组草稿失败: %v", err)
+	}
+	if err := svc.DeleteTemplate(ctx, 1, parentTemplate.ID, actor); err != nil {
+		t.Fatalf("删除父模板草稿失败: %v", err)
 	}
 	if err := svc.DeleteRule(ctx, 1, rule.ID, actor); err != nil {
 		t.Fatalf("删除规则草稿失败: %v", err)

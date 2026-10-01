@@ -58,10 +58,14 @@ func NewQcConfigEditService(pool *pgxpool.Pool, configRepo *repository.QcConfigR
 
 // CreateRuleInput 是新建规则入参。
 type CreateRuleInput struct {
-	TenantID             int64
-	RuleCode             string // 可空：为空则服务端生成 R0001 形式编号
-	RuleName             string
-	RuleType             string
+	TenantID int64
+	RuleCode string // 可空：为空则服务端生成 R0001 形式编号
+	RuleName string
+	RuleType string
+	// RuleGroupVersionID 是所属规则组（业务方口径：**必选**，模板←规则组←规则 严格父子）。
+	RuleGroupVersionID int64
+	// TargetAssetCode 是目标数据资产（"表"这一维；capture_<asset_code>）。
+	TargetAssetCode      string
 	TargetFieldCode      string
 	RuleConfig           map[string]any
 	ErrorMessageTemplate string
@@ -78,9 +82,21 @@ func (s *QcConfigEditService) CreateRule(ctx context.Context, input CreateRuleIn
 	if name == "" {
 		return nil, apperr.New(apperr.CodeCommonInvalidArgument, "规则名不能为空")
 	}
-	ruleType, err := normalizeRuleType(input.RuleType)
+	// 业务方口径：规则必须属于一个规则组（模板 ← 规则组 ← 规则 严格父子）。
+	if input.RuleGroupVersionID <= 0 {
+		return nil, apperr.New(apperr.CodeCommonInvalidArgument,
+			"rule_group_version_id 必填：规则必须归属于一个规则组（模板 ← 规则组 ← 规则）")
+	}
+	// 参数翻译：业务类型 + 结构化参数 → 规范类型 + rule_config（编译器零改动）。
+	translated, err := translateRuleConfig(input.RuleType, strings.TrimSpace(input.TargetFieldCode), input.RuleConfig)
 	if err != nil {
 		return nil, err
+	}
+	// 目标字段必选：除自定义 SQL 外，规则都要绑定到具体字段（界面下拉选，不该手填）。
+	// 校验顺序放在类型/参数之后：先报"类型不认识/参数缺什么"，再报"没选字段"，错误更有指向性。
+	if strings.TrimSpace(input.TargetFieldCode) == "" && !isSQLOnlyRuleType(input.RuleType) {
+		return nil, apperr.New(apperr.CodeCommonInvalidArgument,
+			"target_field_code 必填：请选择目标字段（界面从所选资产的已发布契约字段下拉选取）")
 	}
 	severity, err := normalizeSeverity(input.Severity)
 	if err != nil {
@@ -89,27 +105,40 @@ func (s *QcConfigEditService) CreateRule(ctx context.Context, input CreateRuleIn
 	if input.ScoreDeduction < 0 {
 		return nil, apperr.New(apperr.CodeCommonInvalidArgument, "扣分不能为负")
 	}
-	if len(input.RuleConfig) == 0 {
-		return nil, apperr.New(apperr.CodeCommonInvalidArgument,
-			"规则参数不能为空：不同规则类型需要不同参数（如 regex 需 pattern、range 需 min/max）")
+	if len(translated.Config) == 0 {
+		return nil, apperr.New(apperr.CodeCommonInvalidArgument, "规则参数不能为空")
 	}
 
 	var created *repository.RuleVersionView
 	err = database.WithTx(ctx, s.pool, database.TenantScope(input.TenantID), func(tx pgx.Tx) error {
+		// 父组必须存在且同租户；组内成员关系同时写入连接表（发布闸口读连接表）。
+		group, err := s.config.FindRuleGroupVersionTx(ctx, tx, input.TenantID, input.RuleGroupVersionID)
+		if err != nil {
+			return err
+		}
+		if group.Status == "deprecated" {
+			return apperr.New(apperr.CodeCommonConflict, "所属规则组已停用，不能新增规则")
+		}
 		item, err := s.insertWithGeneratedCode(ctx, tx, input.TenantID, input.RuleCode,
 			qcRuleCodePrefix, "qc_rule_versions", "rule_code", func(code string) (any, error) {
 				return s.config.InsertRuleVersion(ctx, tx, repository.QcRuleDraft{
 					TenantID: input.TenantID, RuleCode: code, RuleName: name, Version: qcDefaultVersion,
-					RuleType: ruleType, TargetFieldCode: strings.TrimSpace(input.TargetFieldCode),
-					RuleConfig: input.RuleConfig, ErrorMessageTemplate: input.ErrorMessageTemplate,
+					RuleType: translated.RuleType, TargetFieldCode: strings.TrimSpace(input.TargetFieldCode),
+					RuleConfig: translated.Config, ErrorMessageTemplate: input.ErrorMessageTemplate,
 					Severity: severity, Category: input.Category, ScoreDeduction: input.ScoreDeduction,
 					RemediationStrategy: input.RemediationStrategy, UpdatedBy: input.Actor.Username,
+					RuleGroupVersionID: input.RuleGroupVersionID,
+					TargetAssetCode:    strings.TrimSpace(input.TargetAssetCode),
 				})
 			})
 		if err != nil {
 			return err
 		}
 		created = item.(*repository.RuleVersionView)
+		// 同步连接表：发布闸口（21 §三 闭包检查）与既有导入路径读的是 qc_rule_group_rules。
+		if err := s.config.AddRuleGroupMember(ctx, tx, input.RuleGroupVersionID, created.ID, 0); err != nil {
+			return err
+		}
 		return s.writeChange(ctx, tx, input.TenantID, "qc_rule", item, input.Actor, "create")
 	})
 	if err != nil {
@@ -197,10 +226,13 @@ func (s *QcConfigEditService) DeleteRule(ctx context.Context, tenantID, ruleVers
 
 // CreateRuleGroupInput 是新建规则组入参。
 type CreateRuleGroupInput struct {
-	TenantID            int64
-	GroupCode           string
-	GroupName           string
+	TenantID  int64
+	GroupCode string
+	GroupName string
+	// TemplateVersionID 是所属模板（业务方口径：**必选**，模板←规则组←规则 严格父子）。
+	TemplateVersionID   int64
 	LogicOperator       string
+	TargetAssetCode     string
 	TargetFieldCode     string
 	GroupScoreDeduction float64
 	Actor               Actor
@@ -219,21 +251,41 @@ func (s *QcConfigEditService) CreateRuleGroup(ctx context.Context, input CreateR
 	if input.GroupScoreDeduction < 0 {
 		return nil, apperr.New(apperr.CodeCommonInvalidArgument, "组扣分不能为负")
 	}
+	// 业务方口径：规则组必须属于一个模板（模板 ← 规则组 ← 规则 严格父子）。
+	if input.TemplateVersionID <= 0 {
+		return nil, apperr.New(apperr.CodeCommonInvalidArgument,
+			"template_version_id 必填：规则组必须归属于一个模板（模板 ← 规则组 ← 规则）")
+	}
 
 	var created *repository.RuleGroupVersionView
 	err = database.WithTx(ctx, s.pool, database.TenantScope(input.TenantID), func(tx pgx.Tx) error {
+		template, err := s.config.FindTemplateVersionTx(ctx, tx, input.TenantID, input.TemplateVersionID)
+		if err != nil {
+			return err
+		}
+		if template.IsLocked {
+			return apperr.New(apperr.CodeCommonConflict, "所属模板已锁定，不能新增规则组")
+		}
 		item, err := s.insertWithGeneratedCode(ctx, tx, input.TenantID, input.GroupCode,
 			qcRuleGroupCodePrefix, "qc_rule_group_versions", "group_code", func(code string) (any, error) {
 				return s.config.InsertRuleGroupVersion(ctx, tx, repository.QcRuleGroupDraft{
 					TenantID: input.TenantID, GroupCode: code, GroupName: name, Version: qcDefaultVersion,
 					LogicOperator: logic, TargetFieldCode: strings.TrimSpace(input.TargetFieldCode),
 					GroupScoreDeduction: input.GroupScoreDeduction, UpdatedBy: input.Actor.Username,
+					TemplateVersionID: input.TemplateVersionID,
+					TargetAssetCode:   strings.TrimSpace(input.TargetAssetCode),
 				})
 			})
 		if err != nil {
 			return err
 		}
 		created = item.(*repository.RuleGroupVersionView)
+		// 同步连接表：模板发布闸口读 qc_template_rules。
+		if err := s.config.AddTemplateMember(ctx, tx, input.TemplateVersionID, repository.TemplateMember{
+			RuleGroupVersionID: &created.ID, RuleOrder: 0, IsEnabled: true,
+		}); err != nil {
+			return err
+		}
 		return s.writeChange(ctx, tx, input.TenantID, "qc_rule_group", item, input.Actor, "create")
 	})
 	if err != nil {
@@ -796,6 +848,143 @@ func normalizeRuleType(raw string) (string, error) {
 // canonicalRuleTypes 返回规范规则类型（错误提示用）。
 func canonicalRuleTypes() []string {
 	return []string{"not_null", "field_regex", "field_range", "enum", "uniqueness", "custom_sql"}
+}
+
+// canonicalRuleConfig 是"业务规则类型 + 结构化参数"翻译后的规范配置。
+type canonicalRuleConfig struct {
+	RuleType string
+	Config   map[string]any
+}
+
+// translateRuleConfig 把业务类型与结构化参数翻译为**编译器认识的规范类型 + rule_config**。
+//
+// 为什么需要翻译层：参考实现（Django）用业务叫法（required/regex/range/enum/not_in/compare…）
+// 并把人填的参数摊平进规则对象；本平台编译器（05 号）只认 6 种规范类型。
+// 若让界面直接写规范类型与 JSON，业务方就得记住编译器内部结构——这正是本次要改掉的东西。
+// 翻译后**落库仍是规范形态**，编译器与既有执行链路零改动。
+//
+// 暂不支持的业务类型**显式拒绝**并说明原因，绝不"猜一个近似语义"——
+// 静默降级会让界面说的和实际跑的不一致（比直接不支持更危险）。
+func translateRuleConfig(businessType, field string, params map[string]any) (canonicalRuleConfig, error) {
+	kind := strings.ToLower(strings.TrimSpace(businessType))
+	config := map[string]any{}
+	if field != "" {
+		config["field"] = field
+	}
+	boolParam := func(key string) bool {
+		value, _ := params[key].(bool)
+		return value
+	}
+	stringParam := func(key string) string {
+		if value, ok := params[key].(string); ok {
+			return strings.TrimSpace(value)
+		}
+		return ""
+	}
+	listParam := func(key string) []string {
+		raw, ok := params[key].([]any)
+		if !ok {
+			if typed, isTyped := params[key].([]string); isTyped {
+				return typed
+			}
+			return nil
+		}
+		out := make([]string, 0, len(raw))
+		for _, item := range raw {
+			if text, ok := item.(string); ok && strings.TrimSpace(text) != "" {
+				out = append(out, strings.TrimSpace(text))
+			}
+		}
+		return out
+	}
+
+	switch kind {
+	case "required", "not_empty", "not_null":
+		config["allow_empty"] = boolParam("allow_empty")
+		return canonicalRuleConfig{RuleType: "not_null", Config: config}, nil
+	case "is_empty":
+		config["negate"] = true
+		return canonicalRuleConfig{RuleType: "not_null", Config: config}, nil
+	case "eq", "ne":
+		value := stringParam("value")
+		if value == "" {
+			return canonicalRuleConfig{}, apperr.New(apperr.CodeCommonInvalidArgument,
+				"等于/不等于固定值必须提供 value")
+		}
+		if kind == "eq" {
+			config["allowed_values"] = []string{value}
+		} else {
+			config["forbidden_values"] = []string{value}
+		}
+		return canonicalRuleConfig{RuleType: "enum", Config: config}, nil
+	case "range", "date_range", "number_range":
+		minValue, maxValue := stringParam("min"), stringParam("max")
+		if minValue == "" && maxValue == "" {
+			return canonicalRuleConfig{}, apperr.New(apperr.CodeCommonInvalidArgument,
+				"范围检查至少需要 min 或 max 之一")
+		}
+		if minValue != "" {
+			config["min"] = minValue
+		}
+		if maxValue != "" {
+			config["max"] = maxValue
+		}
+		config["allow_empty"] = boolParam("allow_empty")
+		if kind == "date_range" {
+			config["value_kind"] = "date"
+		}
+		return canonicalRuleConfig{RuleType: "field_range", Config: config}, nil
+	case "regex", "format", "field_format":
+		pattern := stringParam("pattern")
+		if pattern == "" {
+			return canonicalRuleConfig{}, apperr.New(apperr.CodeCommonInvalidArgument,
+				"格式检查必须提供 pattern（正则表达式）")
+		}
+		config["pattern"] = pattern
+		config["allow_empty"] = boolParam("allow_empty")
+		config["negate"] = boolParam("negate")
+		return canonicalRuleConfig{RuleType: "field_regex", Config: config}, nil
+	case "enum":
+		allowed := listParam("allowed_values")
+		if len(allowed) == 0 {
+			return canonicalRuleConfig{}, apperr.New(apperr.CodeCommonInvalidArgument,
+				"枚举检查必须提供 allowed_values（至少一个允许值）")
+		}
+		config["allowed_values"] = allowed
+		return canonicalRuleConfig{RuleType: "enum", Config: config}, nil
+	case "not_in":
+		forbidden := listParam("forbidden_values")
+		if len(forbidden) == 0 {
+			return canonicalRuleConfig{}, apperr.New(apperr.CodeCommonInvalidArgument,
+				"禁止值检查必须提供 forbidden_values（至少一个禁止值）")
+		}
+		config["forbidden_values"] = forbidden
+		return canonicalRuleConfig{RuleType: "enum", Config: config}, nil
+	case "unique", "uniqueness":
+		return canonicalRuleConfig{RuleType: "uniqueness", Config: config}, nil
+	case "custom_sql", "sql":
+		sql := stringParam("sql")
+		if sql == "" {
+			return canonicalRuleConfig{}, apperr.New(apperr.CodeCommonInvalidArgument, "自定义 SQL 规则必须提供 sql")
+		}
+		config["sql"] = sql
+		return canonicalRuleConfig{RuleType: "custom_sql", Config: config}, nil
+	case "compare", "contains", "not_contains", "conditional", "field_dependency", "custom":
+		// 明确不支持：这些语义（字段间比较、文本包含、条件树、依赖触发、自定义校验器）
+		// 05 号编译器尚未实现，硬塞成近似类型会"界面说一套、实际跑一套"。
+		return canonicalRuleConfig{}, apperr.Newf(apperr.CodeCommonInvalidArgument,
+			"规则类型 %s 暂未支持：编译器（05 号）当前只支持 非空/格式/范围/枚举/唯一/自定义SQL 六类，"+
+				"该类型的参数翻译需先扩展编译能力（已登记为缺口）", kind)
+	default:
+		return canonicalRuleConfig{}, apperr.Newf(apperr.CodeCommonInvalidArgument,
+			"未知规则类型：%s（可用：required/is_empty/eq/ne/range/date_range/regex/enum/not_in/unique/custom_sql）", kind)
+	}
+}
+
+// isSQLOnlyRuleType 判断该类型是否无需目标字段（自定义 SQL 自身描述校验范围）。
+func isSQLOnlyRuleType(raw string) bool {
+	kind := strings.ToLower(strings.TrimSpace(raw))
+	return kind == "custom_sql" || kind == "sql"
 }
 
 // normalizeSeverity 归一化严重度：空 → error（02 §5 默认值），非法 → 明确报错。
