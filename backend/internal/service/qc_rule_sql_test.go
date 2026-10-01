@@ -171,3 +171,37 @@ func TestBuildRuleSQLTableDriven(t *testing.T) {
 		})
 	}
 }
+
+// TestRuleGuardSQLForDenominator 校验分母口径与判定口径使用**同一份** guard 表达式。
+//
+// 分母统计若与判定条件不一致，会出现"分子分母口径不同"的隐性错误（比报错更难发现），
+// 故这里显式断言两者的一致性。
+func TestRuleGuardSQLForDenominator(t *testing.T) {
+	withGuard := ruleFor("not_null", map[string]any{
+		"guard": map[string]any{"field": "id_card_no", "operator": "is_not_empty"},
+	})
+	guardSQL, err := ruleGuardSQL(withGuard)
+	if err != nil {
+		t.Fatalf("生成 guard 表达式失败: %v", err)
+	}
+	if guardSQL == "" {
+		t.Fatal("配了 guard 的规则应返回非空表达式")
+	}
+
+	ruleSQLText, err := buildRuleSQL(withGuard)
+	if err != nil {
+		t.Fatalf("生成规则 SQL 失败: %v", err)
+	}
+	if !strings.Contains(ruleSQLText, guardSQL) {
+		t.Fatalf("判定 SQL 应包含与分母相同的 guard 表达式\n判定：%s\n分母：%s", ruleSQLText, guardSQL)
+	}
+
+	withoutGuard := ruleFor("not_null", nil)
+	empty, err := ruleGuardSQL(withoutGuard)
+	if err != nil {
+		t.Fatalf("无 guard 规则不应报错: %v", err)
+	}
+	if empty != "" {
+		t.Fatalf("无 guard 规则应返回空表达式，实际 %q", empty)
+	}
+}

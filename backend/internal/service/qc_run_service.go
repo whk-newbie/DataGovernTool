@@ -79,14 +79,16 @@ type RunQcResult struct {
 
 // QcRuleResult 是单条规则的执行结果。
 type QcRuleResult struct {
-	RuleVersionID int64   `json:"rule_version_id"`
-	RuleCode      string  `json:"rule_code"`
-	Status        string  `json:"status"` // success | failed | skipped
-	IssueCount    int     `json:"issue_count"`
-	TotalChecked  int     `json:"total_checked"`
-	PassRate      float64 `json:"pass_rate"`
-	ExecutionMs   int     `json:"execution_ms"`
-	Error         string  `json:"error,omitempty"`
+	RuleVersionID int64  `json:"rule_version_id"`
+	RuleCode      string `json:"rule_code"`
+	Status        string `json:"status"` // success | failed | skipped
+	IssueCount    int    `json:"issue_count"`
+	TotalChecked  int    `json:"total_checked"`
+	// GuardChecked 前提条件命中行数（配了 guard 时为分母；未配 guard 为 0）。
+	GuardChecked int     `json:"guard_checked,omitempty"`
+	PassRate     float64 `json:"pass_rate"`
+	ExecutionMs  int     `json:"execution_ms"`
+	Error        string  `json:"error,omitempty"`
 }
 
 // RunQc 执行一次质控（05 §六 沙盒模式 + 正式运行共用同一编译链路）。
@@ -365,6 +367,33 @@ func (s *QcRunService) runSingleRule(
 	}
 	result.IssueCount = len(rows)
 	result.ExecutionMs = compiled.EstimatedTimeMs
+	// 分母口径（05 §四）：规则配了前提条件时，只有命中 guard 的行参与判定，
+	// 故分母取"guard 命中行数"；否则沿用整表行数。取不到时回落原值，不阻断执行。
+	if guardSQL, guardErr := ruleGuardSQL(rule); guardErr == nil && guardSQL != "" {
+		table := ""
+		if len(compiled.ReferencedAssets) > 0 {
+			if name := contract.CaptureTableName(compiled.ReferencedAssets[0]); name != "" {
+				table = name
+			}
+		}
+		if table != "" {
+			counting := database.WithTx(ctx, s.pool, database.TenantScope(input.Actor.TenantID), func(tx pgx.Tx) error {
+				count, err := s.qc.CountCaptureRowsWithGuard(ctx, tx, table, input.CaptureBatchID, guardSQL)
+				if err != nil {
+					return err
+				}
+				result.GuardChecked = count
+				return nil
+			})
+			if err := counting; err != nil {
+				s.log.Warn("统计前提条件命中行数失败，分母沿用整表行数",
+					slog.String("rule_code", rule.RuleCode), slog.Any("error", err))
+			}
+		}
+	}
+	if result.GuardChecked > 0 {
+		totalChecked = result.GuardChecked
+	}
 	// pass_rate = (总行数 - 问题数) / 总行数；总行数未知（0）时以问题数兜底，
 	// 保证 pass_rate 与 pass_count 口径一致（02 §5.10）。
 	checked := totalChecked

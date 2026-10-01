@@ -122,6 +122,21 @@ func guardPredicates(rule entity.QcRuleVersion) ([]string, error) {
 	return []string{condition}, nil
 }
 
+// ruleGuardSQL 返回规则的 guard 布尔表达式（无 guard 时返回空串）。
+//
+// 与 buildRuleSQL 共用同一份解析与转义逻辑：分母统计必须与判定用的条件**完全一致**，
+// 否则会出现"分子分母口径不同"的隐性错误（这比报错更难发现）。
+func ruleGuardSQL(rule entity.QcRuleVersion) (string, error) {
+	predicates, err := guardPredicates(rule)
+	if err != nil {
+		return "", err
+	}
+	if len(predicates) == 0 {
+		return "", nil
+	}
+	return strings.Join(predicates, " AND "), nil
+}
+
 // buildRuleSQL 依据规则类型生成可编译 SQL（内置类型）。
 //
 // 返回的 SQL 统一投影 `record_id / field_code / field_value / row_msg`，

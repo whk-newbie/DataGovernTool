@@ -415,6 +415,25 @@ func (r *QcRepository) FindQcRun(ctx context.Context, tx pgx.Tx, runID int64) (*
 }
 
 // ListQcSummaries 返回运行下的规则汇总。
+// CountCaptureRowsWithGuard 统计"前提条件命中"的采集行数（guard 分母口径，000019/05 §四）。
+//
+// 为什么要单独统计：规则配了前提条件后，只有命中 guard 的行才参与判定；
+// 若分母仍取整表行数，问题率会被未参与判定的行稀释（例如"有身份证号的行才校验姓名"，
+// 分母却包含没身份证号的行）——两个规则的问题率将不可比。
+//
+// 安全性：guard 表达式由 buildRuleSQL 生成（字段名走标识符白名单、字面量已转义），
+// 不是把用户输入直接拼接；表名同样走 pgx.Identifier 消毒。
+func (r *QcRepository) CountCaptureRowsWithGuard(ctx context.Context, tx pgx.Tx, table string,
+	captureBatchID int64, guard string) (int, error) {
+	var count int
+	query := fmt.Sprintf(`SELECT COUNT(*) FROM %s WHERE capture_batch_id = $1 AND (%s)`,
+		pgx.Identifier{table}.Sanitize(), guard)
+	if err := tx.QueryRow(ctx, query, captureBatchID).Scan(&count); err != nil {
+		return 0, fmt.Errorf("统计前提条件命中行数失败: %w", err)
+	}
+	return count, nil
+}
+
 func (r *QcRepository) ListQcSummaries(ctx context.Context, tx pgx.Tx, runID int64) ([]entity.QcSummary, error) {
 	const query = `
 		SELECT s.id, s.tenant_id, s.qc_run_id, COALESCE(s.rule_version_id, 0),
