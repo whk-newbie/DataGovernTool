@@ -8,7 +8,7 @@
 import { Refresh, Search, View, Plus, Edit, Delete } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { computed, onMounted, reactive, ref } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 
 import {
   createRuleGroup,
@@ -41,6 +41,7 @@ import { formatDateTime } from '@/utils/format'
 
 const authStore = useAuthStore()
 const route = useRoute()
+const router = useRouter()
 
 /**
  * 模板上下文（`/qc/rule-groups?template_version_id=X`）：从模板页点"新增规则组"进来时，
@@ -253,7 +254,14 @@ async function removeGroup(row: {
   }
 }
 
-onMounted(() => load())
+onMounted(async () => {
+  await load()
+  // 从模板页「+ 规则组」入口跳转而来：直接弹出新建对话框，
+  // 归属模板由 URL 上下文预填并**锁定**（严格父子：规则组必属一个模板）。
+  if (String(route.query.create ?? '') === '1') {
+    await openCreateGroup()
+  }
+})
 </script>
 
 <template>
@@ -347,8 +355,25 @@ onMounted(() => load())
           <template #default="{ row }">{{ formatDateTime(row.published_at) }}</template>
         </el-table-column>
         <el-table-column prop="updated_by" label="更新人" width="120" />
-        <el-table-column label="操作" width="100" fixed="right">
+        <el-table-column label="操作" width="260" fixed="right">
           <template #default="{ row }">
+            <el-button
+              link
+              type="primary"
+              size="small"
+              :disabled="!canEditGroup"
+              @click.stop="
+                router.push({
+                  path: '/qc/rules',
+                  query: {
+                    template_version_id: row.parent_template_version_id,
+                    rule_group_version_id: row.rule_group_version_id,
+                    create: '1',
+                  },
+                })
+              "
+              >+ 规则</el-button
+            >
             <el-button link type="primary" size="small" :icon="View" @click="openMembers(row)"
               >成员</el-button
             >

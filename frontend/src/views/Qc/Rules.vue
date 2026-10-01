@@ -372,7 +372,14 @@ function openRule(rule: RuleVersion): void {
   void router.push(`/qc/rules/${encodeURIComponent(rule.rule_code)}`)
 }
 
-onMounted(() => load())
+onMounted(async () => {
+  await load()
+  // 从规则组/模板页的「+规则」入口跳转而来：直接弹出新建对话框，
+  // 归属模板与规则组由 URL 上下文预填并锁定（19 §4.4 之外的父子口径见 21 §二）。
+  if (String(route.query.create ?? '') === '1') {
+    await openCreate()
+  }
+})
 </script>
 
 <template>
@@ -478,9 +485,10 @@ onMounted(() => load())
           <span v-else class="rules__muted">未归属（历史数据）</span>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="90" fixed="right">
+      <el-table-column label="操作" width="150" fixed="right">
         <template #default="{ row }">
-          <el-button link type="primary" size="small" @click.stop="openRule(row)">详情</el-button>
+          <div class="rules__row-actions">
+            <el-button link type="primary" size="small" @click.stop="openRule(row)">详情</el-button>
           <el-button
             v-if="row.status === 'draft'"
             link
@@ -499,8 +507,9 @@ onMounted(() => load())
             :icon="Delete"
             :disabled="!canEdit"
             @click.stop="remove(row)"
-            >删除</el-button
-          >
+              >删除</el-button
+            >
+          </div>
         </template>
       </el-table-column>
     </el-table>
@@ -680,6 +689,19 @@ onMounted(() => load())
 </template>
 
 <style scoped>
+/* 行内操作按钮：统一等宽 + 间距一致，避免"有无图标"导致参差不齐。 */
+.rules__row-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.rules__row-actions :deep(.el-button) {
+  min-width: 44px;
+  margin-left: 0;
+}
+
 .rules__inline {
   display: flex;
   align-items: center;
