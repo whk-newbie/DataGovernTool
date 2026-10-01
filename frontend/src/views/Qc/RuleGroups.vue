@@ -239,9 +239,6 @@ onMounted(() => load())
       <template #header>
         <div class="groups__header">
           <span>规则组（{{ total }}）</span>
-          <el-button size="small" :icon="Refresh" :loading="loading" @click="load()"
-            >刷新</el-button
-          >
         </div>
       </template>
 
@@ -276,13 +273,22 @@ onMounted(() => load())
           <el-button
             type="primary"
             size="small"
+            plain
             :icon="Plus"
             :disabled="!canEditGroup"
             @click="openCreateGroup"
             >新建规则组</el-button
           >
-          <el-button type="primary" :icon="Search" :loading="loading" @click="load(true)"
+          <el-button
+            size="small"
+            type="primary"
+            :icon="Search"
+            :loading="loading"
+            @click="load(true)"
             >查询</el-button
+          >
+          <el-button size="small" :icon="Refresh" :loading="loading" @click="load()"
+            >刷新</el-button
           >
         </el-form-item>
       </el-form>
@@ -449,8 +455,8 @@ onMounted(() => load())
       title="新建为草稿；成员（规则）可在「成员」对话框内增删，发布后不可再改（需新版本）。"
     />
     <template #footer>
-      <el-button @click="groupDialog.visible = false">取消</el-button>
-      <el-button type="primary" :loading="groupDialog.saving" @click="saveGroup"
+      <el-button size="small" @click="groupDialog.visible = false">取消</el-button>
+      <el-button size="small" type="primary" :loading="groupDialog.saving" @click="saveGroup"
         >保存草稿</el-button
       >
     </template>

@@ -170,7 +170,6 @@ onMounted(() => load())
     <template #header>
       <div class="templates__header">
         <span>质控模板（{{ total }}）</span>
-        <el-button size="small" :icon="Refresh" :loading="loading" @click="load()">刷新</el-button>
       </div>
     </template>
 
@@ -197,14 +196,16 @@ onMounted(() => load())
         <el-button
           type="primary"
           size="small"
+          plain
           :icon="Plus"
           :disabled="!canEditTemplate"
           @click="openCreateTemplate"
           >新建模板</el-button
         >
-        <el-button type="primary" :icon="Search" :loading="loading" @click="load(true)"
+        <el-button size="small" type="primary" :icon="Search" :loading="loading" @click="load(true)"
           >查询</el-button
         >
+        <el-button size="small" :icon="Refresh" :loading="loading" @click="load()">刷新</el-button>
       </el-form-item>
     </el-form>
 
@@ -321,8 +322,8 @@ onMounted(() => load())
       title="新建为草稿：可先用「复制」从既有模板派生（含成员），再增删成员并发布；发布后不可改，可用「锁定」防误改。"
     />
     <template #footer>
-      <el-button @click="tplDialog.visible = false">取消</el-button>
-      <el-button type="primary" :loading="tplDialog.saving" @click="saveTemplate"
+      <el-button size="small" @click="tplDialog.visible = false">取消</el-button>
+      <el-button size="small" type="primary" :loading="tplDialog.saving" @click="saveTemplate"
         >保存草稿</el-button
       >
     </template>

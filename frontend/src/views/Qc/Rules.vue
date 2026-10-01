@@ -213,9 +213,6 @@ onMounted(() => load())
           <el-tag v-for="(count, status) in stats" :key="status" effect="plain" size="small">
             {{ status }}: {{ count }}
           </el-tag>
-          <el-button size="small" :icon="Refresh" :loading="loading" @click="load()"
-            >刷新</el-button
-          >
         </div>
       </div>
     </template>
@@ -263,14 +260,16 @@ onMounted(() => load())
         <el-button
           type="primary"
           size="small"
+          plain
           :icon="Plus"
           :disabled="!canCreate"
           @click="openCreate"
           >新建规则</el-button
         >
-        <el-button type="primary" :icon="Search" :loading="loading" @click="load(true)"
+        <el-button size="small" type="primary" :icon="Search" :loading="loading" @click="load(true)"
           >查询</el-button
         >
+        <el-button size="small" :icon="Refresh" :loading="loading" @click="load()">刷新</el-button>
       </el-form-item>
     </el-form>
 
@@ -389,8 +388,10 @@ onMounted(() => load())
       title="新建的是草稿：需在详情页走发布闸口（闭包检查）后才会生效；已发布版本不可修改。"
     />
     <template #footer>
-      <el-button @click="dialog.visible = false">取消</el-button>
-      <el-button type="primary" :loading="dialog.saving" @click="save">保存草稿</el-button>
+      <el-button size="small" @click="dialog.visible = false">取消</el-button>
+      <el-button size="small" type="primary" :loading="dialog.saving" @click="save"
+        >保存草稿</el-button
+      >
     </template>
   </el-dialog>
 </template>

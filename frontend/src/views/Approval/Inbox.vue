@@ -462,8 +462,10 @@ onMounted(load)
         title="提交申请不等于获得导出权限：批准后仍需通过对应导出接口并按权限执行（20 §4.2）。"
       />
       <template #footer>
-        <el-button @click="dialog.visible = false">取消</el-button>
-        <el-button type="primary" :loading="dialog.saving" @click="submit">提交申请</el-button>
+        <el-button size="small" @click="dialog.visible = false">取消</el-button>
+        <el-button size="small" type="primary" :loading="dialog.saving" @click="submit"
+          >提交申请</el-button
+        >
       </template>
     </el-dialog>
   </div>
