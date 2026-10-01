@@ -24,6 +24,8 @@ import {
   type DataAsset,
 } from '@/api/asset'
 import StatusTag from '@/components/StatusTag.vue'
+import ListPagination from '@/components/ListPagination.vue'
+import { usePagination } from '@/composables/usePagination'
 import { useAuthStore } from '@/stores/auth'
 import type { ApiError } from '@/types/api'
 import { formatDateTime } from '@/utils/format'
@@ -36,7 +38,19 @@ const canCreate = computed(() => authStore.hasPermission('asset:create'))
 const loading = ref(false)
 const rows = ref<DataAsset[]>([])
 const total = ref(0)
-const filters = reactive({ keyword: '', page: 1, pageSize: 20 })
+// 分页状态统一由 usePagination 管理（默认 20、记忆、越界钳制）。
+const pager = usePagination('assets')
+const filters = reactive({ keyword: '' })
+
+/** 是否处于筛选状态（决定空态文案）。 */
+const hasFilter = computed(() => Boolean(filters.keyword))
+
+/** 重置：清空筛选并回到第 1 页。 */
+function resetFilters(): void {
+  filters.keyword = ''
+  pager.resetToFirstPage()
+  void load()
+}
 
 /** 当前契约缓存：asset_id → 契约版本（列表接口不含契约，进入页面后按资产逐个补充）。 */
 const contracts = ref<Record<number, ContractVersion | null>>({})
@@ -57,11 +71,12 @@ async function load(): Promise<void> {
   try {
     const result = await listAssets({
       keyword: filters.keyword || undefined,
-      page: filters.page,
-      page_size: filters.pageSize,
+      page: pager.page.value,
+      page_size: pager.pageSize.value,
     })
     rows.value = result.items ?? []
     total.value = result.total ?? 0
+    pager.setTotal(total.value)
     void loadContracts(rows.value)
   } catch (error) {
     ElMessage.error((error as ApiError).message)
@@ -91,7 +106,7 @@ async function loadContracts(assets: DataAsset[]): Promise<void> {
 
 /** 检索（回到第一页）。 */
 function search(): void {
-  filters.page = 1
+  pager.page.value = 1
   void load()
 }
 
@@ -151,7 +166,8 @@ onMounted(load)
             >
               新建资产
             </el-button>
-            <el-button size="small" :icon="Refresh" @click="load">刷新</el-button>
+            <el-button size="small" :icon="Refresh" @click="load">刷新</el-button
+            ><el-button size="small" :disabled="!hasFilter" @click="resetFilters">重置</el-button>
           </div>
         </div>
       </template>
@@ -178,6 +194,7 @@ onMounted(load)
         border
         class="asset-list__table"
         @row-click="openDetail"
+        :empty-text="hasFilter ? '没有符合筛选条件的结果，可点「重置」清空条件' : '暂无数据'"
       >
         <el-table-column prop="code" label="资产编码" min-width="180" />
         <el-table-column prop="name" label="资产名称" min-width="180" />
@@ -212,15 +229,14 @@ onMounted(load)
         </el-table-column>
       </el-table>
 
-      <el-pagination
-        v-model:current-page="filters.page"
-        v-model:page-size="filters.pageSize"
-        class="asset-list__pager"
-        layout="total, sizes, prev, pager, next"
+      <ListPagination
         :total="total"
-        :page-sizes="[10, 20, 50]"
-        @current-change="load"
-        @size-change="search"
+        :page="pager.page.value"
+        :page-size="pager.pageSize.value"
+        :disabled="loading"
+        @update:page="pager.onPageChange"
+        @update:page-size="pager.onSizeChange"
+        @change="load()"
       />
     </el-card>
 
