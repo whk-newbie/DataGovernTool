@@ -5,7 +5,7 @@
 // 支持的引用形态：
 //
 //	env:VAR_NAME            从环境变量读取（容器/CI 常用）
-//	file:///run/secrets/x   从挂载文件读取（Docker/K8s secret，末尾换行会被裁剪）
+//	file:///run/secrets/x   从挂载文件读取（Docker secret/卷，末尾换行会被裁剪）
 //	vault://path#field      预留：Vault 动态密钥（M6 接入，未实现前返回明确错误）
 //	<其它>                  视为字面量；仅当 allowLiteral 为真（debug 模式）才接受
 //

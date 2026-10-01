@@ -127,7 +127,6 @@ AGENT_IMAGE ?= dgp-agent:dev
 # 离线环境改成已缓存且含 python3 的基础镜像（如内网 Harbor 的 python:3.12-slim）。
 AGENT_BASE_IMAGE ?= python:3.13-slim
 AGENT_DIR := agent
-K8S_DIR ?= deploy/k8s
 
 .PHONY: agent-image
 agent-image: ## 构建 Agent 运行镜像（离线可用 AGENT_BASE_IMAGE 指定本地基础镜像）
@@ -153,77 +152,3 @@ agent-smoke: ## Agent 冒烟验收（打真实后端；AGENT_BASE 可指定，�
 backup: ## PostgreSQL 逻辑全量备份（24 §十五）
 	scripts/backup-pg.sh
 
-.PHONY: k8s-check
-k8s-check: ## 校验 deploy/k8s 清单（环境变量/探针/Service/Ingress/镜像/kustomization 交叉核对）
-	scripts/check-k8s.sh $(K8S_DIR)
-
-.PHONY: k8s-build
-k8s-build: ## 生成 K8s 清单（需要 kustomize 或 kubectl；本机未安装时给出提示）
-	@command -v kustomize >/dev/null 2>&1 && kustomize build deploy/k8s/overlays/prod \
-		|| (command -v kubectl >/dev/null 2>&1 && kubectl kustomize deploy/k8s/overlays/prod) \
-		|| echo "· 本机未安装 kustomize/kubectl：清单已通过 make k8s-check 静态交叉核对，渲染请在有工具的环境执行"
-
-.PHONY: backup-basebackup
-backup-basebackup: ## PostgreSQL 基础备份（物理，PITR 起点；24 §十五）
-	scripts/backup-pg-basebackup.sh
-
-.PHONY: pitr-drill
-pitr-drill: ## 时间点恢复演练（独立一次性容器：归档 → 基础备份 → 恢复到指定时间点）
-	scripts/pitr-drill.sh
-
-.PHONY: restore-drill
-restore-drill: ## 恢复演练：最近一次备份恢复到演练库并计量 RTO（24 §十五/§十九）
-	@dump="$$(ls -t .cache/backups/*.dump 2>/dev/null | head -n 1)"; \
-	test -n "$$dump" || { echo "✖ 未找到备份，请先 make backup"; exit 1; }; \
-	scripts/restore-pg.sh "$$dump"
-
-.PHONY: drill-degradation
-drill-degradation: ## 依赖故障降级演练（24 §七；需后端在跑，默认 BASE_URL=http://127.0.0.1:8080）
-	scripts/degradation-drill.sh
-
-.PHONY: docker-build
-docker-build: ## 构建后端/前端镜像（tag 取 IMAGE_TAG）
-	docker build --build-arg VERSION=$(IMAGE_TAG) -t dgp-backend:$(IMAGE_TAG) ./backend
-	docker build -t dgp-frontend:$(IMAGE_TAG) ./frontend
-	@docker images --format '{{.Repository}}:{{.Tag}}\t{{.Size}}' | grep '^dgp-'
-
-.PHONY: docker-up
-docker-up: ## 启动完整容器栈（PG/Redis/Mongo + 迁移 + 后端 + 前端）
-	$(COMPOSE_PROD) up -d --build
-	@echo "前端入口: http://127.0.0.1:$${HTTP_PORT:-8080}  就绪检查: curl -fsS http://127.0.0.1:$${HTTP_PORT:-8080}/readyz"
-
-.PHONY: docker-up-full
-docker-up-full: ## 启动含 RabbitMQ/MinIO 的完整栈
-	$(COMPOSE_PROD) --profile full up -d --build
-
-.PHONY: docker-down
-docker-down: ## 停止容器栈（保留数据卷）
-	$(COMPOSE_PROD) --profile full down
-
-.PHONY: docker-reset
-docker-reset: ## 停止容器栈并删除数据卷（危险：数据丢失）
-	$(COMPOSE_PROD) --profile full down -v
-
-.PHONY: docker-ps
-docker-ps: ## 查看容器栈状态与健康
-	$(COMPOSE_PROD) ps
-
-.PHONY: docker-logs
-docker-logs: ## 跟踪容器栈日志（SERVICE=backend 可指定单个服务）
-	$(COMPOSE_PROD) logs -f $(SERVICE)
-
-.PHONY: docker-migrate
-docker-migrate: ## 在容器栈内执行迁移（一次性任务）
-	$(COMPOSE_PROD) run --rm migrate -config /app/configs/config.yaml up
-
-.PHONY: docker-push
-docker-push: ## 推送镜像到仓库（需先 docker login 并设置 REGISTRY）
-	@test -n "$(REGISTRY)" || { echo "用法: make docker-push REGISTRY=registry.example.com/dgp IMAGE_TAG=<sha>"; exit 1; }
-	docker tag dgp-backend:$(IMAGE_TAG) $(REGISTRY)/dgp-backend:$(IMAGE_TAG)
-	docker tag dgp-frontend:$(IMAGE_TAG) $(REGISTRY)/dgp-frontend:$(IMAGE_TAG)
-	docker push $(REGISTRY)/dgp-backend:$(IMAGE_TAG)
-	docker push $(REGISTRY)/dgp-frontend:$(IMAGE_TAG)
-
-.PHONY: compose-config
-compose-config: ## 校验生产编排文件语法与变量插值
-	$(COMPOSE_PROD) config --quiet && echo "docker-compose.prod.yml 校验通过"

@@ -8,7 +8,7 @@
 //	database.dsn           → DGP_DATABASE_DSN=postgres://...
 //	auth.jwt.secret_ref    → DGP_AUTH_JWT_SECRET_REF=file:///run/secrets/jwt
 //
-// 另外支持 *_FILE 间接寻址，用于 Docker/K8s secret 挂载：
+// 另外支持 *_FILE 间接寻址，用于 Docker secret/卷挂载：
 //
 //	DGP_DATABASE_DSN_FILE=/run/secrets/pg_dsn
 //
@@ -204,9 +204,9 @@ func parseStringIntMap(raw string) (map[string]int, error) {
 
 // EnvNames 返回所有可被环境变量覆盖的配置项名（含 DGP_ 前缀，不含 *_FILE 变体）。
 //
-// 用途：部署编排（K8s manifests / compose）里出现的每个 DGP_* 变量都必须能在本集合中找到，
+// 用途：部署编排（docker-compose）里出现的每个 DGP_* 变量都必须能在本集合中找到，
 // 否则就是拼错的变量名——它不会报错，只会**静默失效**（用默认值跑生产）。
-// 该检查由 tools/k8scheck 在 CI/本地执行（见 scripts/check-k8s.sh）。
+// 该约定的回归由 `env_test.go` 覆盖（`keyRegistry` 会在测试中与配置结构逐字段比对）。
 func EnvNames() []string {
 	names := make([]string, 0, 64)
 	collectEnvNames(reflect.ValueOf(Config{}), EnvPrefix, &names)

@@ -3,7 +3,7 @@
 # 说明：
 #   - 默认启动核心依赖（postgres/redis/mongo），离线环境可用本地镜像；
 #   - RabbitMQ/MinIO/Vault 属"完整模式"，用 `docker compose --profile full up -d` 或 `make dev-up-full` 启动；
-#   - 生产按 24 §十二 使用 PG15/K8s 清单，本文件仅用于本地开发。
+#   - 生产按 24 §十二 使用 deploy/docker-compose.prod.yml（同一批镜像），本文件仅用于本地开发。
 name: rpa-governance-dev
 
 services:

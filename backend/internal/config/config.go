@@ -1,7 +1,7 @@
 // Package config 负责加载与校验后端配置。
 //
 // 配置结构对应《24-backend-engineering-ops.md》§三：
-// 所有密钥以 *_ref 形式引用（Vault/K8s Secret），配置文件中不出现明文。
+// 所有密钥以 *_ref 形式引用（Vault 或挂载的 secret 文件），配置文件中不出现明文。
 package config
 
 import (

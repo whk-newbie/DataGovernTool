@@ -1,5 +1,5 @@
 # 后端配置（结构对应 24-backend-engineering-ops.md §三）
-# 说明：密钥一律用 *_ref 引用（Vault/K8s Secret），禁止在此写明文
+# 说明：密钥一律用 *_ref 引用（Vault 或挂载的 secret 文件），禁止在此写明文
 server:
   host: 0.0.0.0
   port: 8080
@@ -54,12 +54,12 @@ auth:
     secret_ref: env:DGP_JWT_SECRET # 密钥引用（24 §三/§十四）：env:VAR 或 file:///path，禁止写明文
   agent:
     # ⚠️ 默认 false：本文件是**本地/演示**配置，Agent 走 per-agent token（16 §S-2 备选方案）。
-    # 生产（K8s/容器集群）应改为 true 并由 Secret 挂载 ca/server 证书，同时
+    # 生产（compose 交付栈）应改为 true 并由 secret 文件挂载 ca/server 证书，同时
     # allow_token_fallback 保持 false（fail-closed：无客户端证书一律拒绝）。
     # 启用步骤见 agent/README.md「机器面 mTLS」与 scripts/gen-agent-mtls-certs.sh。
     mtls_enabled: false
     ca_cert_path: /etc/rpa/ca/ca.crt
-    # 机器面 mTLS 监听的服务端证书（16 §4.1）；由 K8s Secret/Vault 挂载，配置文件不出现私钥本体。
+    # 机器面 mTLS 监听的服务端证书（16 §4.1）；由挂载的 secret 文件/Vault 提供，配置文件不出现私钥本体。
     server_cert_path: /etc/rpa/ca/server.crt
     server_key_path: /etc/rpa/ca/server.key
     # mTLS 启用后是否仍允许仅 token 认证：默认 false（fail-closed）；过渡期可临时开启。
