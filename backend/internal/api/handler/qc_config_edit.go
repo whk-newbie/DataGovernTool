@@ -270,6 +270,100 @@ func (h *QcHandler) DeleteTemplate(c *gin.Context) {
 	dto.OK(c, gin.H{"template_version_id": templateID, "deleted": true})
 }
 
+// SetRuleEnabled 处理 PATCH /api/v1/qc/rules/{rule_version_id}/enabled（body: {"enabled":bool}）。
+//
+// 启用/停用是**运行期开关**（与 status 正交，000019）：停用不改版本状态，可随时恢复。
+func (h *QcHandler) SetRuleEnabled(c *gin.Context) {
+	tenantID, _, ok := resolveScopedTenant(c)
+	if !ok {
+		return
+	}
+	ruleID, ok := parsePathID(c, "rule_version_id")
+	if !ok {
+		return
+	}
+	enabled, ok := bindEnabledFlag(c)
+	if !ok {
+		return
+	}
+	updated, err := h.qcEdit.SetRuleEnabled(c.Request.Context(), tenantID, ruleID, enabled, actorFrom(c))
+	if err != nil {
+		dto.Fail(c, err)
+		return
+	}
+	dto.OK(c, dto.NewRuleVersionResponse(*updated))
+}
+
+// SetRuleGroupEnabled 处理 PATCH /api/v1/qc/rule-groups/{group_version_id}/enabled。
+func (h *QcHandler) SetRuleGroupEnabled(c *gin.Context) {
+	tenantID, _, ok := resolveScopedTenant(c)
+	if !ok {
+		return
+	}
+	groupID, ok := parsePathID(c, "group_version_id")
+	if !ok {
+		return
+	}
+	enabled, ok := bindEnabledFlag(c)
+	if !ok {
+		return
+	}
+	updated, err := h.qcEdit.SetRuleGroupEnabled(c.Request.Context(), tenantID, groupID, enabled, actorFrom(c))
+	if err != nil {
+		dto.Fail(c, err)
+		return
+	}
+	dto.OK(c, dto.NewRuleGroupVersionResponse(*updated))
+}
+
+// SetTemplateEnabled 处理 PATCH /api/v1/qc/templates/{template_version_id}/enabled。
+func (h *QcHandler) SetTemplateEnabled(c *gin.Context) {
+	tenantID, _, ok := resolveScopedTenant(c)
+	if !ok {
+		return
+	}
+	templateID, ok := parsePathID(c, "template_version_id")
+	if !ok {
+		return
+	}
+	enabled, ok := bindEnabledFlag(c)
+	if !ok {
+		return
+	}
+	updated, err := h.qcEdit.SetTemplateEnabled(c.Request.Context(), tenantID, templateID, enabled, actorFrom(c))
+	if err != nil {
+		dto.Fail(c, err)
+		return
+	}
+	dto.OK(c, dto.NewTemplateVersionResponse(*updated))
+}
+
+// resolveScopedTenant 解析目标租户并写入响应（失败时返回 ok=false）。
+func resolveScopedTenant(c *gin.Context) (int64, *int64, bool) {
+	tenantID, target, _, err := middleware.ResolveTenant(c)
+	if err != nil {
+		dto.Fail(c, err)
+		return 0, nil, false
+	}
+	return tenantID, target, true
+}
+
+// bindEnabledFlag 解析 {"enabled":bool}（缺字段明确报错，避免"默认关掉"这种误操作）。
+func bindEnabledFlag(c *gin.Context) (bool, bool) {
+	var req struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		dto.FailWithCode(c, apperr.CodeCommonInvalidArgument, "请求体非法: "+err.Error())
+		return false, false
+	}
+	if req.Enabled == nil {
+		dto.FailWithCode(c, apperr.CodeCommonInvalidArgument, "缺少 enabled 字段")
+		return false, false
+	}
+	return *req.Enabled, true
+}
+
 // LockTemplate 处理 POST /api/v1/qc/templates/{template_version_id}/lock（body: {"locked":bool}）。
 func (h *QcHandler) LockTemplate(c *gin.Context) {
 	scope, ok := scopeFromContext(c)

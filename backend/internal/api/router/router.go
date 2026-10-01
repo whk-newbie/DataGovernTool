@@ -179,6 +179,10 @@ func New(opts Options) *gin.Engine {
 		qcGroup.PUT("/qc/templates/:template_version_id", middleware.RequirePermission("qc_template:edit"), opts.QcHandler.UpdateTemplate)
 		qcGroup.DELETE("/qc/templates/:template_version_id", middleware.RequirePermission("qc_template:edit"), opts.QcHandler.DeleteTemplate)
 		qcGroup.POST("/qc/templates/:template_version_id/lock", middleware.RequirePermission("qc_template:edit"), opts.QcHandler.LockTemplate)
+		// 启用开关（000019）：运行期启停，与版本状态正交。
+		qcGroup.PATCH("/qc/rules/:rule_version_id/enabled", middleware.RequirePermission("qc_rule:edit"), opts.QcHandler.SetRuleEnabled)
+		qcGroup.PATCH("/qc/rule-groups/:group_version_id/enabled", middleware.RequirePermission("qc_rule_group:edit"), opts.QcHandler.SetRuleGroupEnabled)
+		qcGroup.PATCH("/qc/templates/:template_version_id/enabled", middleware.RequirePermission("qc_template:edit"), opts.QcHandler.SetTemplateEnabled)
 		qcGroup.POST("/qc/templates/:template_version_id/duplicate", middleware.RequirePermission("qc_template:edit"), opts.QcHandler.DuplicateTemplate)
 		qcGroup.POST("/qc/templates/:template_version_id/members", middleware.RequirePermission("qc_template:edit"), opts.QcHandler.AddTemplateMember)
 		qcGroup.DELETE("/qc/templates/:template_version_id/members/:member_id", middleware.RequirePermission("qc_template:edit"), opts.QcHandler.RemoveTemplateMember)

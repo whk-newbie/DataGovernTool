@@ -36,7 +36,9 @@ type RuleVersionResponse struct {
 	ParentGroupName    string `json:"parent_group_name,omitempty"`
 	ParentTemplateCode string `json:"parent_template_code,omitempty"`
 	ParentTemplateName string `json:"parent_template_name,omitempty"`
-	UpdatedBy          string `json:"updated_by,omitempty"`
+	// IsEnabled 运行期启用开关（000019；与 status 正交）。
+	IsEnabled bool   `json:"is_enabled"`
+	UpdatedBy string `json:"updated_by,omitempty"`
 }
 
 // NewRuleVersionResponse 转换规则版本。
@@ -54,6 +56,7 @@ func NewRuleVersionResponse(version repository.RuleVersionView) RuleVersionRespo
 		UpdatedAt: version.UpdatedAt, UpdatedBy: version.UpdatedBy,
 		ParentGroupCode: version.ParentGroupCode, ParentGroupName: version.ParentGroupName,
 		ParentTemplateCode: version.ParentTemplateCode, ParentTemplateName: version.ParentTemplateName,
+		IsEnabled: version.IsEnabled,
 	}
 }
 
@@ -86,7 +89,9 @@ type TemplateVersionResponse struct {
 	DeprecatedBy string     `json:"deprecated_by,omitempty"`
 	CreatedAt    time.Time  `json:"created_at"`
 	UpdatedAt    time.Time  `json:"updated_at"`
-	UpdatedBy    string     `json:"updated_by,omitempty"`
+	// IsEnabled 运行期启用开关（000019；与 status 正交）。
+	IsEnabled bool   `json:"is_enabled"`
+	UpdatedBy string `json:"updated_by,omitempty"`
 }
 
 // NewTemplateVersionResponse 转换模板版本。
@@ -99,6 +104,7 @@ func NewTemplateVersionResponse(version repository.TemplateVersionView) Template
 		PublishedBy: version.PublishedBy, DeprecatedAt: version.DeprecatedAt,
 		DeprecatedBy: version.DeprecatedBy, CreatedAt: version.CreatedAt,
 		UpdatedAt: version.UpdatedAt, UpdatedBy: version.UpdatedBy,
+		IsEnabled: version.IsEnabled,
 	}
 }
 
@@ -189,7 +195,9 @@ type RuleGroupVersionResponse struct {
 	DeprecatedBy        string     `json:"deprecated_by,omitempty"`
 	CreatedAt           time.Time  `json:"created_at"`
 	UpdatedAt           time.Time  `json:"updated_at"`
-	UpdatedBy           string     `json:"updated_by,omitempty"`
+	// IsEnabled 运行期启用开关（000019；与 status 正交）。
+	IsEnabled bool   `json:"is_enabled"`
+	UpdatedBy string `json:"updated_by,omitempty"`
 }
 
 // NewRuleGroupVersionResponse 转换规则组版本。
@@ -206,6 +214,7 @@ func NewRuleGroupVersionResponse(group repository.RuleGroupVersionView) RuleGrou
 		PublishedBy: group.PublishedBy, DeprecatedAt: group.DeprecatedAt,
 		DeprecatedBy: group.DeprecatedBy, CreatedAt: group.CreatedAt,
 		UpdatedAt: group.UpdatedAt, UpdatedBy: group.UpdatedBy,
+		IsEnabled: group.IsEnabled,
 	}
 }
 

@@ -505,6 +505,75 @@ func (s *QcConfigEditService) SetTemplateLock(ctx context.Context, tenantID, tem
 	return updated, nil
 }
 
+// SetRuleEnabled 启用/停用规则（运行期开关，与 status 正交；000019）。
+//
+// 语义：停用**不改版本状态**（仍是 published），只是不参与执行——这样"临时停掉一条规则"
+// 可以随时恢复，且保留"曾经发布过"的事实（与废弃是两回事）。
+func (s *QcConfigEditService) SetRuleEnabled(ctx context.Context, tenantID, ruleVersionID int64,
+	enabled bool, actor Actor) (*repository.RuleVersionView, error) {
+	var updated *repository.RuleVersionView
+	err := database.WithTx(ctx, s.pool, database.TenantScope(tenantID), func(tx pgx.Tx) error {
+		item, err := s.config.SetRuleEnabled(ctx, tx, tenantID, ruleVersionID, enabled)
+		if err != nil {
+			return err
+		}
+		updated = item
+		action := "disable"
+		if enabled {
+			action = "enable"
+		}
+		return s.writeChange(ctx, tx, tenantID, "qc_rule", item, actor, action)
+	})
+	if err != nil {
+		return nil, wrapQcEditError(err, "设置规则启用状态失败")
+	}
+	return updated, nil
+}
+
+// SetRuleGroupEnabled 启用/停用规则组（000019）。父级停用即组内规则整体不参与执行。
+func (s *QcConfigEditService) SetRuleGroupEnabled(ctx context.Context, tenantID, groupVersionID int64,
+	enabled bool, actor Actor) (*repository.RuleGroupVersionView, error) {
+	var updated *repository.RuleGroupVersionView
+	err := database.WithTx(ctx, s.pool, database.TenantScope(tenantID), func(tx pgx.Tx) error {
+		item, err := s.config.SetRuleGroupEnabled(ctx, tx, tenantID, groupVersionID, enabled)
+		if err != nil {
+			return err
+		}
+		updated = item
+		action := "disable"
+		if enabled {
+			action = "enable"
+		}
+		return s.writeChange(ctx, tx, tenantID, "qc_rule_group", item, actor, action)
+	})
+	if err != nil {
+		return nil, wrapQcEditError(err, "设置规则组启用状态失败")
+	}
+	return updated, nil
+}
+
+// SetTemplateEnabled 启用/停用模板（000019）。停用的模板不参与下发与执行。
+func (s *QcConfigEditService) SetTemplateEnabled(ctx context.Context, tenantID, templateVersionID int64,
+	enabled bool, actor Actor) (*repository.TemplateVersionView, error) {
+	var updated *repository.TemplateVersionView
+	err := database.WithTx(ctx, s.pool, database.TenantScope(tenantID), func(tx pgx.Tx) error {
+		item, err := s.config.SetTemplateEnabled(ctx, tx, tenantID, templateVersionID, enabled)
+		if err != nil {
+			return err
+		}
+		updated = item
+		action := "disable"
+		if enabled {
+			action = "enable"
+		}
+		return s.writeChange(ctx, tx, tenantID, "qc_template", item, actor, action)
+	})
+	if err != nil {
+		return nil, wrapQcEditError(err, "设置模板启用状态失败")
+	}
+	return updated, nil
+}
+
 // DeleteTemplate 删除模板草稿（锁定或已发布拒绝）。
 func (s *QcConfigEditService) DeleteTemplate(ctx context.Context, tenantID, templateVersionID int64, actor Actor) error {
 	return database.WithTx(ctx, s.pool, database.TenantScope(tenantID), func(tx pgx.Tx) error {
