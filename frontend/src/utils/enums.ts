@@ -51,13 +51,36 @@ export const CHANGE_GRADE_LABELS: EnumLabels = {
 }
 
 /** 规则类型（05 号编译器支持的六类）。 */
+/**
+ * 规则类型标签。
+ *
+ * 同时覆盖**规范类型**（编译器/库内实际存储：not_null、field_regex…）与
+ * **业务叫法**（界面表单提交：required、regex、range…）——因为列表读到的可能是历史数据里的
+ * 规范值，而表单填的是业务值，两套都要能翻译，否则界面会出现英文枚举。
+ */
 export const RULE_TYPE_LABELS: EnumLabels = {
-  custom_sql: '自定义 SQL',
-  field_regex: '字段正则',
-  field_range: '字段范围',
-  uniqueness: '唯一性',
+  // 规范类型（库内存储）
   not_null: '非空',
+  field_regex: '格式（正则）',
+  field_range: '范围',
   enum: '枚举值',
+  uniqueness: '唯一性',
+  custom_sql: '自定义 SQL',
+  // 业务叫法（表单提交）
+  required: '非空',
+  is_empty: '空检查',
+  eq: '等于固定值',
+  ne: '不等于固定值',
+  regex: '格式（正则）',
+  range: '范围',
+  date_range: '时间范围',
+  not_in: '禁止值',
+  unique: '唯一性',
+  compare: '字段比较',
+  contains: '包含',
+  not_contains: '不包含',
+  field_dependency: '字段依赖',
+  conditional: '条件规则',
 }
 
 /** 严重度（02 §5）。 */

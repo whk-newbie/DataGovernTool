@@ -426,8 +426,10 @@ onMounted(async () => {
       <div class="rules__header">
         <span>质控规则（{{ total }}）</span>
         <div class="rules__stats">
+          <!-- 状态用中文标签：此前直接打印英文枚举（deprecated/draft/published），
+               界面上出现中英混排且与筛选下拉的中文口径不一致。 -->
           <el-tag v-for="(count, status) in stats" :key="status" effect="plain" size="small">
-            {{ status }}: {{ count }}
+            {{ enumLabel(RULE_STATUS_LABELS, status) }}: {{ count }}
           </el-tag>
         </div>
       </div>
