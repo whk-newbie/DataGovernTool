@@ -289,13 +289,51 @@ export interface SaveTemplateInput {
 
 /** 业务侧规则类型（含别名说明，界面下拉用）。 */
 export const RULE_TYPE_OPTIONS: Array<{ label: string; value: string; hint: string }> = [
-  { label: '非空检查（required）', value: 'required', hint: '字段必须有值' },
-  { label: '格式检查（regex）', value: 'regex', hint: '需提供 pattern' },
-  { label: '范围检查（range）', value: 'range', hint: '需提供 min/max' },
-  { label: '枚举检查（enum）', value: 'enum', hint: '需提供 allowed 列表' },
-  { label: '唯一性检查（unique）', value: 'unique', hint: '字段值不得重复' },
-  { label: '自定义 SQL（custom_sql）', value: 'custom_sql', hint: '高级：需提供 sql' },
+  { label: '非空检查', value: 'required', hint: '字段必须有值' },
+  { label: '空检查', value: 'is_empty', hint: '字段必须为空' },
+  { label: '等于固定值', value: 'eq', hint: '必须等于指定值' },
+  { label: '不等于固定值', value: 'ne', hint: '不得等于指定值' },
+  { label: '范围检查', value: 'range', hint: '数值上下界' },
+  { label: '时间范围检查', value: 'date_range', hint: '日期上下界' },
+  { label: '格式检查', value: 'regex', hint: '正则表达式' },
+  { label: '枚举检查', value: 'enum', hint: '只允许列出的值' },
+  { label: '禁止值检查', value: 'not_in', hint: '不得出现列出的值' },
+  { label: '唯一性检查', value: 'unique', hint: '字段值不得重复' },
+  { label: '自定义 SQL', value: 'custom_sql', hint: '高级：单条 SELECT/WITH' },
 ]
+
+/** 业务类型 ↔ 规范类型（后端翻译层的逆映射，用于编辑时回填）。 */
+export const CANONICAL_TO_BUSINESS: Record<string, string> = {
+  not_null: 'required',
+  field_regex: 'regex',
+  field_range: 'range',
+  enum: 'enum',
+  uniqueness: 'unique',
+  custom_sql: 'custom_sql',
+}
+
+/** 规则类型分组：决定表单渲染哪些参数控件（学习参考实现的按类型渲染）。 */
+export type RuleParamKind = 'none' | 'value' | 'range' | 'pattern' | 'list' | 'sql'
+
+export function ruleParamKind(businessType: string): RuleParamKind {
+  switch (businessType) {
+    case 'eq':
+    case 'ne':
+      return 'value'
+    case 'range':
+    case 'date_range':
+      return 'range'
+    case 'regex':
+      return 'pattern'
+    case 'enum':
+    case 'not_in':
+      return 'list'
+    case 'custom_sql':
+      return 'sql'
+    default:
+      return 'none'
+  }
+}
 
 /** 新建规则（POST /qc/rules，需 qc_rule:create）。 */
 export function createRule(payload: SaveRuleInput): Promise<RuleVersion> {

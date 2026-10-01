@@ -24,11 +24,21 @@ import {
   updateRule,
   type RuleVersion,
   type SaveRuleInput,
+  ruleParamKind,
+  CANONICAL_TO_BUSINESS,
+  type RuleParamKind,
 } from '@/api/qcConfig'
 import StatusTag from '@/components/StatusTag.vue'
 import { enumLabel, RULE_STATUS_LABELS, RULE_TYPE_LABELS, SEVERITY_LABELS } from '@/utils/enums'
 import type { ApiError } from '@/types/api'
 import { formatDateTime } from '@/utils/format'
+import {
+  loadAssetOptions,
+  loadFieldOptions,
+  loadGroupOptions,
+  loadTemplateOptions,
+  type Option,
+} from '@/views/Qc/parentOptions'
 import { useAuthStore } from '@/stores/auth'
 
 const router = useRouter()
@@ -84,70 +94,202 @@ const form = reactive({
   ruleCode: '',
   ruleName: '',
   ruleType: 'required',
+  ruleGroupVersionId: 0,
+  targetAssetCode: '',
   targetFieldCode: '',
   errorMessageTemplate: '',
   severity: 'error',
   category: '',
   scoreDeduction: 0,
-  configText: '{}',
+  // ---- 结构化参数（按类型渲染，替换原先的 JSON 文本框，对齐参考实现的按类型表单）----
+  paramValue: '',
+  paramMin: '',
+  paramMax: '',
+  paramAllowEmpty: false,
+  paramNegate: false,
+  paramPattern: '',
+  paramListText: '',
+  paramSql: '',
 })
 
+/** 当前类型需要哪些参数控件。 */
+const paramKind = computed<RuleParamKind>(() => ruleParamKind(form.ruleType))
+
+/** 父级下拉（模板 → 规则组 → 资产 → 字段）。 */
+const templateOptions = ref<Option[]>([])
+const assetOptions = ref<Option[]>([])
+const fieldOptions = ref<Option[]>([])
+const groupOptions = ref<Option[]>([])
+const selectedTemplateId = ref(0)
+
+/** 载入模板与资产下拉。 */
+async function loadParentOptions(): Promise<void> {
+  if (templateOptions.value.length > 0) {
+    return
+  }
+  try {
+    const [templates, assets] = await Promise.all([loadTemplateOptions(), loadAssetOptions()])
+    templateOptions.value = templates
+    assetOptions.value = assets
+  } catch (error) {
+    ElMessage.error((error as ApiError).message)
+  }
+}
+
+/** 选择模板 → 加载其下规则组（严格父子：规则必须挂在本模板的某组下）。 */
+async function onTemplateChange(templateId: number): Promise<void> {
+  form.ruleGroupVersionId = 0
+  try {
+    groupOptions.value = templateId ? await loadGroupOptions(templateId) : []
+  } catch {
+    groupOptions.value = []
+  }
+}
+
+/** 选择资产 → 加载该资产已发布契约的字段。 */
+async function onAssetChange(assetCode: string): Promise<void> {
+  form.targetFieldCode = ''
+  try {
+    fieldOptions.value = assetCode ? await loadFieldOptions(assetCode) : []
+  } catch {
+    fieldOptions.value = []
+  }
+}
+
+/** 按类型组装结构化参数（后端负责翻译成规范 rule_config）。 */
+function buildParams(): Record<string, unknown> {
+  const lines = form.paramListText
+    .split('\n')
+    .map((item) => item.trim())
+    .filter((item) => item !== '')
+  switch (paramKind.value) {
+    case 'value':
+      return { value: form.paramValue.trim() }
+    case 'range':
+      return {
+        min: form.paramMin.trim(),
+        max: form.paramMax.trim(),
+        allow_empty: form.paramAllowEmpty,
+      }
+    case 'pattern':
+      return {
+        pattern: form.paramPattern.trim(),
+        allow_empty: form.paramAllowEmpty,
+        negate: form.paramNegate,
+      }
+    case 'list':
+      return form.ruleType === 'not_in' ? { forbidden_values: lines } : { allowed_values: lines }
+    case 'sql':
+      return { sql: form.paramSql }
+    default:
+      return {}
+  }
+}
+
 /** 打开新建对话框（默认值贴近常用场景）。 */
-function openCreate(): void {
+async function openCreate(): Promise<void> {
+  await loadParentOptions()
+  fieldOptions.value = []
+  groupOptions.value = []
+  selectedTemplateId.value = 0
   Object.assign(form, {
     ruleCode: '',
     ruleName: '',
     ruleType: 'required',
+    ruleGroupVersionId: 0,
+    targetAssetCode: '',
     targetFieldCode: '',
     errorMessageTemplate: '',
     severity: 'error',
     category: '',
     scoreDeduction: 0,
-    configText: '{\n  "field": "person_name"\n}',
+    paramValue: '',
+    paramMin: '',
+    paramMax: '',
+    paramAllowEmpty: false,
+    paramNegate: false,
+    paramListText: '',
+    paramSql: '',
   })
   dialog.editingID = 0
   dialog.visible = true
 }
 
-/** 打开编辑对话框（仅草稿可编辑）。 */
-function openEdit(row: RuleVersion): void {
+/** 打开编辑对话框（仅草稿可编辑）：规范类型回填为业务类型，参数拆回各控件。 */
+async function openEdit(row: RuleVersion): Promise<void> {
+  await loadParentOptions()
+  const business = CANONICAL_TO_BUSINESS[row.rule_type] ?? row.rule_type
+  const config = (row.rule_config ?? {}) as Record<string, unknown>
+  const listOf = (key: string): string => {
+    const value = config[key]
+    return Array.isArray(value) ? value.join('\n') : ''
+  }
   Object.assign(form, {
     ruleCode: row.rule_code,
     ruleName: row.rule_name,
-    ruleType: row.rule_type,
+    ruleType: business,
+    ruleGroupVersionId: 0,
+    targetAssetCode: '',
     targetFieldCode: row.target_field_code ?? '',
     errorMessageTemplate: row.error_message_template ?? '',
     severity: row.severity,
     category: row.category ?? '',
     scoreDeduction: Number(row.score_deduction ?? 0),
-    configText: JSON.stringify(row.rule_config ?? {}, null, 2),
+    paramValue: typeof config.value === 'string' ? config.value : '',
+    paramMin: config.min === undefined ? '' : String(config.min),
+    paramMax: config.max === undefined ? '' : String(config.max),
+    paramAllowEmpty: config.allow_empty === true,
+    paramNegate: config.negate === true,
+    paramListText: listOf('allowed_values') || listOf('forbidden_values'),
+    paramSql: typeof config.sql === 'string' ? config.sql : '',
   })
+  form.paramPattern = typeof config.pattern === 'string' ? config.pattern : ''
   dialog.editingID = row.rule_version_id
   dialog.visible = true
 }
 
-/** 保存（新建或更新草稿）。 */
+/** 保存（新建或更新草稿）：结构化参数交给后端翻译层。 */
 async function save(): Promise<void> {
   if (!form.ruleName.trim()) {
     ElMessage.warning('规则名称必填')
     return
   }
-  let config: Record<string, unknown>
-  try {
-    const parsed: unknown = JSON.parse(form.configText || '{}')
-    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      throw new Error('规则参数应为 JSON 对象')
-    }
-    config = parsed as Record<string, unknown>
-  } catch (error) {
-    ElMessage.warning(`规则参数 JSON 解析失败：${(error as Error).message}`)
+  if (!form.ruleGroupVersionId) {
+    ElMessage.warning('请选择所属规则组（规则必须归属一个规则组）')
+    return
+  }
+  if (!form.targetFieldCode) {
+    ElMessage.warning('请选择目标字段')
+    return
+  }
+  const params = buildParams()
+  if (paramKind.value === 'pattern' && !form.paramPattern.trim()) {
+    ElMessage.warning('格式检查必须填写正则表达式')
+    return
+  }
+  if (paramKind.value === 'range' && !form.paramMin.trim() && !form.paramMax.trim()) {
+    ElMessage.warning('范围检查至少填写最小值或最大值')
+    return
+  }
+  if (paramKind.value === 'value' && !form.paramValue.trim()) {
+    ElMessage.warning('请填写固定值')
+    return
+  }
+  if (
+    paramKind.value === 'list' &&
+    Object.values(params)[0] instanceof Array &&
+    (Object.values(params)[0] as string[]).length === 0
+  ) {
+    ElMessage.warning('请至少填写一个值（每行一个）')
     return
   }
   const payload: SaveRuleInput = {
     rule_name: form.ruleName.trim(),
     rule_type: form.ruleType,
-    target_field_code: form.targetFieldCode.trim() || undefined,
-    rule_config: config,
+    rule_group_version_id: form.ruleGroupVersionId,
+    target_asset_code: form.targetAssetCode || undefined,
+    target_field_code: form.targetFieldCode,
+    rule_config: params,
     error_message_template: form.errorMessageTemplate.trim() || undefined,
     severity: form.severity,
     category: form.category.trim() || undefined,
@@ -334,7 +476,38 @@ onMounted(() => load())
     :title="dialog.editingID > 0 ? '编辑规则草稿' : '新建规则'"
     width="680px"
   >
-    <el-form label-width="130px" size="small">
+    <el-form label-width="140px" size="small">
+      <el-form-item label="所属模板" required>
+        <el-select
+          v-model="selectedTemplateId"
+          filterable
+          placeholder="先选模板（规则组按模板过滤）"
+          style="width: 100%"
+          @change="onTemplateChange"
+        >
+          <el-option
+            v-for="item in templateOptions"
+            :key="item.value"
+            :label="item.label"
+            :value="item.value"
+          />
+        </el-select>
+      </el-form-item>
+      <el-form-item label="所属规则组" required>
+        <el-select
+          v-model="form.ruleGroupVersionId"
+          filterable
+          placeholder="选择规则组（必选：模板 ← 规则组 ← 规则）"
+          style="width: 100%"
+        >
+          <el-option
+            v-for="item in groupOptions"
+            :key="item.value"
+            :label="item.label"
+            :value="item.value"
+          />
+        </el-select>
+      </el-form-item>
       <el-form-item label="规则名称" required>
         <el-input v-model="form.ruleName" placeholder="如 身份证号格式校验" />
       </el-form-item>
@@ -354,16 +527,81 @@ onMounted(() => load())
           </el-option>
         </el-select>
       </el-form-item>
-      <el-form-item label="目标字段">
-        <el-input v-model="form.targetFieldCode" placeholder="如 id_card_no（字段级校验）" />
+      <el-form-item label="目标资产（表）" required>
+        <el-select
+          v-model="form.targetAssetCode"
+          filterable
+          placeholder="选择数据资产"
+          style="width: 100%"
+          @change="onAssetChange"
+        >
+          <el-option
+            v-for="item in assetOptions"
+            :key="item.value"
+            :label="item.label"
+            :value="item.value"
+          />
+        </el-select>
       </el-form-item>
-      <el-form-item label="规则参数" required>
-        <el-input v-model="form.configText" type="textarea" :rows="6" />
-        <div class="rules__muted">
-          JSON 对象；不同规则类型参数不同：regex 需 <code>pattern</code>，range 需
-          <code>min</code>/<code>max</code>，enum 需 <code>allowed</code>。
+      <el-form-item label="目标字段" required>
+        <el-select
+          v-model="form.targetFieldCode"
+          filterable
+          placeholder="先选资产，再从已发布契约字段中选择"
+          style="width: 100%"
+        >
+          <el-option
+            v-for="item in fieldOptions"
+            :key="item.value"
+            :label="item.label"
+            :value="item.value"
+          />
+        </el-select>
+      </el-form-item>
+
+      <!-- 参数按类型渲染（对齐参考实现：不同规则类型给不同控件，不让用户写 JSON） -->
+      <el-form-item v-if="paramKind === 'value'" label="固定值" required>
+        <el-input v-model="form.paramValue" placeholder="必须等于 / 不得等于该值" />
+      </el-form-item>
+      <el-form-item v-else-if="paramKind === 'range'" label="范围" required>
+        <div class="rules__inline">
+          <el-input v-model="form.paramMin" placeholder="最小值（可留空）" style="width: 150px" />
+          <span class="rules__muted">~</span>
+          <el-input v-model="form.paramMax" placeholder="最大值（可留空）" style="width: 150px" />
+          <el-checkbox v-model="form.paramAllowEmpty">允许为空</el-checkbox>
         </div>
       </el-form-item>
+      <el-form-item v-else-if="paramKind === 'pattern'" label="正则表达式" required>
+        <el-input v-model="form.paramPattern" placeholder="如 ^\d{18}$" />
+        <div class="rules__inline">
+          <el-checkbox v-model="form.paramAllowEmpty">允许为空</el-checkbox>
+          <el-checkbox v-model="form.paramNegate">命中正则则判错（反向匹配）</el-checkbox>
+        </div>
+      </el-form-item>
+      <el-form-item
+        v-else-if="paramKind === 'list'"
+        :label="form.ruleType === 'not_in' ? '禁止的值' : '允许的值'"
+        required
+      >
+        <el-input
+          v-model="form.paramListText"
+          type="textarea"
+          :rows="4"
+          :placeholder="form.ruleType === 'not_in' ? '每行一个禁止值' : '每行一个允许值'"
+        />
+      </el-form-item>
+      <el-form-item v-else-if="paramKind === 'sql'" label="自定义 SQL" required>
+        <el-input
+          v-model="form.paramSql"
+          type="textarea"
+          :rows="6"
+          placeholder="单条 SELECT / WITH 查询"
+        />
+      </el-form-item>
+      <el-form-item v-else label="参数">
+        <span class="rules__muted">该类型无需额外参数。</span>
+      </el-form-item>
+
       <el-form-item label="失败提示">
         <el-input v-model="form.errorMessageTemplate" placeholder="如 身份证号格式不正确" />
       </el-form-item>
@@ -397,6 +635,13 @@ onMounted(() => load())
 </template>
 
 <style scoped>
+.rules__inline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .rules__muted {
   color: var(--el-text-color-placeholder);
   font-size: 12px;
