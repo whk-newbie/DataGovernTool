@@ -494,9 +494,13 @@ onMounted(async () => {
   }
   await loadFilterOptions()
   await load()
-  // 从规则组/模板页的「+规则」入口跳转而来：直接弹出新建对话框，
-  // 归属模板与规则组由 URL 上下文预填并锁定（19 §4.4 之外的父子口径见 21 §二）。
+  // 兼容旧的「带 create=1 跳转进入」入口（现在改为就地弹窗，但仍可能从旧链接进来）：
+  // 弹出一次后**立即把 create 参数从 URL 抹掉**——否则刷新或再次进入本页会反复弹窗
+  // （业务方反馈"一进规则页就弹新增"正是该参数遗留在地址栏造成的）。
   if (String(route.query.create ?? '') === '1') {
+    const query = { ...route.query }
+    delete query.create
+    void router.replace({ query })
     await openCreate()
   }
 })

@@ -8,7 +8,7 @@
 import { Refresh, Search, View, Plus, Edit, Delete } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { computed, onMounted, reactive, ref } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 
 import {
   setRuleGroupEnabled,
@@ -43,6 +43,7 @@ import Rules from '@/views/Qc/Rules.vue'
 
 const authStore = useAuthStore()
 const route = useRoute()
+const router = useRouter()
 
 /**
  * 模板上下文（`/qc/rule-groups?template_version_id=X`）：从模板页点"新增规则组"进来时，
@@ -291,9 +292,12 @@ async function toggleEnabled(row: RuleGroupVersion, next: boolean): Promise<void
 
 onMounted(async () => {
   await load()
-  // 从模板页「+ 规则组」入口跳转而来：直接弹出新建对话框，
-  // 归属模板由 URL 上下文预填并**锁定**（严格父子：规则组必属一个模板）。
+  // 兼容旧的「带 create=1 跳转进入」入口（现改为就地弹窗）：
+  // 弹出一次后立即抹掉该参数，避免刷新/再次进入时反复弹窗。
   if (String(route.query.create ?? '') === '1') {
+    const query = { ...route.query }
+    delete query.create
+    void router.replace({ query })
     await openCreateGroup()
   }
 })
