@@ -38,16 +38,28 @@ const exportApprovalTTL = 72 * time.Hour
 
 // ExportApprovalService 提供导出审批。
 type ExportApprovalService struct {
-	pool  *pgxpool.Pool
-	repo  *repository.ExportApprovalRepository
-	audit *AuditService
-	log   *slog.Logger
+	pool     *pgxpool.Pool
+	repo     *repository.ExportApprovalRepository
+	audit    *AuditService
+	settings *SettingService
+	log      *slog.Logger
 }
 
 // NewExportApprovalService 构造服务。
 func NewExportApprovalService(pool *pgxpool.Pool, repo *repository.ExportApprovalRepository,
 	audit *AuditService, log *slog.Logger) *ExportApprovalService {
 	return &ExportApprovalService{pool: pool, repo: repo, audit: audit, log: log}
+}
+
+// SetSettings 注入平台配置服务（装配顺序解耦；未注入时按默认策略"需要审批"处理）。
+func (s *ExportApprovalService) SetSettings(settings *SettingService) { s.settings = settings }
+
+// policies 读取当前策略（配置服务缺失时返回默认值，fail-safe 到"需要审批 + 允许脱敏"）。
+func (s *ExportApprovalService) policies(ctx context.Context, tenantID int64) Policies {
+	if s.settings == nil {
+		return defaultPolicies()
+	}
+	return s.settings.Policies(ctx, tenantID)
 }
 
 // SubmitExportApprovalInput 是提交导出申请入参。
@@ -72,10 +84,17 @@ func (s *ExportApprovalService) SubmitExportApproval(ctx context.Context, input 
 	if resourceType == "" {
 		return nil, apperr.New(apperr.CodeCommonInvalidArgument, "resource_type 必填（qc_run/task_log/rule_package/artifact/other）")
 	}
+	// 合规策略来自平台配置（19 §二 setting:manage，20 §4.2/§4.3）：
+	//   - 脱敏总开关关闭 → 一律不脱敏（mask_policy=none），忽略提交方的选择；
+	//   - 导出免审批 → 提交即默认通过（approver 记为 policy:auto），审批记录仍完整留痕。
+	policies := s.policies(ctx, input.TenantID)
 	maskPolicy := strings.TrimSpace(input.MaskPolicy)
-	if maskPolicy == "" {
-		maskPolicy = "mask_confidential"
+	if !policies.MaskingExportEnabled {
+		maskPolicy = MaskPolicyNone
+	} else if maskPolicy == "" {
+		maskPolicy = policies.MaskingExportDefaultPolicy
 	}
+	autoApprove := !policies.ApprovalExportRequired
 	if len(input.SensitiveLevels) == 0 {
 		return nil, apperr.New(apperr.CodeCommonInvalidArgument,
 			"sensitive_levels 必填：请声明本次导出涉及的敏感级别（20 §4.1），无敏感列时填 public")
@@ -105,7 +124,66 @@ func (s *ExportApprovalService) SubmitExportApproval(ctx context.Context, input 
 		return nil, apperr.Wrap(apperr.CodeCommonInternal, "提交导出申请失败", err)
 	}
 	s.writeApprovalAudit(ctx, input.TenantID, input.Actor, "export.approval.submit", created)
+
+	if autoApprove {
+		// 免审批策略：走与"人工批准"**完全相同**的决策路径（同状态机、同审计、同校验），
+		// 只把审批人记为策略来源，避免"免审"成为一条绕过状态机的旁路。
+		decided, decideErr := s.decideWithActor(ctx, DecideExportApprovalInput{
+			TenantID:   input.TenantID,
+			ApprovalID: created.ID,
+			Approve:    true,
+			Comment:    "策略免审批：系统管理员已将「数据导出是否需要审批」配置为关闭（19 §二 setting:manage）",
+			Actor:      Actor{Username: autoApproverName, UserID: input.Actor.UserID, TenantID: input.TenantID},
+		}, autoApproverName)
+		if decideErr != nil {
+			// 免审失败不回滚申请：宁可留一条待审记录（人工可批），也不能让提交方拿到"提交失败"的错觉。
+			s.log.Error("免审批直通失败，申请保留为待审", slog.Int64("approval_id", created.ID),
+				slog.Any("error", decideErr))
+			return created, nil
+		}
+		s.log.Info("导出申请按策略免审批直通", slog.Int64("approval_id", decided.ID))
+		return decided, nil
+	}
 	return created, nil
+}
+
+// autoApproverName 是策略免审批的审批人标识（审计与界面都据此区分"人工批准"与"策略通过"）。
+const autoApproverName = "policy:auto"
+
+// decideWithActor 以指定审批人执行决策（人工路径用当前用户，免审路径用策略标识）。
+func (s *ExportApprovalService) decideWithActor(ctx context.Context, input DecideExportApprovalInput,
+	approver string) (*repository.ExportApproval, error) {
+	comment := strings.TrimSpace(input.Comment)
+	status := ExportApprovalRejected
+	if input.Approve {
+		status = ExportApprovalApproved
+	}
+	var decided *repository.ExportApproval
+	err := database.WithTx(ctx, s.pool, database.TenantScope(input.TenantID), func(tx pgx.Tx) error {
+		if _, err := s.repo.ExpireExportApprovals(ctx, tx); err != nil {
+			return err
+		}
+		updated, err := s.repo.DecideExportApproval(ctx, tx, input.ApprovalID, status, approver, comment, nil)
+		if err != nil {
+			return err
+		}
+		decided = updated
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	action := "export.approval.reject"
+	if input.Approve {
+		action = "export.approval.approve"
+	}
+	if approver == autoApproverName {
+		action = "export.approval.auto_approved"
+	}
+	auditActor := input.Actor
+	auditActor.Username = approver
+	s.writeApprovalAudit(ctx, input.TenantID, auditActor, action, decided)
+	return decided, nil
 }
 
 // ListExportApprovals 查询审批列表。
@@ -195,24 +273,10 @@ func (s *ExportApprovalService) DecideExportApproval(ctx context.Context, input 
 		}
 		return nil, apperr.New(apperr.CodeCommonInvalidArgument, "驳回时必须填写驳回原因（合规留痕，20 §4.2）")
 	}
-	status := ExportApprovalRejected
-	action := "export.approval.reject"
-	if input.Approve {
-		status = ExportApprovalApproved
-		action = "export.approval.approve"
-	}
-	var decided *repository.ExportApproval
-	err := database.WithTx(ctx, s.pool, database.TenantScope(input.TenantID), func(tx pgx.Tx) error {
-		if _, err := s.repo.ExpireExportApprovals(ctx, tx); err != nil {
-			return err
-		}
-		updated, err := s.repo.DecideExportApproval(ctx, tx, input.ApprovalID, status, input.Actor.Username, comment, nil)
-		if err != nil {
-			return err
-		}
-		decided = updated
-		return nil
-	})
+	decided, err := s.decideWithActor(ctx, DecideExportApprovalInput{
+		TenantID: input.TenantID, ApprovalID: input.ApprovalID, Approve: input.Approve,
+		Comment: comment, Actor: input.Actor,
+	}, input.Actor.Username)
 	if err != nil {
 		switch {
 		case errors.Is(err, repository.ErrNotFound):
@@ -223,7 +287,6 @@ func (s *ExportApprovalService) DecideExportApproval(ctx context.Context, input 
 			return nil, apperr.Wrap(apperr.CodeCommonInternal, "审批导出申请失败", err)
 		}
 	}
-	s.writeApprovalAudit(ctx, input.TenantID, input.Actor, action, decided)
 	s.log.Info("导出审批完成", slog.Int64("approval_id", decided.ID), slog.String("status", decided.Status),
 		slog.String("by", input.Actor.Username))
 	return decided, nil

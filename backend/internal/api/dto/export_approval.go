@@ -59,3 +59,8 @@ func NewExportApprovalResponse(item repository.ExportApproval, downloadReady boo
 		CreatedAt: item.CreatedAt, UpdatedAt: item.UpdatedAt, DownloadReady: downloadReady,
 	}
 }
+
+// UpdateSettingsRequest 是 PUT /api/v1/settings 请求体（键 → 值，批量更新）。
+type UpdateSettingsRequest struct {
+	Values map[string]any `json:"values" binding:"required,min=1"`
+}

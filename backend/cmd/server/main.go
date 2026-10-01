@@ -120,11 +120,25 @@ func run(configPath string) error {
 			postgres.Pool, repository.NewDispatchTemplateRepository(), auditService, log))
 	}
 
+	// 平台配置（19 §二）：审批/脱敏策略的唯一读取入口，供导出审批与契约变更共用。
+	var settingHandler *handler.SettingHandler
+	var settingService *service.SettingService
+	if postgres != nil && postgres.Pool != nil {
+		settingService = service.NewSettingService(postgres.Pool, repository.NewSettingRepository(), auditService, log)
+		settingHandler = handler.NewSettingHandler(settingService)
+	}
+
 	// 导出审批（20 §4.2）：同上，依赖 Postgres。
 	var exportApprovalHandler *handler.ExportApprovalHandler
 	if postgres != nil && postgres.Pool != nil {
-		exportApprovalHandler = handler.NewExportApprovalHandler(service.NewExportApprovalService(
-			postgres.Pool, repository.NewExportApprovalRepository(), auditService, log))
+		exportApprovalService := service.NewExportApprovalService(
+			postgres.Pool, repository.NewExportApprovalRepository(), auditService, log)
+		exportApprovalService.SetSettings(settingService)
+		exportApprovalHandler = handler.NewExportApprovalHandler(exportApprovalService)
+	}
+	// 契约变更豁免审批（19 §二）：经 AssetHandler 透传注入（资产服务构造于 buildAuthStack 内）。
+	if assetHandler != nil {
+		assetHandler.SetSettings(settingService)
 	}
 
 	engine := router.New(router.Options{
@@ -139,6 +153,7 @@ func run(configPath string) error {
 		TaskHandler:             taskHandler,
 		DispatchTemplateHandler: dispatchTemplateHandler,
 		ExportApprovalHandler:   exportApprovalHandler,
+		SettingHandler:          settingHandler,
 		AgentHandler:            agentHandler,
 		AgentAuth:               agentAuth,
 		QcHandler:               qcHandler,

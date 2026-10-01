@@ -25,10 +25,11 @@ import (
 //   - published 契约不可变（C-1），变更一律产生新版本；
 //   - 每次状态迁移都写 object_change_logs（11 §4.4），保证“谁在何时改了什么”可回溯。
 type AssetService struct {
-	pool *pgxpool.Pool
-	repo *repository.AssetRepository
-	cfg  config.ContractConfig
-	log  *slog.Logger
+	pool     *pgxpool.Pool
+	repo     *repository.AssetRepository
+	cfg      config.ContractConfig
+	settings *SettingService
+	log      *slog.Logger
 }
 
 // NewAssetService 构造资产服务。
@@ -71,6 +72,10 @@ type SubmitContractResult struct {
 	PublishPlan   *contract.DDLPlan
 	// RequiresReview 表示该变更不兼容，已进入 review 等待 owner 审批。
 	RequiresReview bool
+
+	// PolicyAutoApproved 表示不兼容变更按平台配置"免审批"直接通过（评审人记为 policy:auto）。
+	// 与 AutoPublished 的区别：后者是兼容变更的策略自动发布，前者是本应送审但审批被配置关闭。
+	PolicyAutoApproved bool
 }
 
 // CreateAssetInput 是资产创建输入。
@@ -298,7 +303,7 @@ func (s *AssetService) SubmitContract(ctx context.Context, input SubmitContractI
 		result.Fields = normalized
 
 		if !grade.Compatible() {
-			// Major：进入 review，等待 owner 审批；绝不自动 DDL（06 §十五）。
+			// Major：默认进入 review，等待 owner 审批；绝不自动 DDL（06 §十五）。
 			reviewing, reviewErr := s.repo.UpdateContractStatus(ctx, tx, entity.ContractStatusUpdate{
 				ID: draft.ID, Status: entity.ContractReview, Actor: input.Actor.Username,
 			})
@@ -307,6 +312,32 @@ func (s *AssetService) SubmitContract(ctx context.Context, input SubmitContractI
 			}
 			result.ContractVersion = *reviewing
 			result.RequiresReview = true
+
+			// 平台配置：关闭"契约/字段变更是否需要审批"时，直接按**已批准**处理（19 §二 setting:manage）。
+			// 实现上复用与人工批准完全相同的两步：先记评审（评审人=policy:auto）再 publishLocked，
+			// 保证状态机与审计口径一致；职责分离检查在免审批模式下不适用（评审人是策略标识，非自然人）。
+			if !s.policies(ctx, input.Actor.TenantID).ApprovalContractChangeRequired {
+				reviewed, reviewErr := s.repo.UpdateContractStatus(ctx, tx, entity.ContractStatusUpdate{
+					ID: reviewing.ID, Status: entity.ContractReview, Actor: input.Actor.Username,
+					ReviewedBy:    autoApproverName,
+					ReviewComment: "策略免审批：系统管理员已将「契约/字段变更是否需要审批」配置为关闭（19 §二 setting:manage）",
+				})
+				if reviewErr != nil {
+					return apperr.Wrap(apperr.CodeCommonInternal, "记录策略评审失败", reviewErr)
+				}
+				published, plan, publishErr := s.publishLocked(ctx, tx, reviewed, normalized, input.Actor)
+				if publishErr != nil {
+					return publishErr
+				}
+				result.ContractVersion = *published
+				result.PublishPlan = plan
+				result.RequiresReview = false
+				result.AutoPublished = true
+				result.PolicyAutoApproved = true
+				s.log.Info("契约不兼容变更按策略免审批通过",
+					slog.Int64("contract_version_id", published.ID), slog.String("grade", string(grade)))
+				return nil
+			}
 			return nil
 		}
 
@@ -327,6 +358,17 @@ func (s *AssetService) SubmitContract(ctx context.Context, input SubmitContractI
 		return nil, err
 	}
 	return result, nil
+}
+
+// SetSettings 注入平台配置服务（装配顺序解耦；未注入时按默认策略"需要审批"处理）。
+func (s *AssetService) SetSettings(settings *SettingService) { s.settings = settings }
+
+// policies 读取当前策略（配置服务缺失时返回默认值，fail-safe 到"需要审批"）。
+func (s *AssetService) policies(ctx context.Context, tenantID int64) Policies {
+	if s.settings == nil {
+		return defaultPolicies()
+	}
+	return s.settings.Policies(ctx, tenantID)
 }
 
 // PublishContract 人工发布契约（兼容变更可由 owner 手动发布；Major 需先 approve）。

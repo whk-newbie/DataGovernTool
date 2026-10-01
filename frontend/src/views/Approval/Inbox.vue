@@ -23,6 +23,7 @@ import {
   submitExportApproval,
   type ExportApproval,
 } from '@/api/approval'
+import { getPolicies, type Policies } from '@/api/settings'
 import { useAuthStore } from '@/stores/auth'
 import type { ApiError } from '@/types/api'
 import { formatDateTime } from '@/utils/format'
@@ -44,6 +45,13 @@ const canApprove = computed(() => authStore.hasPermission('export:approve'))
 const username = computed(() => authStore.user?.username ?? '')
 
 /** 视角：mine=我的申请；all=待审中心（需 export:approve）。 */
+/** 平台策略（19 §二）：免审批 / 脱敏开关决定页面交互。 */
+const policies = ref<Policies | null>(null)
+/** 脱敏是否可用（总开关关闭时不再提供脱敏选项）。 */
+const maskingAvailable = computed(() => policies.value?.masking_export_enabled !== false)
+/** 是否免审批（关闭后提交即通过，页面必须提前告知，否则用户会等一个不会来的审批）。 */
+const autoApproved = computed(() => policies.value?.approval_export_required === false)
+
 const view = ref<'mine' | 'all'>('mine')
 const status = ref('')
 const resourceType = ref('')
@@ -74,6 +82,14 @@ async function load(): Promise<void> {
       page: page.current,
       page_size: page.size,
     })
+    if (!policies.value) {
+      try {
+        policies.value = await getPolicies()
+      } catch {
+        // 策略读取失败不阻塞列表：按"需要审批 + 脱敏可用"的保守假设渲染。
+        policies.value = null
+      }
+    }
     rows.value = result.items ?? []
     total.value = result.total ?? 0
   } catch (error) {
@@ -98,7 +114,10 @@ function openSubmit(): void {
     resourceName: '',
     scopeText: '{\n  "qc_run_id": 1,\n  "fields": ["person_name"]\n}',
     levels: [],
-    maskPolicy: 'mask_confidential',
+    // 默认策略来自平台配置（脱敏关闭时不脱敏；开启时取配置的默认值）。
+    maskPolicy: maskingAvailable.value
+      ? (policies.value?.masking_export_default_policy ?? 'mask_confidential')
+      : 'none',
     reason: '',
   })
   dialog.visible = true
@@ -123,11 +142,19 @@ async function submit(): Promise<void> {
   try {
     const created = await submitExportApproval(built.payload)
     const needs = requiresApproval(built.payload.sensitive_levels)
-    ElMessage.success(
-      needs
-        ? `申请已提交（#${created.approval_id}）：含机密/绝密字段，需 ${'export:approve'} 审批后导出`
-        : `申请已提交（#${created.approval_id}）：无机密/绝密字段，走常规导出流程`,
-    )
+    if (created.status === 'approved') {
+      // 策略免审批：服务端已按"批准"落状态（审批人 policy:auto），前端必须如实告知。
+      ElMessage.success(
+        `申请已提交并**免审批通过**（#${created.approval_id}）：当前策略为"数据导出无需审批"` +
+          (built.payload.mask_policy === 'none' ? '，且不脱敏（明文导出）' : ''),
+      )
+    } else {
+      ElMessage.success(
+        needs
+          ? `申请已提交（#${created.approval_id}）：含机密/绝密字段，需 export:approve 审批后导出`
+          : `申请已提交（#${created.approval_id}）：无机密/绝密字段，走常规导出流程`,
+      )
+    }
     dialog.visible = false
     switchView('mine')
   } catch (error) {
@@ -232,10 +259,22 @@ onMounted(load)
 
       <el-alert
         class="inbox__notice"
-        type="info"
+        :type="autoApproved || !maskingAvailable ? 'warning' : 'info'"
         :closable="false"
         show-icon
-        title="20 §4.2：含明文列或超机构范围的导出必须先经审批；批准即按声明掩码策略生成产物（机密默认掩码、绝密剔除）。审批不授予导出权限。"
+        :title="
+          autoApproved
+            ? '当前策略：数据导出**无需审批**（系统管理员配置）——提交后直接通过，审批人记为 policy:auto，记录仍留痕。'
+            : '20 §4.2：含明文列或超机构范围的导出必须先经审批；批准即按声明掩码策略生成产物。审批不授予导出权限。'
+        "
+      />
+      <el-alert
+        v-if="!maskingAvailable"
+        class="inbox__notice"
+        type="warning"
+        :closable="false"
+        show-icon
+        title="当前策略：导出**不脱敏**（脱敏功能已由系统管理员关闭）——机密/绝密字段将以明文导出。"
       />
 
       <el-radio-group
@@ -399,11 +438,15 @@ onMounted(load)
           </el-select>
         </el-form-item>
         <el-form-item label="掩码策略">
-          <el-select v-model="form.maskPolicy" style="width: 100%">
-            <el-option label="掩码机密（默认）" value="mask_confidential" />
+          <el-select v-model="form.maskPolicy" style="width: 100%" :disabled="!maskingAvailable">
+            <el-option v-if="maskingAvailable" label="不脱敏（明文导出）" value="none" />
+            <el-option label="掩码机密" value="mask_confidential" />
             <el-option label="全部掩码" value="mask_all" />
             <el-option label="剔除绝密" value="strip_secret" />
           </el-select>
+          <div v-if="!maskingAvailable" class="inbox__muted">
+            脱敏功能已关闭：提交时服务端会把掩码策略强制为「不脱敏」。
+          </div>
         </el-form-item>
         <el-form-item label="导出范围">
           <el-input v-model="form.scopeText" type="textarea" :rows="5" />

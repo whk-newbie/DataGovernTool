@@ -64,6 +64,17 @@ export const layoutChildren: RouteRecordRaw[] = [
     },
   },
   {
+    path: '/system/settings',
+    name: 'SystemSettings',
+    component: () => import('@/views/System/Settings.vue'),
+    meta: {
+      title: '平台配置',
+      icon: 'SetUp',
+      menuGroup: 'Agent 与系统',
+      permission: 'setting:manage',
+    },
+  },
+  {
     path: '/system/audit',
     name: 'SystemAudit',
     component: () => import('@/views/System/Audit.vue'),

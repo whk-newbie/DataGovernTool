@@ -37,6 +37,16 @@ type AssetHandler struct {
 	assets *service.AssetService
 }
 
+// SetSettings 把平台配置服务透传给资产服务（19 §二：契约变更是否需要审批由配置决定）。
+//
+// 说明：资产服务在 buildAuthStack 内构造，而配置服务依赖审计服务、在更外层装配，
+// 故用 setter 注入而不是构造参数（与 AgentAuthService.SetMonitor 同一模式）。
+func (h *AssetHandler) SetSettings(settings *service.SettingService) {
+	if h != nil && h.assets != nil {
+		h.assets.SetSettings(settings)
+	}
+}
+
 // NewAssetHandler 构造处理器。
 func NewAssetHandler(assets *service.AssetService) *AssetHandler {
 	return &AssetHandler{assets: assets}

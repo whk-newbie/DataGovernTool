@@ -40,6 +40,8 @@ type Options struct {
 	DispatchTemplateHandler *handler.DispatchTemplateHandler
 	// ExportApprovalHandler 提供导出审批（20 §4.2）。
 	ExportApprovalHandler *handler.ExportApprovalHandler
+	// SettingHandler 提供平台配置（19 §二 setting:manage）。
+	SettingHandler *handler.SettingHandler
 	// AgentHandler 提供机器面接口（M3）。
 	AgentHandler *handler.AgentHandler
 	// AgentAuth 为机器面提供凭证解析（M3）。
@@ -243,6 +245,14 @@ func New(opts Options) *gin.Engine {
 		taskGroup := apiV1.Group("", middleware.AuthMiddleware(opts.Auth))
 		taskGroup.POST("/tasks/dispatch", middleware.RequirePermission("task:dispatch"), opts.TaskHandler.Dispatch)
 		taskGroup.GET("/workflows", middleware.RequirePermission("workflow:view"), opts.TaskHandler.ListWorkflows)
+
+		// 平台配置（19 §二）：管理页需 setting:manage；策略快照对登录用户开放。
+		if opts.SettingHandler != nil {
+			settingGroup := apiV1.Group("/settings", middleware.AuthMiddleware(opts.Auth))
+			settingGroup.GET("", middleware.RequirePermission("setting:manage"), opts.SettingHandler.List)
+			settingGroup.PUT("", middleware.RequirePermission("setting:manage"), opts.SettingHandler.Update)
+			settingGroup.GET("/policies", opts.SettingHandler.Policies)
+		}
 
 		// 导出审批（20 §4.2）：提交/撤回只需登录（审批不授予导出权限），决策需 export:approve。
 		if opts.ExportApprovalHandler != nil {
