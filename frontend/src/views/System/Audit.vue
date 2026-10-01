@@ -30,6 +30,8 @@ import {
   objectChangeSummary,
   objectTypeLabel,
 } from '@/views/System/audit'
+import { usePagination } from '@/composables/usePagination'
+import ListPagination from '@/components/ListPagination.vue'
 
 const route = useRoute()
 /** 当前标签页（支持 `?tab=objects` 深链，便于从规则页跳过来）。 */
@@ -38,6 +40,9 @@ const activeTab = ref(String(route.query.tab ?? 'logs'))
 const logsLoading = ref(false)
 const logs = ref<AuditLog[]>([])
 const logsTotal = ref(0)
+// 两个列表各自独立的分页状态（操作审计 / 对象变更），均记忆每页条数。
+const logPager = usePagination('audit-logs')
+const changePager = usePagination('audit-object-changes')
 const logQuery = reactive({
   action: '',
   username: '',
@@ -45,8 +50,6 @@ const logQuery = reactive({
   actionResult: '',
   traceId: '',
   range: [] as string[],
-  page: 1,
-  pageSize: 20,
 })
 
 const changesLoading = ref(false)
@@ -58,8 +61,6 @@ const changeQuery = reactive({
   action: '',
   username: '',
   range: [] as string[],
-  page: 1,
-  pageSize: 20,
 })
 
 /** 对象类型下拉（与审计/权限口径一致）。 */
@@ -88,11 +89,13 @@ async function loadLogs(): Promise<void> {
       action_result: logQuery.actionResult || undefined,
       trace_id: logQuery.traceId || undefined,
       ...rangeParams(logQuery.range),
-      page: logQuery.page,
-      page_size: logQuery.pageSize,
+
+      page: logPager.page.value,
+      page_size: logPager.pageSize.value,
     })
     logs.value = result.items ?? []
     logsTotal.value = result.total ?? 0
+    logPager.setTotal(logsTotal.value)
   } catch (error) {
     ElMessage.error((error as ApiError).message)
   } finally {
@@ -110,11 +113,13 @@ async function loadChanges(): Promise<void> {
       action: changeQuery.action || undefined,
       username: changeQuery.username || undefined,
       ...rangeParams(changeQuery.range),
-      page: changeQuery.page,
-      page_size: changeQuery.pageSize,
+
+      page: changePager.page.value,
+      page_size: changePager.pageSize.value,
     })
     changes.value = result.items ?? []
     changesTotal.value = result.total ?? 0
+    changePager.setTotal(changesTotal.value)
   } catch (error) {
     ElMessage.error((error as ApiError).message)
   } finally {
@@ -125,7 +130,7 @@ async function loadChanges(): Promise<void> {
 /** 应用快捷筛选（清空时间与追踪号，避免"以为没数据"）。 */
 function applyPreset(action: string): void {
   logQuery.action = action
-  logQuery.page = 1
+  logPager.resetToFirstPage()
   void loadLogs()
 }
 
@@ -292,15 +297,14 @@ onMounted(() => {
             <el-table-column prop="error_message" label="错误信息" min-width="160" />
           </el-table>
 
-          <el-pagination
-            v-model:current-page="logQuery.page"
-            v-model:page-size="logQuery.pageSize"
-            class="audit__pager"
-            layout="total, sizes, prev, pager, next"
+          <ListPagination
             :total="logsTotal"
-            :page-sizes="[20, 50, 100]"
-            @current-change="loadLogs"
-            @size-change="loadLogs"
+            :page="logPager.page.value"
+            :page-size="logPager.pageSize.value"
+            :disabled="logsLoading"
+            @update:page="logPager.onPageChange"
+            @update:page-size="logPager.onSizeChange"
+            @change="loadLogs()"
           />
         </el-tab-pane>
 
@@ -397,15 +401,14 @@ onMounted(() => {
             </el-table-column>
           </el-table>
 
-          <el-pagination
-            v-model:current-page="changeQuery.page"
-            v-model:page-size="changeQuery.pageSize"
-            class="audit__pager"
-            layout="total, sizes, prev, pager, next"
+          <ListPagination
             :total="changesTotal"
-            :page-sizes="[20, 50, 100]"
-            @current-change="loadChanges"
-            @size-change="loadChanges"
+            :page="changePager.page.value"
+            :page-size="changePager.pageSize.value"
+            :disabled="changesLoading"
+            @update:page="changePager.onPageChange"
+            @update:page-size="changePager.onSizeChange"
+            @change="loadChanges()"
           />
         </el-tab-pane>
       </el-tabs>
