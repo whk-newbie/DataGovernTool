@@ -5,7 +5,7 @@
 - **后端**：Go 1.25+ / Gin / PostgreSQL 15 / Redis / MongoDB / RabbitMQ（`backend/`）
 - **前端**：Vue 3 + Vite + Element Plus + Pinia + Vue Router（`frontend/`，M7 基座已落地：登录/权限守卫/菜单/401 静默刷新）
 - **Agent**：Python 多进程运行时（`agent/`，M8 启动）
-- **部署**：Docker Compose / K8s（`deploy/`）；**数据库（PG/Redis/Mongo）同样容器化**，不依赖宿主安装
+- **部署**：Docker Compose（`deploy/docker-compose.{dev,prod}.yml`；不使用 K8s）；**数据库（PG/Redis/Mongo）同样容器化**，不依赖宿主安装
 
 ## 开发规约
 

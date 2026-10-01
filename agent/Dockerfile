@@ -2,10 +2,10 @@
 #
 # 设计要点：
 #   - **只用标准库**：Agent 无第三方依赖，故无需 pip install，镜像可离线构建（24 §四）；
-#   - 非 root 运行（uid 65532，与 K8s securityContext runAsUser 一致），HOME 指向可写目录
+#   - 非 root 运行（uid 65532，与 compose 的 user 约定一致），HOME 指向可写目录
 #     （spool 默认落在 $HOME/.dgp-agent/spool，11 §十二 本地兜底）；
 #   - 不暴露端口：Agent 只**出站**调用 /agent/v1/*（16 §五），探针用命令式 doctor；
-#   - 证书目录 /etc/dgp/certs 由 K8s Secret/cert-manager 挂载（mTLS 客户端证书），
+#   - 证书目录 /etc/dgp/certs 由挂载的 secret 卷提供（mTLS 客户端证书），
 #     镜像内不含任何凭证（16 §4.1：磁盘不落明文凭证）。
 #
 # 构建：docker build -f agent/Dockerfile -t dgp-agent:dev agent/
@@ -28,7 +28,7 @@ WORKDIR /app
 # 仅拷贝运行时需要的包与脚本；tests/ 与 scripts/ 不进镜像。
 COPY dgp_agent/ /app/dgp_agent/
 
-# 非 root 用户（uid/gid 与 K8s securityContext 对齐；65532 常见于 distroless 约定）。
+# 非 root 用户（uid/gid 65532：与 compose `user:` 约定对齐，便于只读根文件系统下运行）。
 RUN groupadd --gid 65532 dgp \
     && useradd --uid 65532 --gid 65532 --create-home --home-dir /home/dgp --shell /usr/sbin/nologin dgp \
     && mkdir -p /etc/dgp/certs /home/dgp/.dgp-agent/spool \
