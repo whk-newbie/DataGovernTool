@@ -23,14 +23,14 @@ func (r *QcRepository) FindRuleVersion(ctx context.Context, tx pgx.Tx, ruleVersi
 		SELECT id, COALESCE(tenant_id, 0), rule_code, rule_name, version, rule_type,
 		       COALESCE(target_field_code, ''), rule_config, COALESCE(error_message_template, ''),
 		       severity, COALESCE(category, ''), COALESCE(score_deduction, 0), COALESCE(remediation_strategy, ''),
-		       status, needs_verify, published_at, COALESCE(updated_by, '')
+		       status, needs_verify, is_enabled, published_at, COALESCE(updated_by, '')
 		FROM qc_rule_versions WHERE id = $1`
 	var rule entity.QcRuleVersion
 	err := tx.QueryRow(ctx, query, ruleVersionID).Scan(
 		&rule.ID, &rule.TenantID, &rule.RuleCode, &rule.RuleName, &rule.Version, &rule.RuleType,
 		&rule.TargetFieldCode, &rule.RuleConfig, &rule.ErrorMessageTemplate, &rule.Severity,
 		&rule.Category, &rule.ScoreDeduction, &rule.RemediationStrategy, &rule.Status,
-		&rule.NeedsVerify, &rule.PublishedAt, &rule.UpdatedBy)
+		&rule.NeedsVerify, &rule.IsEnabled, &rule.PublishedAt, &rule.UpdatedBy)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -63,12 +63,12 @@ func (r *QcRepository) FindTemplateVersion(ctx context.Context, tx pgx.Tx, templ
 // FindRuleGroupVersion 读取规则组版本。
 func (r *QcRepository) FindRuleGroupVersion(ctx context.Context, tx pgx.Tx, groupVersionID int64) (*entity.QcRuleGroupVersion, error) {
 	const query = `
-		SELECT id, COALESCE(tenant_id, 0), group_code, group_name, version, status, needs_verify
+		SELECT id, COALESCE(tenant_id, 0), group_code, group_name, version, status, needs_verify, is_enabled
 		FROM qc_rule_group_versions WHERE id = $1`
 	var group entity.QcRuleGroupVersion
 	err := tx.QueryRow(ctx, query, groupVersionID).Scan(
 		&group.ID, &group.TenantID, &group.GroupCode, &group.GroupName, &group.Version,
-		&group.Status, &group.NeedsVerify)
+		&group.Status, &group.NeedsVerify, &group.IsEnabled)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}

@@ -11,6 +11,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import {
+  setRuleGroupEnabled,
   createRuleGroup,
   deleteRuleGroup,
   listRuleGroupMembers,
@@ -254,6 +255,23 @@ async function removeGroup(row: {
   }
 }
 
+/**
+ * 切换启用开关（000019）：以后端返回值为准回写；失败回滚行状态并提示，
+ * 避免"界面显示已停用、实际仍在执行"的错觉。
+ */
+async function toggleEnabled(row: RuleGroupVersion, next: boolean): Promise<void> {
+  try {
+    const updated = await setRuleGroupEnabled(row.rule_group_version_id, next)
+    row.is_enabled = updated.is_enabled ?? next
+    ElMessage.success(
+      updated.is_enabled ? '规则组已启用' : '规则组已停用（不参与执行，版本状态不变）',
+    )
+  } catch (error) {
+    row.is_enabled = !next
+    ElMessage.error((error as ApiError).message)
+  }
+}
+
 onMounted(async () => {
   await load()
   // 从模板页「+ 规则组」入口跳转而来：直接弹出新建对话框，
@@ -343,6 +361,14 @@ onMounted(async () => {
           }}</template>
         </el-table-column>
         <el-table-column prop="group_score_deduction" label="组扣分" width="90" />
+        <el-table-column label="启用" width="90">
+          <template #default="{ row }">
+            <el-switch
+              :model-value="row.is_enabled !== false"
+              @change="(value: boolean) => toggleEnabled(row, value)"
+            />
+          </template>
+        </el-table-column>
         <el-table-column label="状态" width="110">
           <template #default="{ row }"><StatusTag :status="row.status" /></template>
         </el-table-column>

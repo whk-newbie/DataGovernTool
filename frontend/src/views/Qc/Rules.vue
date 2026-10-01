@@ -15,6 +15,7 @@ import { useRoute, useRouter } from 'vue-router'
 
 import {
   createRule,
+  setRuleEnabled,
   deleteRule,
   listRules,
   RULE_SEVERITIES,
@@ -410,6 +411,23 @@ function openRule(rule: RuleVersion): void {
   void router.push(`/qc/rules/${encodeURIComponent(rule.rule_code)}`)
 }
 
+/**
+ * 切换启用开关（000019）。
+ *
+ * 以**后端返回值**为准回写行状态：失败时行状态保持原样（等价于回滚），
+ * 否则会出现"界面显示已停用、实际仍在跑"的错觉。
+ */
+async function toggleEnabled(row: RuleVersion, next: boolean): Promise<void> {
+  try {
+    const updated = await setRuleEnabled(row.rule_version_id, next)
+    row.is_enabled = updated.is_enabled ?? next
+    ElMessage.success(updated.is_enabled ? '规则已启用' : '规则已停用（不参与执行，版本状态不变）')
+  } catch (error) {
+    row.is_enabled = !next
+    ElMessage.error((error as ApiError).message)
+  }
+}
+
 onMounted(async () => {
   await load()
   // 从规则组/模板页的「+规则」入口跳转而来：直接弹出新建对话框，
@@ -508,6 +526,15 @@ onMounted(async () => {
       <el-table-column prop="target_field_code" label="目标字段" width="130" />
       <el-table-column label="严重度" width="100">
         <template #default="{ row }">{{ enumLabel(SEVERITY_LABELS, row.severity) }}</template>
+      </el-table-column>
+      <el-table-column label="启用" width="90">
+        <template #default="{ row }">
+          <el-switch
+            :model-value="row.is_enabled !== false"
+            :disabled="!canEdit"
+            @change="(value: boolean) => toggleEnabled(row, value)"
+          />
+        </template>
       </el-table-column>
       <el-table-column label="状态" width="110">
         <template #default="{ row }"><StatusTag :status="row.status" /></template>

@@ -37,6 +37,8 @@ export interface RuleVersion {
   created_at: string
   updated_at: string
   updated_by?: string
+  /** 运行期启用开关（000019；与 status 正交，停用不改版本状态）。 */
+  is_enabled?: boolean
 }
 
 /** 模板版本视图（dto.TemplateVersionResponse）。 */
@@ -57,6 +59,8 @@ export interface TemplateVersion {
   created_at: string
   updated_at: string
   updated_by?: string
+  /** 运行期启用开关（000019；与 status 正交，停用不改版本状态）。 */
+  is_enabled?: boolean
 }
 
 /** 规则列表响应（含状态统计）。 */
@@ -221,6 +225,8 @@ export interface RuleGroupVersion {
   created_at: string
   updated_at: string
   updated_by?: string
+  /** 运行期启用开关（000019；与 status 正交，停用不改版本状态）。 */
+  is_enabled?: boolean
 }
 
 /** GET /api/v1/qc/rule-groups（需 qc_rule_group:view）。 */
@@ -438,4 +444,29 @@ export function removeTemplateMember(
   memberId: number,
 ): Promise<unknown> {
   return api.delete(`/qc/templates/${templateVersionId}/members/${memberId}`)
+}
+
+/**
+ * PATCH /api/v1/qc/rules/{id}/enabled —— 规则启用/停用（000019，需 qc_rule:edit）。
+ *
+ * 注意：**停用不改版本状态**（仍是 published），只是不参与执行；因此随时可恢复。
+ */
+export function setRuleEnabled(ruleVersionId: number, enabled: boolean): Promise<RuleVersion> {
+  return api.patch<RuleVersion>(`/qc/rules/${ruleVersionId}/enabled`, { enabled })
+}
+
+/** PATCH /api/v1/qc/rule-groups/{id}/enabled —— 规则组启用/停用（需 qc_rule_group:edit）。 */
+export function setRuleGroupEnabled(
+  ruleGroupVersionId: number,
+  enabled: boolean,
+): Promise<RuleGroupVersion> {
+  return api.patch<RuleGroupVersion>(`/qc/rule-groups/${ruleGroupVersionId}/enabled`, { enabled })
+}
+
+/** PATCH /api/v1/qc/templates/{id}/enabled —— 模板启用/停用（需 qc_template:edit）。 */
+export function setTemplateEnabled(
+  templateVersionId: number,
+  enabled: boolean,
+): Promise<TemplateVersion> {
+  return api.patch<TemplateVersion>(`/qc/templates/${templateVersionId}/enabled`, { enabled })
 }

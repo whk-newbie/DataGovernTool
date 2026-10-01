@@ -12,6 +12,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
 import {
+  setTemplateEnabled,
   createTemplate,
   deleteTemplate,
   duplicateTemplate,
@@ -179,6 +180,21 @@ async function removeTemplate(row: TemplateVersion): Promise<void> {
   }
 }
 
+/**
+ * 切换启用开关（000019）：以后端返回值为准回写；失败回滚行状态并提示，
+ * 避免"界面显示已停用、实际仍在执行"的错觉。
+ */
+async function toggleEnabled(row: TemplateVersion, next: boolean): Promise<void> {
+  try {
+    const updated = await setTemplateEnabled(row.template_version_id, next)
+    row.is_enabled = updated.is_enabled ?? next
+    ElMessage.success(updated.is_enabled ? '模板已启用' : '模板已停用（不参与执行，版本状态不变）')
+  } catch (error) {
+    row.is_enabled = !next
+    ElMessage.error((error as ApiError).message)
+  }
+}
+
 onMounted(() => load())
 </script>
 
@@ -237,6 +253,14 @@ onMounted(() => load())
       <el-table-column prop="template_name" label="模板名" min-width="160" />
       <el-table-column prop="version" label="版本" width="90" />
       <el-table-column prop="category" label="类别" width="110" />
+      <el-table-column label="启用" width="90">
+        <template #default="{ row }">
+          <el-switch
+            :model-value="row.is_enabled !== false"
+            @change="(value: boolean) => toggleEnabled(row, value)"
+          />
+        </template>
+      </el-table-column>
       <el-table-column label="状态" width="110">
         <template #default="{ row }"><StatusTag :status="row.status" /></template>
       </el-table-column>

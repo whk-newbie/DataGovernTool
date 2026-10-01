@@ -528,6 +528,8 @@ func (s *QcRunService) loadClosureRules(ctx context.Context, tx pgx.Tx, template
 	seen := map[int64]struct{}{}
 	rules := make([]entity.QcRuleVersion, 0, len(refs))
 
+	// add 收集单条规则；**未启用（000019）的规则直接跳过**——启用开关必须真正影响执行，
+	// 否则界面上"已停用"只是标记，运行结果里仍会出现它（会让人以为开关没生效）。
 	add := func(ruleID int64) error {
 		if _, ok := seen[ruleID]; ok {
 			return nil
@@ -537,6 +539,9 @@ func (s *QcRunService) loadClosureRules(ctx context.Context, tx pgx.Tx, template
 			return err
 		}
 		seen[ruleID] = struct{}{}
+		if !rule.IsEnabled {
+			return nil
+		}
 		rules = append(rules, *rule)
 		return nil
 	}
@@ -548,6 +553,14 @@ func (s *QcRunService) loadClosureRules(ctx context.Context, tx pgx.Tx, template
 			}
 		}
 		if ref.RuleGroupVersionID != nil {
+			// 规则组级停用（000019）：父级停用 → 组内规则整体不参与执行。
+			group, err := s.qc.FindRuleGroupVersion(ctx, tx, *ref.RuleGroupVersionID)
+			if err != nil {
+				return nil, err
+			}
+			if group != nil && !group.IsEnabled {
+				continue
+			}
 			members, err := s.qc.ListRuleGroupRules(ctx, tx, *ref.RuleGroupVersionID)
 			if err != nil {
 				return nil, err

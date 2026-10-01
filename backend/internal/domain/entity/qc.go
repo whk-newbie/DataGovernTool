@@ -20,8 +20,10 @@ type QcRuleVersion struct {
 	RemediationStrategy  string
 	Status               string
 	NeedsVerify          bool
-	PublishedAt          *time.Time
-	UpdatedBy            string
+	// IsEnabled 运行期启用开关（000019；停用后该规则不参与执行）。
+	IsEnabled   bool
+	PublishedAt *time.Time
+	UpdatedBy   string
 }
 
 // SQLTemplate 从 rule_config 中取 SQL 模板（custom_sql 规则）。
@@ -46,6 +48,8 @@ type QcRuleGroupVersion struct {
 	Version     string
 	Status      string
 	NeedsVerify bool
+	// IsEnabled 运行期启用开关（000019；停用后组内规则整体不参与执行）。
+	IsEnabled bool
 }
 
 // QcTemplateVersion 是质控模板版本（02 §5.4）。
