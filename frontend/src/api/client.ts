@@ -10,6 +10,8 @@ import axios, { AxiosError, type AxiosInstance, type AxiosRequestConfig } from '
 
 import { refreshAccessToken } from '@/api/refresh'
 import { ApiError, type ApiEnvelope } from '@/types/api'
+import { useAuthStore } from '@/stores/auth'
+import { targetTenantHeader, useTenantStore } from '@/stores/tenant'
 import { clearTokens, readAccessToken } from '@/utils/token'
 
 /** 与后端 middleware.HeaderTraceID 保持一致。 */
@@ -36,6 +38,16 @@ export const rootHttp: AxiosInstance = axios.create({
 })
 
 for (const instance of [http, rootHttp]) {
+  /** 目标租户头（懒引用 store，避免初始化顺序问题）。 */
+  const currentTargetTenantHeader = (): Record<string, string> => {
+    try {
+      // 动态 import 会异步化拦截器，故此处同步取已初始化的 store 实例。
+      return targetTenantHeader(useAuthStore().isPlatformAdmin, useTenantStore().targetTenantId)
+    } catch {
+      return {}
+    }
+  }
+
   instance.interceptors.request.use((config) => {
     config.headers.set(TRACE_ID_HEADER, newRequestId())
     // 显式 Authorization 优先：401 重放时由调用方写入刷新后的令牌，
@@ -44,6 +56,15 @@ for (const instance of [http, rootHttp]) {
     const hasExplicitAuth = Boolean(config.headers.get?.('Authorization'))
     if (token && !hasExplicitAuth && !isAuthFreeUrl(config.url)) {
       config.headers.set('Authorization', `Bearer ${token}`)
+    }
+    // 平台管理员跨租户操作（19 §4.4）：按用户选择附加目标租户头。
+    // 注意运行时**懒引用** store：client 在 Pinia 之前被 import，顶层取值会拿到未初始化的 store。
+    if (token && !isAuthFreeUrl(config.url)) {
+      for (const [name, value] of Object.entries(currentTargetTenantHeader())) {
+        if (!config.headers.get?.(name)) {
+          config.headers.set(name, value)
+        }
+      }
     }
     return config
   })

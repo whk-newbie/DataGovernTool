@@ -10,11 +10,49 @@ import { onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { fetchReadiness } from '@/api/system'
+import { listTenants, type TenantItem } from '@/api/system'
 import { useAuthStore } from '@/stores/auth'
+import { useTenantStore } from '@/stores/tenant'
 
 const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
+const tenantStore = useTenantStore()
+
+/**
+ * 目标租户选择（19 §4.4）：平台管理员跨租户操作时必须先选目标租户，
+ * 否则租户级接口会返回"请先选择目标租户"；选择结果由 tenant store 持久化并随请求带上。
+ */
+const tenantOptions = ref<Array<{ label: string; value: number }>>([])
+
+/** 载入可选租户（仅平台管理员需要）。 */
+async function loadTenants(): Promise<void> {
+  if (!authStore.isPlatformAdmin) {
+    return
+  }
+  try {
+    const page = await listTenants({ page: 1, page_size: 100 })
+    tenantOptions.value = (page.items ?? []).map((item: TenantItem) => ({
+      label: `${item.tenant_name || item.tenant_code}（#${item.tenant_id}）`,
+      value: item.tenant_id,
+    }))
+    const matched = tenantOptions.value.find((item) => item.value === tenantStore.targetTenantId)
+    if (matched) {
+      tenantStore.setTarget(matched.value, matched.label)
+    }
+  } catch {
+    tenantOptions.value = []
+  }
+}
+
+/** 切换目标租户：刷新当前页数据，让列表立刻按新租户呈现。 */
+function onTenantChange(value: number): void {
+  const matched = tenantOptions.value.find((item) => item.value === value)
+  tenantStore.setTarget(value, matched?.label ?? '')
+  ElMessage.success(`已切换到租户 ${matched?.label ?? value}`)
+  void router.replace({ query: { ...route.query } })
+  window.location.reload()
+}
 
 /** 后端就绪状态：ok 表示全部依赖可用。 */
 const readyState = ref<'unknown' | 'ok' | 'degraded'>('unknown')
@@ -36,7 +74,10 @@ async function handleLogout(): Promise<void> {
   await router.push({ path: '/login' })
 }
 
-onMounted(refreshReadiness)
+onMounted(() => {
+  void refreshReadiness()
+  void loadTenants()
+})
 </script>
 
 <template>
@@ -55,6 +96,30 @@ onMounted(refreshReadiness)
       </el-tag>
       <el-tag v-else type="info" effect="plain" size="small">检测中</el-tag>
 
+      <el-select
+        v-if="authStore.isPlatformAdmin"
+        :model-value="tenantStore.targetTenantId"
+        placeholder="选择目标租户"
+        size="small"
+        filterable
+        style="width: 200px"
+        @change="onTenantChange"
+      >
+        <el-option
+          v-for="item in tenantOptions"
+          :key="item.value"
+          :label="item.label"
+          :value="item.value"
+        />
+      </el-select>
+      <el-tag
+        v-if="authStore.isPlatformAdmin && !tenantStore.hasTarget"
+        type="warning"
+        effect="plain"
+        size="small"
+      >
+        未选租户：租户级操作会被拒绝
+      </el-tag>
       <el-tag v-if="authStore.tenant" type="info" effect="plain" size="small">
         {{ authStore.tenant.display_name || authStore.tenant.name }}
       </el-tag>

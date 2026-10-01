@@ -6,6 +6,7 @@
  */
 import { api, rootHttp, toApiError } from '@/api/client'
 import type { ApiEnvelope, HealthReport } from '@/types/api'
+import type { PageResult } from '@/types/api'
 
 /** 业务探活：返回 "pong" 表示 API 路由可达。 */
 export function ping(): Promise<string> {
@@ -50,4 +51,24 @@ function toReport(envelope: ApiEnvelope<Record<string, unknown>>, ready: boolean
     version: typeof data.version === 'string' ? data.version : undefined,
     details: dependencies,
   }
+}
+
+/** 租户列表项（dto.TenantResponse）。 */
+export interface TenantItem {
+  tenant_id: number
+  tenant_code: string
+  tenant_name: string
+  status?: string
+}
+
+/**
+ * GET /api/v1/system/tenants（需 system:tenant.manage）——平台管理员选择目标租户用。
+ *
+ * 注意路径前缀是 `/system`（系统管理组），不是 `/tenants`：实测写错会得到 404，
+ * 而 404 与"权限不足"在界面上表现相似（都是下拉为空），故在此写明。
+ */
+export function listTenants(
+  query: { page?: number; page_size?: number } = {},
+): Promise<PageResult<TenantItem>> {
+  return api.get<PageResult<TenantItem>>('/system/tenants', { ...query })
 }

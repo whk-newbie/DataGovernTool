@@ -1,29 +1,75 @@
 /**
- * 租户与组织范围状态（15 §多租户、19 §数据范围）。
+ * 目标租户选择（19 §4.4 权限层级：平台管理员跨租户操作）。
  *
- * M0 仅保存当前租户与可选组织范围，用于请求头与列表过滤；
- * 多租户切换与 RLS 联调在 M1/M2 落地。
+ * 背景：平台管理员（sysadmin）的会话是**平台范围**（TenantID=0），而绝大多数接口是租户级操作
+ * （写 `tenant_id` 外键）。后端约定用请求头 `X-Dgp-Tenant` 指定目标租户；本 store 负责：
+ *   1. 记住平台管理员选择的目标租户（localStorage，刷新/重登后仍生效）；
+ *   2. 供 API 客户端在**平台管理员**的请求上自动附加该请求头（普通租户账号不受影响）；
+ *   3. 提供"未选择"状态给界面提示（未选择时租户级操作会被后端拒绝并给出指引）。
  */
-import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
+import { defineStore } from 'pinia'
+
+const STORAGE_KEY = 'dgp:target-tenant'
+
+/** 读取记忆的目标租户（非法值回落 0 = 未选择）。 */
+function readStored(): number {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) {
+      return 0
+    }
+    const value = Number(window.localStorage.getItem(STORAGE_KEY))
+    return Number.isFinite(value) && value > 0 ? value : 0
+  } catch {
+    return 0
+  }
+}
 
 export const useTenantStore = defineStore('tenant', () => {
-  const tenantId = ref<string>('')
-  const orgUnitIds = ref<string[]>([])
+  const targetTenantId = ref<number>(readStored())
+  /** 目标租户名称（仅用于界面展示，来自最近的租户列表/接口回显）。 */
+  const targetTenantName = ref<string>('')
 
-  /** 是否已选择租户。 */
-  const hasTenant = computed(() => tenantId.value !== '')
+  const hasTarget = computed(() => targetTenantId.value > 0)
 
-  /** 设置当前租户并重置组织范围。 */
-  function setTenant(value: string): void {
-    tenantId.value = value
-    orgUnitIds.value = []
+  /** 设置目标租户（写记忆）。 */
+  function setTarget(tenantId: number, tenantName = ''): void {
+    targetTenantId.value = tenantId > 0 ? tenantId : 0
+    targetTenantName.value = tenantId > 0 ? tenantName : ''
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        if (tenantId > 0) {
+          window.localStorage.setItem(STORAGE_KEY, String(tenantId))
+        } else {
+          window.localStorage.removeItem(STORAGE_KEY)
+        }
+      }
+    } catch {
+      // 隐私模式/存储不可用：仅内存生效，不影响功能
+    }
   }
 
-  /** 设置组织数据范围（空数组表示不限制到具体组织）。 */
-  function setOrgUnits(values: string[]): void {
-    orgUnitIds.value = values
+  /** 清空（退出登录时调用，避免下一个账号继承租户选择）。 */
+  function clear(): void {
+    setTarget(0)
   }
 
-  return { tenantId, orgUnitIds, hasTenant, setTenant, setOrgUnits }
+  return { targetTenantId, targetTenantName, hasTarget, setTarget, clear }
 })
+
+/**
+ * 计算某次请求应附加的目标租户头（供 API 客户端拦截器调用）。
+ *
+ * 只在**平台管理员**且已选择目标租户时附加：
+ *   - 租户账号带上该头反而会被后端按"越权指定他人租户"拒绝（403），必须不附加；
+ *   - 平台管理员未选择时不附加，由后端返回"请先选择目标租户"的可操作提示。
+ */
+export function targetTenantHeader(
+  isPlatformAdmin: boolean,
+  tenantId: number,
+): Record<string, string> {
+  if (!isPlatformAdmin || tenantId <= 0) {
+    return {}
+  }
+  return { 'X-Dgp-Tenant': String(tenantId) }
+}
