@@ -136,6 +136,11 @@ const form = reactive({
   paramPattern: '',
   paramListText: '',
   paramSql: '',
+  // ---- 前提条件（guard，可选）：满足条件才校验目标字段（不满足的行不参与判定）----
+  guardEnabled: false,
+  guardField: '',
+  guardOperator: 'is_not_empty',
+  guardValuesText: '',
 })
 
 /** 当前类型需要哪些参数控件。 */
@@ -184,6 +189,22 @@ async function onAssetChange(assetCode: string): Promise<void> {
 
 /** 按类型组装结构化参数（后端负责翻译成规范 rule_config）。 */
 function buildParams(): Record<string, unknown> {
+  const params = buildBaseParams()
+  if (form.guardEnabled && form.guardField) {
+    params.guard = {
+      field: form.guardField,
+      operator: form.guardOperator,
+      values: form.guardValuesText
+        .split('\n')
+        .map((item) => item.trim())
+        .filter((item) => item !== ''),
+    }
+  }
+  return params
+}
+
+/** 按规则类型组装基础参数（不含 guard）。 */
+function buildBaseParams(): Record<string, unknown> {
   const lines = form.paramListText
     .split('\n')
     .map((item) => item.trim())
@@ -273,6 +294,12 @@ async function openEdit(row: RuleVersion): Promise<void> {
     paramSql: typeof config.sql === 'string' ? config.sql : '',
   })
   form.paramPattern = typeof config.pattern === 'string' ? config.pattern : ''
+  const guard = (config.guard ?? null) as Record<string, unknown> | null
+  form.guardEnabled = Boolean(guard)
+  form.guardField = guard && typeof guard.field === 'string' ? guard.field : ''
+  form.guardOperator = guard && typeof guard.operator === 'string' ? guard.operator : 'is_not_empty'
+  form.guardValuesText =
+    guard && Array.isArray(guard.values) ? (guard.values as string[]).join('\n') : ''
   dialog.editingID = row.rule_version_id
   dialog.visible = true
 }
@@ -311,6 +338,17 @@ async function save(): Promise<void> {
   ) {
     ElMessage.warning('请至少填写一个值（每行一个）')
     return
+  }
+  if (form.guardEnabled) {
+    if (!form.guardField) {
+      ElMessage.warning('已启用前提条件，请选择触发字段')
+      return
+    }
+    const needsValue = !['is_not_empty', 'is_empty'].includes(form.guardOperator)
+    if (needsValue && !form.guardValuesText.trim()) {
+      ElMessage.warning('该触发运算符需要填写触发值（每行一个）')
+      return
+    }
   }
   const payload: SaveRuleInput = {
     rule_name: form.ruleName.trim(),
@@ -489,24 +527,24 @@ onMounted(async () => {
         <template #default="{ row }">
           <div class="rules__row-actions">
             <el-button link type="primary" size="small" @click.stop="openRule(row)">详情</el-button>
-          <el-button
-            v-if="row.status === 'draft'"
-            link
-            type="primary"
-            size="small"
-            :icon="Edit"
-            :disabled="!canEdit"
-            @click.stop="openEdit(row)"
-            >编辑</el-button
-          >
-          <el-button
-            v-if="row.status === 'draft'"
-            link
-            type="danger"
-            size="small"
-            :icon="Delete"
-            :disabled="!canEdit"
-            @click.stop="remove(row)"
+            <el-button
+              v-if="row.status === 'draft'"
+              link
+              type="primary"
+              size="small"
+              :icon="Edit"
+              :disabled="!canEdit"
+              @click.stop="openEdit(row)"
+              >编辑</el-button
+            >
+            <el-button
+              v-if="row.status === 'draft'"
+              link
+              type="danger"
+              size="small"
+              :icon="Delete"
+              :disabled="!canEdit"
+              @click.stop="remove(row)"
               >删除</el-button
             >
           </div>
@@ -655,6 +693,51 @@ onMounted(async () => {
       <el-form-item v-else label="参数">
         <span class="rules__muted">该类型无需额外参数。</span>
       </el-form-item>
+
+      <!-- 前提条件（guard）：满足条件才校验目标字段；不满足的行不参与判定（05 号编译器口径） -->
+      <el-form-item label="前提条件">
+        <el-switch v-model="form.guardEnabled" active-text="启用（满足条件才校验）" />
+      </el-form-item>
+      <template v-if="form.guardEnabled">
+        <el-form-item label="触发字段" required>
+          <el-select
+            v-model="form.guardField"
+            filterable
+            placeholder="选择触发字段"
+            style="width: 100%"
+          >
+            <el-option
+              v-for="item in fieldOptions"
+              :key="item.value"
+              :label="item.label"
+              :value="item.value"
+            />
+          </el-select>
+          <div class="rules__muted">触发字段与目标字段同表（当前所选资产）。</div>
+        </el-form-item>
+        <el-form-item label="触发运算符" required>
+          <el-select v-model="form.guardOperator" style="width: 100%">
+            <el-option label="不为空" value="is_not_empty" />
+            <el-option label="为空" value="is_empty" />
+            <el-option label="包含" value="contains" />
+            <el-option label="不包含" value="not_contains" />
+            <el-option label="等于" value="eq" />
+            <el-option label="不等于" value="ne" />
+          </el-select>
+        </el-form-item>
+        <el-form-item
+          v-if="!['is_not_empty', 'is_empty'].includes(form.guardOperator)"
+          label="触发值"
+          required
+        >
+          <el-input
+            v-model="form.guardValuesText"
+            type="textarea"
+            :rows="3"
+            placeholder="每行一个值（包含/不包含支持多值）"
+          />
+        </el-form-item>
+      </template>
 
       <el-form-item label="失败提示">
         <el-input v-model="form.errorMessageTemplate" placeholder="如 身份证号格式不正确" />

@@ -898,6 +898,24 @@ func translateRuleConfig(businessType, field string, params map[string]any) (can
 		return out
 	}
 
+	// 前提条件（guard）：所有内置类型通用，原样透传到 rule_config.guard，
+	// 由编译器生成 WHERE 前置条件（不满足的行不参与判定，见 qc_rule_sql.go 文件头）。
+	// 这里只做结构校验，避免"界面填了但没生效"。
+	if raw, ok := params["guard"]; ok && raw != nil {
+		guardMap, isMap := raw.(map[string]any)
+		if !isMap {
+			return canonicalRuleConfig{}, apperr.New(apperr.CodeCommonInvalidArgument,
+				"guard（前提条件）必须是对象：{field, operator, values}")
+		}
+		guardField := strings.TrimSpace(fmt.Sprintf("%v", guardMap["field"]))
+		if guardField == "" || guardField == "<nil>" {
+			return canonicalRuleConfig{}, apperr.New(apperr.CodeCommonInvalidArgument,
+				"guard 需指定触发字段 field")
+		}
+		delete(params, "guard") // 避免下面各分支把它当普通参数处理
+		config["guard"] = guardMap
+	}
+
 	switch kind {
 	case "required", "not_empty", "not_null":
 		config["allow_empty"] = boolParam("allow_empty")

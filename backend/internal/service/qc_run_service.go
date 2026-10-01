@@ -733,25 +733,9 @@ func (s *QcRunService) writeRunAudit(ctx context.Context, input RunQcInput, temp
 	s.audit.RecordAsync(ctx, entry)
 }
 
-// ruleSQL 返回规则的可编译 SQL（custom_sql 直用；内置类型由模板生成）。
+// ruleSQL 返回规则的可编译 SQL（05 §四；实现见 qc_rule_sql.go）。
 func ruleSQL(rule entity.QcRuleVersion) (string, error) {
-	switch rule.RuleType {
-	case "custom_sql":
-		template := rule.SQLTemplate()
-		if strings.TrimSpace(template) == "" {
-			return "", fmt.Errorf("custom_sql 规则 %s 缺少 rule_config.sql_template", rule.RuleCode)
-		}
-		return template, nil
-	case "not_null":
-		if rule.TargetFieldCode == "" {
-			return "", fmt.Errorf("not_null 规则 %s 缺少 target_field_code", rule.RuleCode)
-		}
-		return fmt.Sprintf(`SELECT id AS record_id, '%s' AS field_code, CAST(%s AS TEXT) AS field_value,
-       '字段为空' AS row_msg
-FROM {{asset:any_asset}} WHERE %s IS NULL`, rule.TargetFieldCode, rule.TargetFieldCode, rule.TargetFieldCode), nil
-	default:
-		return "", fmt.Errorf("规则类型 %s 暂未实现（M4 后续版本补齐内置规则生成器）", rule.RuleType)
-	}
+	return buildRuleSQL(rule)
 }
 
 // renderMessage 渲染错误信息模板（{field} / {value} 占位）。
