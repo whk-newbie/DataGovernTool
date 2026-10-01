@@ -8,7 +8,7 @@
  */
 import { Refresh, Search } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
 import { listIssues, QC_ISSUE_STATUSES, QC_SEVERITIES, type QcIssueBrief } from '@/api/qc'
@@ -17,25 +17,41 @@ import StatusTag from '@/components/StatusTag.vue'
 import { enumLabel, ISSUE_STATUS_LABELS, SEVERITY_LABELS } from '@/utils/enums'
 import { formatDateTime } from '@/utils/format'
 import type { ApiError } from '@/types/api'
+import { usePagination } from '@/composables/usePagination'
+import ListPagination from '@/components/ListPagination.vue'
 
 const router = useRouter()
 
 const issues = ref<QcIssueBrief[]>([])
 const total = ref(0)
+/** 是否处于筛选状态（决定空态文案）。 */
+const hasFilter = computed(() =>
+  Boolean(filters.runId || filters.assetCode || filters.status || filters.severity),
+)
+
+/** 重置：清空筛选并回到第 1 页。 */
+function resetFilters(): void {
+  filters.runId = undefined
+  filters.assetCode = ''
+  filters.status = ''
+  filters.severity = ''
+  pager.resetToFirstPage()
+  void load()
+}
 const loading = ref(false)
+// 分页状态统一由 usePagination 管理（默认 20、记忆、越界钳制）。
+const pager = usePagination('qc-issues')
 const filters = reactive({
   runId: undefined as number | undefined,
   assetCode: '',
   status: '',
   severity: '',
-  page: 1,
-  pageSize: 20,
 })
 
 /** 检索问题。 */
 async function load(resetPage = false): Promise<void> {
   if (resetPage) {
-    filters.page = 1
+    pager.resetToFirstPage()
   }
   loading.value = true
   try {
@@ -44,11 +60,12 @@ async function load(resetPage = false): Promise<void> {
       asset_code: filters.assetCode || undefined,
       status: filters.status || undefined,
       severity: filters.severity || undefined,
-      page: filters.page,
-      page_size: filters.pageSize,
+      page: pager.page.value,
+      page_size: pager.pageSize.value,
     })
     issues.value = result.items ?? []
     total.value = result.total ?? 0
+    pager.setTotal(total.value)
   } catch (error) {
     const apiError = error as ApiError
     ElMessage.error(
@@ -72,7 +89,8 @@ onMounted(() => load())
     <template #header>
       <div class="issues__header">
         <span>质控问题</span>
-        <el-button size="small" :icon="Refresh" :loading="loading" @click="load()">刷新</el-button>
+        <el-button size="small" :icon="Refresh" :loading="loading" @click="load()">刷新</el-button
+        ><el-button size="small" :disabled="!hasFilter" @click="resetFilters">重置</el-button>
       </div>
     </template>
 
@@ -120,7 +138,13 @@ onMounted(() => load())
       </el-form-item>
     </el-form>
 
-    <el-table v-loading="loading" :data="issues" stripe @row-click="openRun">
+    <el-table
+      v-loading="loading"
+      :data="issues"
+      stripe
+      @row-click="openRun"
+      :empty-text="hasFilter ? '没有符合筛选条件的问题，可点「重置」清空条件' : '暂无质控问题'"
+    >
       <el-table-column prop="issue_no" label="问题号" min-width="200" />
       <el-table-column prop="asset_code" label="资产" min-width="150" />
       <el-table-column prop="record_id" label="记录" width="100" />
@@ -142,13 +166,14 @@ onMounted(() => load())
       </el-table-column>
     </el-table>
 
-    <el-pagination
-      v-model:current-page="filters.page"
-      :page-size="filters.pageSize"
+    <ListPagination
       :total="total"
-      layout="total, prev, pager, next"
-      class="issues__pager"
-      @current-change="load()"
+      :page="pager.page.value"
+      :page-size="pager.pageSize.value"
+      :disabled="loading"
+      @update:page="pager.onPageChange"
+      @update:page-size="pager.onSizeChange"
+      @change="load()"
     />
   </el-card>
 </template>
