@@ -123,6 +123,13 @@ func scopeFromContext(c *gin.Context) (database.Scope, bool) {
 		return database.Scope{}, false
 	}
 	if claims.IsPlatformAdmin {
+		// 平台管理员选择目标租户后按该租户操作（19 §4.4）：这样**所有**租户级入口
+		// （读与写、含用显式 scopeFromContext 样板的那批）都自动落到目标租户，
+		// 不需要逐个 handler 改——逐个改正是上一轮失败的原因（样板不一致、容易漏）。
+		// 未选择目标租户时保持原有平台范围语义（跨租户只读浏览）。
+		if tenantID, _, _, err := middleware.ResolveTenant(c); err == nil && tenantID > 0 {
+			return database.TenantScope(tenantID, claims.OrgUnitScopes...), true
+		}
 		return database.PlatformScope(), true
 	}
 	return database.Scope{TenantID: claims.TenantID, OrgUnitIDs: claims.OrgUnitScopes}, true
