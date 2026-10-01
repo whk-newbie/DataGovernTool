@@ -48,12 +48,39 @@ const router = useRouter()
 const route = useRoute()
 
 /**
+ * 嵌入式用法（业务方 2026-10-02：模板页「+ 规则」应就地弹窗，不跳页）。
+ *
+ * 设计取舍：不把规则表单再抄一份到模板页，而是让模板页把这个页面当**组件**放进对话框，
+ * 传入锁定的模板（并可指定规则组）。这样规则表单/参数/校验**始终只有一份实现**。
+ * embedded 为 true 时本页不渲染列表与工具栏，只负责弹出新建对话框。
+ */
+const embeddedProps = defineProps<{
+  /** 嵌入式：锁定的归属模板。 */
+  embeddedTemplateId?: number
+  /** 嵌入式：锁定的归属规则组（可选）。 */
+  embeddedRuleGroupId?: number
+}>()
+const embedded = computed(
+  () =>
+    Number(embeddedProps.embeddedTemplateId ?? 0) > 0 ||
+    Number(embeddedProps.embeddedRuleGroupId ?? 0) > 0,
+)
+
+/**
  * 模板/规则组上下文（`/qc/rules?template_version_id=X&rule_group_version_id=Y`）：
  * 从模板页点"新增规则"进来时，父级链自动填好并锁定——严格父子模型下，
  * 让用户重新选一遍父级既啰嗦又容易选错。
  */
-const contextTemplateId = computed(() => Number(route.query.template_version_id ?? 0))
-const contextGroupId = computed(() => Number(route.query.rule_group_version_id ?? 0))
+const contextTemplateId = computed(() =>
+  embedded
+    ? Number(embeddedProps.embeddedTemplateId ?? 0)
+    : Number(route.query.template_version_id ?? 0),
+)
+const contextGroupId = computed(() =>
+  embedded
+    ? Number(embeddedProps.embeddedRuleGroupId ?? 0)
+    : Number(route.query.rule_group_version_id ?? 0),
+)
 const authStore = useAuthStore()
 /** 写权限（19 §二）：无权限时按钮置灰，避免点了才报错。 */
 const canCreate = computed(() => authStore.hasPermission('qc_rule:create'))
@@ -429,6 +456,11 @@ async function toggleEnabled(row: RuleVersion, next: boolean): Promise<void> {
 }
 
 onMounted(async () => {
+  if (embedded) {
+    // 嵌入式：不需要列表数据，直接弹出新建对话框（父级由 props 锁定）。
+    await openCreate()
+    return
+  }
   await load()
   // 从规则组/模板页的「+规则」入口跳转而来：直接弹出新建对话框，
   // 归属模板与规则组由 URL 上下文预填并锁定（19 §4.4 之外的父子口径见 21 §二）。
@@ -439,7 +471,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <el-card shadow="never">
+  <el-card v-if="!embedded" shadow="never">
     <template #header>
       <div class="rules__header">
         <span>质控规则（{{ total }}）</span>

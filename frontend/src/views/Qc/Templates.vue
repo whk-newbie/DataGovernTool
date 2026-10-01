@@ -9,7 +9,6 @@
 import { Refresh, Search, Plus, Edit, Delete, CopyDocument, Lock } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { computed, onMounted, reactive, ref } from 'vue'
-import { useRouter } from 'vue-router'
 
 import {
   setTemplateEnabled,
@@ -29,9 +28,11 @@ import { usePagination } from '@/composables/usePagination'
 import { useAuthStore } from '@/stores/auth'
 import type { ApiError } from '@/types/api'
 import { formatDateTime } from '@/utils/format'
+import RuleGroupFormDialog from '@/views/Qc/RuleGroupFormDialog.vue'
+import { loadGroupOptions, type Option } from '@/views/Qc/parentOptions'
+import Rules from '@/views/Qc/Rules.vue'
 
 const authStore = useAuthStore()
-const router = useRouter()
 const canEditTemplate = computed(() => authStore.hasPermission('qc_template:edit'))
 
 const templates = ref<TemplateVersion[]>([])
@@ -195,6 +196,54 @@ async function toggleEnabled(row: TemplateVersion, next: boolean): Promise<void>
   }
 }
 
+/**
+ * 「+ 规则组」就地弹窗（业务方反馈：此前是跳转到规则组页再弹窗，用户会离开当前页）。
+ * 归属模板由本页行上下文写死，不可更改。
+ */
+const groupDialogVisible = ref(false)
+const groupDialogTemplateId = ref(0)
+
+/**
+ * 「+ 规则」就地弹窗：规则必须归属某个规则组，故先在本模板的规则组里选一个，
+ * 再复用规则页的新建对话框（嵌入式，模板与规则组都锁定）。
+ */
+const ruleDialogVisible = ref(false)
+const ruleDialogTemplateId = ref(0)
+const ruleDialogGroupId = ref(0)
+const ruleGroupOptions = ref<Option[]>([])
+const ruleGroupPickVisible = ref(false)
+const ruleGroupPicked = ref(0)
+
+/** 打开"选择规则组"对话框（仅列本模板下的组）。 */
+async function openCreateRule(row: TemplateVersion): Promise<void> {
+  ruleDialogTemplateId.value = row.template_version_id
+  try {
+    ruleGroupOptions.value = await loadGroupOptions(row.template_version_id)
+  } catch (error) {
+    ElMessage.error((error as ApiError).message)
+    return
+  }
+  if (ruleGroupOptions.value.length === 0) {
+    ElMessage.warning('该模板下还没有规则组：请先「+ 规则组」再新增规则（规则必须归属一个规则组）')
+    return
+  }
+  ruleGroupPicked.value = Number(ruleGroupOptions.value[0].value)
+  ruleGroupPickVisible.value = true
+}
+
+/** 确认规则组 → 打开规则表单。 */
+function confirmRuleGroup(): void {
+  ruleDialogGroupId.value = ruleGroupPicked.value
+  ruleGroupPickVisible.value = false
+  ruleDialogVisible.value = true
+}
+
+/** 打开"新建规则组"对话框（模板归属锁定为当前模板）。 */
+function openCreateGroup(row: TemplateVersion): void {
+  groupDialogTemplateId.value = row.template_version_id
+  groupDialogVisible.value = true
+}
+
 onMounted(() => load())
 </script>
 
@@ -304,12 +353,7 @@ onMounted(() => load())
             size="small"
             :icon="Plus"
             :disabled="!canEditTemplate"
-            @click.stop="
-              router.push({
-                path: '/qc/rule-groups',
-                query: { template_version_id: row.template_version_id },
-              })
-            "
+            @click.stop="openCreateGroup(row)"
             >加规则组</el-button
           >
           <el-button
@@ -318,12 +362,7 @@ onMounted(() => load())
             size="small"
             :icon="Plus"
             :disabled="!canEditTemplate"
-            @click.stop="
-              router.push({
-                path: '/qc/rules',
-                query: { template_version_id: row.template_version_id },
-              })
-            "
+            @click.stop="openCreateRule(row)"
             >加规则</el-button
           >
           <el-button
@@ -403,6 +442,43 @@ onMounted(() => load())
         >保存草稿</el-button
       >
     </template>
+  </el-dialog>
+
+  <!-- 「+ 规则组」就地弹窗（归属模板锁定） -->
+  <RuleGroupFormDialog
+    v-model="groupDialogVisible"
+    :template-version-id="groupDialogTemplateId"
+    @saved="load()"
+  />
+
+  <!-- 「+ 规则」：先选规则组（限本模板），再复用规则页的表单 -->
+  <el-dialog v-model="ruleGroupPickVisible" title="选择规则组" width="460px">
+    <el-form label-width="90px" size="small">
+      <el-form-item label="规则组" required>
+        <el-select v-model="ruleGroupPicked" filterable style="width: 100%">
+          <el-option
+            v-for="item in ruleGroupOptions"
+            :key="item.value"
+            :label="item.label"
+            :value="item.value"
+          />
+        </el-select>
+      </el-form-item>
+    </el-form>
+    <div class="templates__hint">
+      规则必须归属于一个规则组（模板 ← 规则组 ← 规则）；此处只列出本模板下的组。
+    </div>
+    <template #footer>
+      <el-button size="small" @click="ruleGroupPickVisible = false">取消</el-button>
+      <el-button size="small" type="primary" @click="confirmRuleGroup">下一步</el-button>
+    </template>
+  </el-dialog>
+
+  <el-dialog v-model="ruleDialogVisible" title="新建规则" width="760px" destroy-on-close>
+    <Rules
+      :embedded-template-id="ruleDialogTemplateId"
+      :embedded-rule-group-id="ruleDialogGroupId"
+    />
   </el-dialog>
 </template>
 
