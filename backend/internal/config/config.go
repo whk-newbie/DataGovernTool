@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/agenttls"
 )
 
 // Config 是后端全部配置的根结构。
@@ -45,6 +47,21 @@ type ServerConfig struct {
 	WriteTimeout    time.Duration `yaml:"write_timeout"`
 	ShutdownTimeout time.Duration `yaml:"shutdown_timeout"`
 	Mode            string        `yaml:"mode"` // debug | release
+	// AgentTLSAddr 是机器面 mTLS 监听地址（如 :8443）；为空表示不在进程内终止 Agent TLS
+	// （此时 mTLS 由受信前置终止并透传证书指纹，16 §4.1）。
+	AgentTLSAddr string `yaml:"agent_tls_addr"`
+}
+
+// AgentTLSAddr 返回机器面 TLS 监听地址（未配置返回空）。
+func (s ServerConfig) AgentTLSListenAddr() string {
+	addr := strings.TrimSpace(s.AgentTLSAddr)
+	if addr == "" {
+		return ""
+	}
+	if strings.Contains(addr, ":") {
+		return addr
+	}
+	return s.Host + ":" + addr
 }
 
 // Addr 返回监听地址。
@@ -115,10 +132,27 @@ type JWTConfig struct {
 
 // AgentAuthConfig 是机器平面认证参数（16 §三）。
 type AgentAuthConfig struct {
-	MTLSEnabled   bool          `yaml:"mtls_enabled"`
-	CACertPath    string        `yaml:"ca_cert_path"`
-	TokenTTL      time.Duration `yaml:"token_ttl"`
-	EnrollmentTTL time.Duration `yaml:"enrollment_ttl"`
+	MTLSEnabled bool   `yaml:"mtls_enabled"`
+	CACertPath  string `yaml:"ca_cert_path"`
+	// ServerCertPath/ServerKeyPath 是机器面 mTLS 监听用的服务端证书（Agent 校验服务端身份）。
+	ServerCertPath string `yaml:"server_cert_path"`
+	ServerKeyPath  string `yaml:"server_key_path"`
+	// AllowTokenFallback：mTLS 启用后是否仍允许仅 token 认证（默认 false，fail-closed）。
+	AllowTokenFallback bool `yaml:"allow_token_fallback"`
+	// TrustedProxyHeader：允许受信前置透传 `X-Agent-Cert-Fingerprint`（前置终止 TLS 时使用）。
+	TrustedProxyHeader bool          `yaml:"trusted_proxy_header"`
+	TokenTTL           time.Duration `yaml:"token_ttl"`
+	EnrollmentTTL      time.Duration `yaml:"enrollment_ttl"`
+}
+
+// MTLSConfig 组装机器面 TLS 监听配置（16 §4.1）。
+func (a AgentAuthConfig) MTLSConfig() agenttls.Config {
+	return agenttls.Config{
+		CAFile:             a.CACertPath,
+		CertFile:           a.ServerCertPath,
+		KeyFile:            a.ServerKeyPath,
+		OptionalClientCert: a.AllowTokenFallback,
+	}
 }
 
 // LeaseConfig 是任务租约与回收参数（10 §五、18 §三）。

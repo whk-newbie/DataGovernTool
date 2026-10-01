@@ -226,6 +226,17 @@ type EnrollmentRequest struct {
 	TTLMinutes int    `json:"ttl_minutes"`
 }
 
+// BindAgentCertRequest 是 POST /api/v1/agents/{agent_id}/certificate 请求体（16 §4.1）。
+//
+// 指纹口径：SHA-256 十六进制（允许带冒号/大写，服务端归一化）；
+// `not_after` 可选：填了就在 mTLS 认证时额外校验有效期（TLS 层已校验，双保险）。
+type BindAgentCertRequest struct {
+	TenantID    int64      `json:"tenant_id" binding:"required"`
+	Fingerprint string     `json:"fingerprint" binding:"required,max=200"`
+	Serial      string     `json:"serial" binding:"max=100"`
+	NotAfter    *time.Time `json:"not_after"`
+}
+
 // RevokeAgentRequest 是 POST /api/v1/agents/{agent_id}/revoke 请求体。
 type RevokeAgentRequest struct {
 	TenantID int64  `json:"tenant_id" binding:"required"`

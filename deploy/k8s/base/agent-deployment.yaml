@@ -7,10 +7,15 @@
 #   - `strategy: Recreate`：Agent 带本地 spool（23 §十一 日志兜底），不做滚动双跑，避免同域双写；
 #   - 环境变量名与 agent/dgp_agent/config.py 完全一致（写错不会报错、只会用默认值跑，故 `make k8s-check` 会交叉核对）。
 #
+# 鉴权（16 §S-2：mTLS 主 + per-agent token 备选）：
+#   - **mTLS**：挂载 cert-manager/Vault 签发的客户端证书到 /etc/dgp/certs（只读 0400），
+#     设置 DGP_AGENT_TLS_CERT/KEY/CA 后**无需 API Key**（身份由证书指纹解析）；
+#   - **token 备选**：未挂载证书时用 dgp-agent-credentials Secret 里的 DGP_API_KEY。
+#
 # 已知缺口（诚实登记，见 deploy/k8s/README.md）：
-#   1. 仓库内尚无 Agent 镜像 Dockerfile，需先把 `agent/` 打成 `dgp-agent:<tag>` 才能调度；
-#   2. Agent 侧 mTLS（16 §4.x）尚未接入，当前用 API Key 鉴权 + 集群内网/NetworkPolicy 兜底，
-#      接入后改为挂载 cert-manager 签发的客户端证书；
+#   1. 镜像已提供 `agent/Dockerfile`（纯标准库、非 root、无端口）；集群内需先构建并推送 `dgp-agent:<tag>`；
+#   2. **证书签发**仍由 cert-manager/Vault/openssl 脚本在集群外完成（16 §4.1 的"后端作 CA 签 CSR"
+#      尚未实现），证书指纹通过 `POST /api/v1/agents/{id}/certificate` 绑定；
 #   3. spool 目前用 emptyDir（Pod 重建即丢本地缓冲），生产应按 11 §十二 配额改为 PVC。
 apiVersion: apps/v1
 kind: Deployment
@@ -53,11 +58,20 @@ spec:
             - configMapRef:
                 name: dgp-agent-config
           env:
+            # token 备选（16 §S-2）：与客户端证书二选一；启用 mTLS 时可保留但不会被使用。
             - name: DGP_API_KEY
               valueFrom:
                 secretKeyRef:
                   name: dgp-agent-credentials
                   key: DGP_API_KEY
+                  optional: true
+            # mTLS 客户端证书（16 §4.1）：由 cert-manager/Vault 签发并挂载；三者齐备即启用 HTTPS + 双向认证。
+            - name: DGP_AGENT_TLS_CERT
+              value: /etc/dgp/certs/tls.crt
+            - name: DGP_AGENT_TLS_KEY
+              value: /etc/dgp/certs/tls.key
+            - name: DGP_AGENT_TLS_CA
+              value: /etc/dgp/certs/ca.crt
           # Agent 无 HTTP 端口，探针用命令式自检（doctor 校验配置/凭证/心跳体/spool）
           livenessProbe:
             exec:
@@ -90,11 +104,22 @@ spec:
               mountPath: /var/log/agent/spool
             - name: tmp
               mountPath: /tmp
+            - name: agent-certs
+              mountPath: /etc/dgp/certs
+              readOnly: true
       volumes:
+        # 本地日志 spool（11 §十二 兜底）：加 sizeLimit 防止写爆节点磁盘（原为空 emptyDir，无上限）。
         - name: spool
-          emptyDir: {}
+          emptyDir:
+            sizeLimit: 2Gi
         - name: tmp
           emptyDir: {}
+        # mTLS 客户端证书（cert-manager Certificate → Secret）；未启用 mTLS 时可移除该卷。
+        - name: agent-certs
+          secret:
+            secretName: dgp-agent-client-cert
+            defaultMode: 0400
+            optional: true
 ---
 apiVersion: v1
 kind: ConfigMap

@@ -7,7 +7,10 @@ server:
   write_timeout: 60s
   shutdown_timeout: 10s
   mode: debug # debug | release
-
+  # 机器面 mTLS 监听（16 §4.1）：独立端口，仅暴露 /agent/v1/* 与 /healthz。
+  # 留空表示不在进程内终止 Agent TLS（由受信前置终止并透传指纹）。
+  # 本地默认留空（无证书材料）；生产填 ":8443" 并在 auth.agent 挂载 ca/server 证书。
+  agent_tls_addr: ""
 logger:
   level: info # debug | info | warn | error
   format: json # json | text
@@ -50,8 +53,20 @@ auth:
     refresh_ttl: 168h
     secret_ref: env:DGP_JWT_SECRET # 密钥引用（24 §三/§十四）：env:VAR 或 file:///path，禁止写明文
   agent:
-    mtls_enabled: true
+    # ⚠️ 默认 false：本文件是**本地/演示**配置，Agent 走 per-agent token（16 §S-2 备选方案）。
+    # 生产（K8s/容器集群）应改为 true 并由 Secret 挂载 ca/server 证书，同时
+    # allow_token_fallback 保持 false（fail-closed：无客户端证书一律拒绝）。
+    # 启用步骤见 agent/README.md「机器面 mTLS」与 scripts/gen-agent-mtls-certs.sh。
+    mtls_enabled: false
     ca_cert_path: /etc/rpa/ca/ca.crt
+    # 机器面 mTLS 监听的服务端证书（16 §4.1）；由 K8s Secret/Vault 挂载，配置文件不出现私钥本体。
+    server_cert_path: /etc/rpa/ca/server.crt
+    server_key_path: /etc/rpa/ca/server.key
+    # mTLS 启用后是否仍允许仅 token 认证：默认 false（fail-closed）；过渡期可临时开启。
+    # 演示栈用 token，故这里允许回退；生产置 false（mTLS 主方案，无证书即拒）。
+    allow_token_fallback: true
+    # 受信前置（nginx/ingress）终止 TLS 时透传 X-Agent-Cert-Fingerprint；进程内终止 TLS 时保持 false。
+    trusted_proxy_header: false
     token_ttl: 2160h # 90 天（16 §4.2）
     enrollment_ttl: 15m
 

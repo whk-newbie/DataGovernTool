@@ -68,7 +68,12 @@ type Agent struct {
 	APIKeyHash      string
 	APIKeyPrefix    string
 	APIKeyExpiresAt *time.Time
+
+	// 客户端证书绑定（16 §三/§4.1：mTLS 主方案）。
+	// Fingerprint 为 SHA-256 十六进制小写（去冒号），Serial 记录证书序列号便于吊销追溯。
 	CertFingerprint string
+	CertSerial      string
+	CertNotAfter    *time.Time
 
 	CurrentRunID        *int64
 	CurrentWorkflowCode string

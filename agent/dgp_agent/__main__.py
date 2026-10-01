@@ -51,7 +51,9 @@ def cmd_doctor(config: AgentConfig) -> int:
 def cmd_run(config: AgentConfig) -> int:
     """运行 Agent（once 模式只跑一轮，便于验收）。"""
     runtime = AgentRuntime(config)
-    runtime.ensure_registered()
+    result = runtime.ensure_registered()
+    if result.get("auth_type") == "mtls":
+        print(f"认证方式：mTLS（客户端证书 {result.get('cert_file')}）", file=sys.stderr)
     if config.once:
         report = runtime.run_once()
         print(runtime.dump_report(report))

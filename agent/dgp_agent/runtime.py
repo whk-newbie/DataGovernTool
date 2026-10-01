@@ -426,7 +426,22 @@ class AgentRuntime:
         return any(stats.status == "running" for stats in self.worker_stats.values())
 
     def ensure_registered(self) -> dict[str, Any]:
-        """确保有可用凭证：已有 API Key 直接返回；否则用注册码注册。"""
+        """确保有可用凭证（16 §S-2：mTLS 主 + per-agent token 备选）。
+
+        三条路径：
+          1. 配置了客户端证书 → **无需 API Key**（身份由证书证明，证书指纹已在平台侧绑定）；
+          2. 已有 API Key → 直接复用；
+          3. 只有注册码 → 走注册流程换 API Key。
+        """
+        if self.config.mtls_enabled():
+            logger.info("使用 mTLS 客户端证书认证（agent_name=%s cert=%s）",
+                        self.config.agent_name, self.config.tls_cert_file)
+            return {
+                "agent_name": self.config.agent_name,
+                "auth_type": "mtls",
+                "cert_file": self.config.tls_cert_file,
+                "reused": True,
+            }
         if self.client.api_key:
             logger.info("使用已配置的 API Key（agent_name=%s）", self.config.agent_name)
             return {"agent_name": self.config.agent_name, "api_key": self.client.api_key, "reused": True}

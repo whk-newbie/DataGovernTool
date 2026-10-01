@@ -123,8 +123,18 @@ docker-up-monitoring: ## 随容器栈启动 prometheus/alertmanager/grafana（�
 	@echo "Prometheus: http://127.0.0.1:$${PROMETHEUS_PORT:-9090}  Alertmanager: http://127.0.0.1:$${ALERTMANAGER_PORT:-9093}  Grafana: http://127.0.0.1:$${GRAFANA_PORT:-3000}"
 
 # ---------- M8：Python Agent 运行时（标准库，无外部依赖） ----------
+AGENT_IMAGE ?= dgp-agent:dev
+# 离线环境改成已缓存且含 python3 的基础镜像（如内网 Harbor 的 python:3.12-slim）。
+AGENT_BASE_IMAGE ?= python:3.13-slim
 AGENT_DIR := agent
 K8S_DIR ?= deploy/k8s
+
+.PHONY: agent-image
+agent-image: ## 构建 Agent 运行镜像（离线可用 AGENT_BASE_IMAGE 指定本地基础镜像）
+	docker build -f agent/Dockerfile \
+		--build-arg AGENT_BASE_IMAGE=$(AGENT_BASE_IMAGE) \
+		-t $(AGENT_IMAGE) agent/
+	@echo "镜像：$(AGENT_IMAGE)（探针：docker run --rm $(AGENT_IMAGE) doctor）"
 
 .PHONY: agent-test
 agent-test: ## Agent 运行时离线单测（假后端，28 用例：含多进程 worker 池与监督者）

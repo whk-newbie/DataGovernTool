@@ -105,6 +105,8 @@ func TestNewRegistersRoutesWithoutPanic(t *testing.T) {
 	paths = append(paths, "/api/v1/dispatch-templates", "/api/v1/dispatch-templates/1")
 	// 导出审批（20 §4.2）
 	paths = append(paths, "/api/v1/export-approvals", "/api/v1/export-approvals/1")
+	// 机器面证书绑定（16 §4.1）
+	paths = append(paths, "/api/v1/agents/1/certificate")
 	// 写路径路由（21 §二/§三）：同样只断言"已注册"（匿名请求得到 401 而非 gin 404）。
 	paths = append(paths,
 		"/api/v1/qc/rules/1/draft",

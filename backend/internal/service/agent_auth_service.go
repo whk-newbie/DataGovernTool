@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -39,6 +40,7 @@ type AgentAuthService struct {
 	repo    *repository.AgentRepository
 	monitor *AgentMonitorService
 	metrics *metrics.Metrics
+	audit   *AuditService
 	cfg     config.AuthConfig
 	log     *slog.Logger
 }
@@ -50,6 +52,9 @@ func NewAgentAuthService(pool *pgxpool.Pool, repo *repository.AgentRepository, m
 
 // SetMonitor 注入监控服务（心跳时按分钟落指标；装配顺序解耦）。
 func (s *AgentAuthService) SetMonitor(monitor *AgentMonitorService) { s.monitor = monitor }
+
+// SetAudit 注入审计服务（证书绑定等安全操作留痕；装配顺序解耦）。
+func (s *AgentAuthService) SetAudit(audit *AuditService) { s.audit = audit }
 
 // CreateEnrollmentInput 是创建注册码输入（平台/租户管理员调用）。
 type CreateEnrollmentInput struct {
@@ -226,6 +231,127 @@ func (s *AgentAuthService) Register(ctx context.Context, input RegisterInput) (*
 		slog.Int64("tenant_id", result.TenantID),
 	)
 	return result, nil
+}
+
+// BindAgentCertificateInput 是证书绑定入参。
+type BindAgentCertificateInput struct {
+	TenantID    int64
+	AgentID     int64
+	Fingerprint string
+	Serial      string
+	NotAfter    *time.Time
+	Actor       Actor
+}
+
+// BindAgentCertificate 把客户端证书绑定到 Agent（16 §4.1：证书 → 身份）。
+//
+// 校验：
+//   - 指纹必须是 SHA-256 十六进制（64 位，允许冒号/大写写法，入库前归一化）；
+//   - 同一证书**不得绑定到多个 Agent**（否则身份二义，无法判断是哪台机器）；
+//   - 轮换即覆盖：绑定新指纹后旧指纹立即失效（设计上"吊销即删版本 + 通知 Agent"）。
+func (s *AgentAuthService) BindAgentCertificate(ctx context.Context, input BindAgentCertificateInput) (*entity.Agent, error) {
+	fingerprint := normalizeFingerprint(input.Fingerprint)
+	if err := validateFingerprint(fingerprint); err != nil {
+		return nil, err
+	}
+	var bound *entity.Agent
+	err := database.WithTx(ctx, s.pool, database.TenantScope(input.TenantID), func(tx pgx.Tx) error {
+		existing, err := s.repo.FindAgentByCertFingerprint(ctx, tx, fingerprint)
+		if err == nil && existing != nil && existing.ID != input.AgentID {
+			return apperr.Newf(apperr.CodeCommonConflict,
+				"该证书已绑定到 Agent %s（#%d）：同一证书不能绑定多个 Agent，请换证书或先解绑",
+				existing.AgentName, existing.ID)
+		}
+		if err != nil && !errors.Is(err, repository.ErrNotFound) {
+			return err
+		}
+		updated, err := s.repo.RegisterAgentCert(ctx, tx, input.AgentID, fingerprint,
+			strings.TrimSpace(input.Serial), input.NotAfter)
+		if err != nil {
+			return err
+		}
+		bound = updated
+		return nil
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, repository.ErrNotFound):
+			return nil, apperr.New(apperr.CodeCommonNotFound, "Agent 不存在")
+		case apperr.CodeOf(err) == apperr.CodeCommonConflict:
+			return nil, err
+		default:
+			return nil, apperr.Wrap(apperr.CodeCommonInternal, "绑定 Agent 证书失败", err)
+		}
+	}
+	if s.audit != nil {
+		agentID := bound.ID
+		s.audit.RecordAsync(ctx, repository.AuditEntry{
+			TenantID: &input.TenantID, UserID: &input.Actor.UserID, Username: input.Actor.Username,
+			Action: "agent.cert.bind", ResourceType: "agent", ResourceID: &agentID,
+			ResourceName: bound.AgentName, ActionResult: "success",
+			RequestIP: input.Actor.RequestIP, RequestUserAgent: input.Actor.UserAgent, TraceID: input.Actor.TraceID,
+		})
+	}
+	s.log.Info("Agent 证书已绑定", slog.Int64("agent_id", bound.ID),
+		slog.String("agent_name", bound.AgentName), slog.String("fingerprint", fingerprint[:16]+"…"))
+	return bound, nil
+}
+
+// validateFingerprint 校验归一化后的指纹（SHA-256 十六进制 64 位）。
+func validateFingerprint(fingerprint string) error {
+	if len(fingerprint) != 64 {
+		return apperr.New(apperr.CodeCommonInvalidArgument,
+			"证书指纹应为 SHA-256 十六进制（64 位；openssl x509 -fingerprint -sha256 去冒号后小写）")
+	}
+	if _, err := hex.DecodeString(fingerprint); err != nil {
+		return apperr.New(apperr.CodeCommonInvalidArgument, "证书指纹包含非十六进制字符")
+	}
+	return nil
+}
+
+// AuthenticateAgentByCert 按客户端证书解析 Agent 身份（16 §4.1/§4.2：mTLS 主方案）。
+//
+// 指纹口径：**SHA-256 十六进制小写**（`openssl x509 -fingerprint -sha256` 去掉冒号后小写），
+// 与 16 §三 `agents.cert_fingerprint` 同一口径；证书链/有效期/吊销由 TLS 层负责
+// （RequireAndVerifyClientCert + CA 校验），本方法负责"证书 → Agent 身份"的绑定查表。
+func (s *AgentAuthService) AuthenticateAgentByCert(ctx context.Context, fingerprint string) (*entity.Agent, error) {
+	normalized := normalizeFingerprint(fingerprint)
+	if normalized == "" {
+		return nil, apperr.New(apperr.CodeAgentUnauthorized, "缺少客户端证书指纹")
+	}
+	var matched *entity.Agent
+	err := database.WithTx(ctx, s.pool, database.PlatformScope(), func(tx pgx.Tx) error {
+		agent, err := s.repo.FindAgentByCertFingerprint(ctx, tx, normalized)
+		if err != nil {
+			return err
+		}
+		matched = agent
+		return nil
+	})
+	if err != nil {
+		if errors.Is(err, repository.ErrNotFound) {
+			return nil, apperr.New(apperr.CodeAgentUnauthorized,
+				"客户端证书未注册：请先在 Agent 注册/凭证接口登记证书指纹（16 §4.1）")
+		}
+		return nil, apperr.Wrap(apperr.CodeCommonInternal, "解析客户端证书失败", err)
+	}
+	if matched == nil {
+		return nil, apperr.New(apperr.CodeAgentUnauthorized, "客户端证书未注册")
+	}
+	if matched.IsRevoked() {
+		return nil, apperr.New(apperr.CodeAgentRevoked, "Agent 凭证已吊销")
+	}
+	if matched.CertNotAfter != nil && matched.CertNotAfter.Before(time.Now()) {
+		return nil, apperr.New(apperr.CodeAgentUnauthorized, "客户端证书已过期")
+	}
+	return matched, nil
+}
+
+// normalizeFingerprint 归一化证书指纹（去冒号、去空格、转小写）。
+func normalizeFingerprint(raw string) string {
+	cleaned := strings.ToLower(strings.TrimSpace(raw))
+	cleaned = strings.NewReplacer(":", "", " ", "", "-", "").Replace(cleaned)
+	return cleaned
 }
 
 // AuthenticateAgent 解析机器面凭证（16 §3.2 第 2~3 步）。

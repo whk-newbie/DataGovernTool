@@ -220,6 +220,42 @@ func (h *TaskHandler) RotateAgentCredential(c *gin.Context) {
 	dto.OK(c, result)
 }
 
+// BindAgentCertificate 处理 POST /api/v1/agents/{agent_id}/certificate（16 §4.1）。
+//
+// 用途：把 Agent 的客户端证书指纹绑定到身份，使其可用 mTLS 认证（主方案）；
+// 轮换即覆盖（旧指纹立即失效）；同一证书不得绑定多个 Agent（服务端校验）。
+func (h *TaskHandler) BindAgentCertificate(c *gin.Context) {
+	agentID, ok := h.pathID(c, "agent_id")
+	if !ok {
+		return
+	}
+	var req dto.BindAgentCertRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		dto.FailWithCode(c, apperr.CodeCommonInvalidArgument, "请求体非法: "+err.Error())
+		return
+	}
+	agent, err := h.auth.BindAgentCertificate(c.Request.Context(), service.BindAgentCertificateInput{
+		TenantID:    req.TenantID,
+		AgentID:     agentID,
+		Fingerprint: req.Fingerprint,
+		Serial:      req.Serial,
+		NotAfter:    req.NotAfter,
+		Actor:       actorFrom(c),
+	})
+	if err != nil {
+		dto.Fail(c, err)
+		return
+	}
+	dto.OK(c, gin.H{
+		"agent_id":         agent.ID,
+		"agent_name":       agent.AgentName,
+		"cert_fingerprint": agent.CertFingerprint,
+		"cert_serial":      agent.CertSerial,
+		"cert_not_after":   agent.CertNotAfter,
+		"auth_type":        agent.AuthType,
+	})
+}
+
 // pathID 解析路径参数中的正整数 id（与 AssetHandler 同款语义）。
 func (h *TaskHandler) pathID(c *gin.Context, name string) (int64, bool) {
 	raw := c.Param(name)

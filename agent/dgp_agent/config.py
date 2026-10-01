@@ -60,6 +60,16 @@ class AgentConfig:
     capture_batch_id: int = field(default_factory=lambda: _env_int("DGP_CAPTURE_BATCH_ID", 0))
     workflow_code: str = field(default_factory=lambda: _env("DGP_WORKFLOW_CODE", "capture_basic"))
 
+    # ---------- 机器面 mTLS（16 §4.1：主方案） ----------
+    # 三者齐备即启用 HTTPS + 客户端证书（仅用标准库 ssl，不引入第三方依赖）。
+    tls_cert_file: str = field(default_factory=lambda: _env("DGP_AGENT_TLS_CERT"))
+    tls_key_file: str = field(default_factory=lambda: _env("DGP_AGENT_TLS_KEY"))
+    tls_ca_file: str = field(default_factory=lambda: _env("DGP_AGENT_TLS_CA"))
+    # 仅本地自签调试可用：跳过服务端证书校验（生产禁用，会在日志中告警）。
+    tls_insecure_skip_verify: bool = field(
+        default_factory=lambda: _env("DGP_AGENT_TLS_INSECURE_SKIP_VERIFY", "false").lower() in {"1", "true", "yes"}
+    )
+
     # 日志 spool 目录（后端不可用时本地缓冲，11 §十二）。
     spool_dir: Path = field(
         default_factory=lambda: Path(_env("DGP_SPOOL_DIR", str(Path.home() / ".dgp-agent" / "spool")))
@@ -82,6 +92,10 @@ class AgentConfig:
     worker_restart_limit: int = field(default_factory=lambda: _env_int("DGP_WORKER_RESTART_LIMIT", 3))
     # 优雅停止时等待 worker 收尾的秒数（超过则强制终止；对应 16 §3.3 排空语义）。
     worker_stop_timeout: float = field(default_factory=lambda: _env_float("DGP_WORKER_STOP_TIMEOUT", 30.0))
+
+    def mtls_enabled(self) -> bool:
+        """是否启用 mTLS（证书 + 私钥齐备即启用；CA 缺失时用系统信任库）。"""
+        return bool(self.tls_cert_file.strip() and self.tls_key_file.strip())
 
     def machine_base(self) -> str:
         """机器面基础地址（去掉尾部斜杠）。"""

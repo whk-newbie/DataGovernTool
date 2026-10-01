@@ -66,6 +66,11 @@ spec:
             - name: http
               containerPort: 8080
               protocol: TCP
+            # 机器面 mTLS 监听（16 §4.1）：只暴露 /agent/v1/* 与 /healthz；Service/Ingress 不暴露该端口
+            # （Agent 直连 Pod/集群内 Service，避免用户面与机器面共用入口）。
+            - name: agent-mtls
+              containerPort: 8443
+              protocol: TCP
           envFrom:
             - configMapRef:
                 name: dgp-backend-config
@@ -94,6 +99,21 @@ spec:
             # 配置文件里 auth.jwt.secret_ref = env:DGP_JWT_SECRET（基线即如此，此处显式声明意图）
             - name: DGP_AUTH_JWT_SECRET_REF
               value: "env:DGP_JWT_SECRET"
+            # ---- 机器面 mTLS（16 §4.1 主方案）：生产 fail-closed，Agent 必须出示客户端证书 ----
+            - name: DGP_AUTH_AGENT_MTLS_ENABLED
+              value: "true"
+            - name: DGP_AUTH_AGENT_CA_CERT_PATH
+              value: /etc/dgp/agent-ca/ca.crt
+            - name: DGP_AUTH_AGENT_SERVER_CERT_PATH
+              value: /etc/dgp/agent-tls/tls.crt
+            - name: DGP_AUTH_AGENT_SERVER_KEY_PATH
+              value: /etc/dgp/agent-tls/tls.key
+            # 无客户端证书一律拒绝（不接受 token 回退）；过渡期可临时置 "true"。
+            - name: DGP_AUTH_AGENT_ALLOW_TOKEN_FALLBACK
+              value: "false"
+            # 机器面独立监听端口：仅暴露 /agent/v1/* 与 /healthz（用户面仍走 8080 / nginx）
+            - name: DGP_SERVER_AGENT_TLS_ADDR
+              value: ":8443"
             # ---- 可选依赖：未部署 RabbitMQ 时省略该键（optional: true），下发退回 outbox 落库补发 ----
             - name: DGP_RABBIT_MQ_URL
               valueFrom:
@@ -146,11 +166,26 @@ spec:
             capabilities:
               drop: ["ALL"]
           volumeMounts:
+            - name: agent-ca
+              mountPath: /etc/dgp/agent-ca
+              readOnly: true
+            - name: agent-server-tls
+              mountPath: /etc/dgp/agent-tls
+              readOnly: true
             - name: tmp
               mountPath: /tmp
       volumes:
         - name: tmp
           emptyDir: {}
+        # 机器面 mTLS 材料（16 §4.1）：CA 用于校验证书链，server 证书用于向 Agent 证明服务端身份。
+        - name: agent-ca
+          secret:
+            secretName: dgp-agent-ca
+            optional: true
+        - name: agent-server-tls
+          secret:
+            secretName: dgp-agent-server-tls
+            optional: true
 ---
 # 专用 ServiceAccount（不需要 API 权限，故 automount=false）
 apiVersion: v1

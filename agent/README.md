@@ -93,6 +93,45 @@ DGP_WORKFLOW_CODE=<wf_code> python3 -m dgp_agent run
 | `DGP_WORKER_RESTART_LIMIT` | `3` | 单槽位最大重启次数，超过则放弃并告警 |
 | `DGP_WORKER_STOP_TIMEOUT` | `30` | 优雅停止时等待 worker 收尾的秒数 |
 
+## 机器面 mTLS（16 §4.1：生产主方案）
+
+Agent 支持用**客户端证书**证明身份（无需 API Key）：
+
+| 变量 | 说明 |
+| --- | --- |
+| `DGP_AGENT_TLS_CERT` | 客户端证书（PEM） |
+| `DGP_AGENT_TLS_KEY` | 客户端私钥（PEM，容器里应为 0400/挂载只读） |
+| `DGP_AGENT_TLS_CA` | 服务端证书的签发 CA（用于校验后端身份；缺省用系统信任库） |
+| `DGP_AGENT_TLS_INSECURE_SKIP_VERIFY` | 仅本地自签调试；开启会打 WARNING（关掉校验等于"加密但不可信"） |
+
+行为要点：
+
+1. **三者齐备即启用 HTTPS + 双向认证**（`ssl.SSLContext` + `load_cert_chain`，纯标准库）；
+2. **mTLS 下不需要也不发送 `Authorization` 头**——身份来自证书指纹，后端按
+   `agents.cert_fingerprint` 解析；配置了证书时 `DGP_API_KEY` 可留空；
+3. 后端若开启 mTLS 且关闭 token 回退（默认），不带证书的请求会在 **TLS 握手阶段**被拒；
+4. 证书由 cert-manager/Vault/`scripts/gen-agent-mtls-certs.sh` 在集群外签发，
+   指纹经 `POST /api/v1/agents/{id}/certificate` 绑定（16 §4.1）。
+
+> ⚠️ 实测教训：用 `openssl req -x509` 生成 CA 时**必须**带
+> `basicConstraints=critical,CA:TRUE` 与 `keyUsage=critical,keyCertSign,cRLSign`（RFC 5280）。
+> 缺了 keyUsage 时 Go 的 `crypto/x509` 会接受、而 OpenSSL 3.x / Python `ssl` 会直接拒绝，
+> 表现为 Agent 报 `CERTIFICATE_VERIFY_FAILED: CA cert does not include key usage extension`
+> 而 Go 侧客户端却握手成功——极易误判为 Agent 侧问题。仓库脚本已按此修正。
+
+## 容器镜像（24 §12.1）
+
+`agent/Dockerfile`（纯标准库、非 root、无监听端口）：
+
+```bash
+make agent-image                                   # 默认 python:3.13-slim 基础镜像
+AGENT_BASE_IMAGE=<本地可用 python 镜像> make agent-image   # 离线/内网环境
+docker run --rm dgp-agent:dev doctor               # 探针自检（镜像 HEALTHCHECK 同款）
+```
+
+镜像内已带 `python3 -m dgp_agent doctor` 健康检查（Agent 无 HTTP 端口，故不用 httpGet 探针），
+证书目录 `/etc/dgp/certs` 预留只读挂载点；镜像**不包含任何凭证**。
+
 ## 关键语义
 
 - **身份以凭证为准**：请求体不含 `agent_id`，服务端从凭证解析租户与 Agent（16 §3.2）；

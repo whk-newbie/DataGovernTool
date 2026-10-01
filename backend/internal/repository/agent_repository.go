@@ -21,7 +21,8 @@ func NewAgentRepository() *AgentRepository { return &AgentRepository{} }
 const agentColumns = `
 	id, tenant_id, agent_name, COALESCE(display_name, ''), status, COALESCE(image_version, ''),
 	auth_type, COALESCE(api_key_hash, ''), COALESCE(api_key_prefix, ''), api_key_expires_at,
-	COALESCE(cert_fingerprint, ''), current_run_id, COALESCE(current_workflow_code, ''),
+	COALESCE(cert_fingerprint, ''), COALESCE(cert_serial, ''), cert_not_after,
+	current_run_id, COALESCE(current_workflow_code, ''),
 	COALESCE(current_process_count, 0), last_heartbeat_at,
 	COALESCE(total_runs_executed, 0), COALESCE(total_tasks_executed, 0),
 	revoked_at, COALESCE(revoked_by, ''), COALESCE(revoke_reason, ''), registered_at, updated_at`
@@ -34,6 +35,31 @@ func (r *AgentRepository) FindAgentByName(ctx context.Context, tx pgx.Tx, tenant
 // FindAgentByID 按主键查找。
 func (r *AgentRepository) FindAgentByID(ctx context.Context, tx pgx.Tx, agentID int64) (*entity.Agent, error) {
 	return scanAgent(tx.QueryRow(ctx, `SELECT `+agentColumns+` FROM agents WHERE id = $1`, agentID))
+}
+
+// FindAgentByCertFingerprint 按客户端证书指纹查找 Agent（16 §4.1 mTLS 身份解析）。
+//
+// 指纹要求已归一化（小写、无冒号）：调用方（service）负责归一化，避免同一证书
+// 因大小写/冒号写法差异而查不到（实测 openssl 输出默认带冒号且大写）。
+func (r *AgentRepository) FindAgentByCertFingerprint(ctx context.Context, tx pgx.Tx, fingerprint string) (*entity.Agent, error) {
+	row := tx.QueryRow(ctx, `SELECT `+agentColumns+` FROM agents WHERE LOWER(COALESCE(cert_fingerprint, '')) = $1`,
+		fingerprint)
+	return scanAgent(row)
+}
+
+// RegisterAgentCert 登记/更新 Agent 的客户端证书（注册或轮换时调用）。
+func (r *AgentRepository) RegisterAgentCert(ctx context.Context, tx pgx.Tx, agentID int64, fingerprint, serial string,
+	notAfter *time.Time) (*entity.Agent, error) {
+	// 绑定证书即把 auth_type 记为 mtls：平台侧据此展示"该 Agent 用证书认证"，
+	// 也便于运维排查"为什么 token 认证被拒"（mTLS 环境下 token 回退默认关闭）。
+	const query = `
+		UPDATE agents
+		SET cert_fingerprint = NULLIF($2, ''), cert_serial = NULLIF($3, ''), cert_not_after = $4,
+		    auth_type = CASE WHEN NULLIF($2, '') IS NULL THEN auth_type ELSE 'mtls' END,
+		    updated_at = NOW()
+		WHERE id = $1
+		RETURNING ` + agentColumns
+	return scanAgent(tx.QueryRow(ctx, query, agentID, fingerprint, serial, notAfter))
 }
 
 // FindAgentsByAPIKeyPrefix 按 API Key 前缀查找候选 Agent（再做 bcrypt 比对）。
@@ -313,7 +339,8 @@ func scanAgent(row pgx.Row) (*entity.Agent, error) {
 	var agent entity.Agent
 	err := row.Scan(&agent.ID, &agent.TenantID, &agent.AgentName, &agent.DisplayName, &agent.Status,
 		&agent.ImageVersion, &agent.AuthType, &agent.APIKeyHash, &agent.APIKeyPrefix, &agent.APIKeyExpiresAt,
-		&agent.CertFingerprint, &agent.CurrentRunID, &agent.CurrentWorkflowCode, &agent.CurrentProcessCount,
+		&agent.CertFingerprint, &agent.CertSerial, &agent.CertNotAfter,
+		&agent.CurrentRunID, &agent.CurrentWorkflowCode, &agent.CurrentProcessCount,
 		&agent.LastHeartbeatAt, &agent.TotalRunsExecuted, &agent.TotalTasksExecuted,
 		&agent.RevokedAt, &agent.RevokedBy, &agent.RevokeReason, &agent.RegisteredAt, &agent.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {

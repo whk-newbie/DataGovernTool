@@ -9,7 +9,9 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/gin-gonic/gin"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -24,6 +26,7 @@ import (
 	"github.com/whk-newbie/data-governance-platform/backend/internal/api/router"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/config"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/executor"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/agenttls"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/database"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/logger"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/metrics"
@@ -32,6 +35,7 @@ import (
 	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/token"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/repository"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/service"
+	"strings"
 )
 
 // version 由构建时注入：-ldflags "-X main.version=v0.1.0"（见 Dockerfile）。
@@ -198,6 +202,18 @@ func run(configPath string) error {
 		slog.String("mode", cfg.Server.Mode),
 		slog.String("version", version),
 	)
+
+	// ---- 机器面 mTLS 监听（16 §4.1）：独立端口，避免浏览器被迫出示客户端证书 ----
+	if agentTLS := startAgentTLSServer(*cfg, engine, log); agentTLS != nil {
+		defer func() {
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.Server.ShutdownTimeout)
+			defer cancel()
+			if err := agentTLS.Shutdown(shutdownCtx); err != nil {
+				log.Error("机器面 TLS 服务关闭异常", slog.Any("error", err))
+			}
+		}()
+	}
+
 	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
@@ -219,6 +235,56 @@ func run(configPath string) error {
 	closeDependencies(context.Background(), log, postgres, redisClient, mongoClient)
 	log.Info("服务已退出")
 	return nil
+}
+
+// startAgentTLSServer 启动机器面 mTLS 监听（16 §4.1）。
+//
+// 行为：
+//   - 未配置 `server.agent_tls_addr` 或 mTLS 材料不齐 → 返回 nil（不阻塞启动，仅告警）；
+//   - 监听地址上的请求**只允许 `/agent/v1/*` 与 `/healthz`**：同一个 gin 引擎同时承载用户面，
+//     若不做路径限制，Agent 端口会顺带暴露用户面接口（权限模型不同，必须隔离，16 §4.3）；
+//   - TLS 层要求客户端证书并校验到配置的 CA（RequireAndVerifyClientCert），
+//     应用层再按证书指纹解析 Agent 身份（middleware.AgentAuthMiddleware）。
+func startAgentTLSServer(cfg config.Config, engine *gin.Engine, log *slog.Logger) *http.Server {
+	addr := cfg.Server.AgentTLSListenAddr()
+	if addr == "" {
+		return nil
+	}
+	tlsConfig, err := agenttls.ServerTLSConfig(cfg.Auth.Agent.MTLSConfig())
+	if err != nil {
+		log.Error("机器面 mTLS 未启用（配置不完整）：Agent 端口仅接受 token 认证",
+			slog.Any("error", err))
+		return nil
+	}
+	guard := func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" || strings.HasPrefix(r.URL.Path, "/agent/v1/") {
+			engine.ServeHTTP(w, r)
+			return
+		}
+		// 用户面路径不在 Agent 端口暴露（16 §4.3 平面隔离）。
+		w.WriteHeader(http.StatusNotFound)
+	}
+	server := &http.Server{
+		Addr:              addr,
+		Handler:           http.HandlerFunc(guard),
+		TLSConfig:         tlsConfig,
+		ReadHeaderTimeout: cfg.Server.ReadTimeout,
+		WriteTimeout:      cfg.Server.WriteTimeout,
+	}
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		log.Error("机器面 mTLS 监听失败", slog.String("addr", addr), slog.Any("error", err))
+		return nil
+	}
+	go func() {
+		log.Info("机器面 mTLS 服务启动",
+			slog.String("addr", addr), slog.String("client_auth", "RequireAndVerifyClientCert"),
+			slog.Bool("token_fallback", cfg.Auth.Agent.AllowTokenFallback))
+		if err := server.ServeTLS(listener, "", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Error("机器面 mTLS 服务异常退出", slog.Any("error", err))
+		}
+	}()
+	return server
 }
 
 // pingerOrNil 仅在组件可用时返回探测接口，避免降级态误报。
@@ -341,6 +407,7 @@ func buildAuthStack(
 	monitorService := service.NewAgentMonitorService(postgres.Pool, agentRepo, auditService, sseService,
 		metricsInstance, cfg.Alerts, log)
 	agentAuthService.SetMonitor(monitorService)
+	agentAuthService.SetAudit(auditService)
 
 	// 19 §五/§六：系统管理（用户/角色/权限点/租户/组织/字典）。
 	systemService := service.NewSystemService(postgres.Pool, repository.NewSystemRepository(), auditService, log)

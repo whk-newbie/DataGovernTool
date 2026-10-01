@@ -9,12 +9,16 @@
 from __future__ import annotations
 
 import json
+import logging
+import ssl
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from typing import Any
 
 from .config import AgentConfig
+
+logger = logging.getLogger("dgp_agent")
 
 
 class AgentAPIError(RuntimeError):
@@ -49,9 +53,39 @@ class AgentClient:
 
     def __init__(self, config: AgentConfig) -> None:
         self.config = config
+        # 请求器缓存：SSLContext 构建有开销，且 client 在 worker 生命周期内复用。
+        self._opener_cached: urllib.request.OpenerDirector | None = None
         self.api_key = config.api_key
 
     # ---------- 基础请求 ----------
+
+    def _opener(self) -> urllib.request.OpenerDirector:
+        """构造请求器：启用 mTLS 时走 HTTPS + 客户端证书（16 §4.1）。
+
+        为什么不用 `urlopen`：配置了客户端证书后必须带上自定义 SSLContext，
+        而 `urlopen` 不接受 context + opener 组合；统一用 OpenerDirector 便于两条路径共用一套重试/解析。
+        """
+        if self._opener_cached is not None:
+            return self._opener_cached
+        if not self.config.mtls_enabled():
+            self._opener_cached = urllib.request.build_opener()
+            return self._opener_cached
+
+        context = ssl.create_default_context(ssl.Purpose.SERVER_AUTH)
+        context.load_cert_chain(certfile=self.config.tls_cert_file, keyfile=self.config.tls_key_file)
+        if self.config.tls_ca_file.strip():
+            context.load_verify_locations(cafile=self.config.tls_ca_file)
+        if self.config.tls_insecure_skip_verify:
+            # 仅本地自签调试：关闭校验会让 mTLS 退化为"加密但不可信"，必须告警留痕。
+            logger.warning("已启用 DGP_AGENT_TLS_INSECURE_SKIP_VERIFY：不校验服务端证书，仅限本地调试")
+            context.check_hostname = False
+            context.verify_mode = ssl.CERT_NONE
+        else:
+            context.verify_mode = ssl.CERT_REQUIRED
+            context.check_hostname = True
+        self._opener_cached = urllib.request.build_opener(urllib.request.HTTPSHandler(context=context))
+        logger.info("机器面已启用 mTLS（cert=%s）", self.config.tls_cert_file)
+        return self._opener_cached
 
     def _request(
         self,
@@ -67,12 +101,16 @@ class AgentClient:
         request.add_header("Content-Type", "application/json")
         request.add_header("Accept", "application/json")
         if authorized:
-            if not self.api_key:
+            if self.api_key:
+                request.add_header("Authorization", f"Bearer {self.api_key}")
+            elif not self.config.mtls_enabled():
                 raise AgentAuthError("AGENT_NO_CREDENTIAL", "缺少 API Key：请先注册或配置 DGP_API_KEY")
-            request.add_header("Authorization", f"Bearer {self.api_key}")
+            # mTLS 场景（16 §4.1 主方案）：身份来自客户端证书，不需要也不敢发 Authorization 头
+            # （后端 mTLS 模式下 token 回退默认关闭，发了也只会得到"缺少客户端证书"的误导性响应）。
 
+        opener = self._opener()
         try:
-            with urllib.request.urlopen(request, timeout=self.config.http_timeout) as response:
+            with opener.open(request, timeout=self.config.http_timeout) as response:
                 raw = response.read().decode("utf-8")
                 status = response.status
         except urllib.error.HTTPError as error:  # 4xx/5xx：后端仍返回统一包络

@@ -274,6 +274,8 @@ func New(opts Options) *gin.Engine {
 		taskGroup.POST("/agents/:agent_id/revoke", middleware.RequirePermission("agent:revoke"), opts.TaskHandler.RevokeAgent)
 		// 凭证轮换（16 §四：管理端 regenerate）——属"管理"动作，故要求 agent:manage。
 		taskGroup.POST("/agents/:agent_id/rotate", middleware.RequirePermission("agent:manage"), opts.TaskHandler.RotateAgentCredential)
+		// 客户端证书绑定（16 §4.1 mTLS 主方案）：与轮换同权限域。
+		taskGroup.POST("/agents/:agent_id/certificate", middleware.RequirePermission("agent:manage"), opts.TaskHandler.BindAgentCertificate)
 		if opts.AgentHandler != nil {
 			// 09 §5：Agent 监控视图与资源曲线。
 			taskGroup.GET("/agents/monitor", middleware.RequirePermission("agent:view"), opts.AgentHandler.Overview)
@@ -288,7 +290,13 @@ func New(opts Options) *gin.Engine {
 		agentV1.POST("/register", opts.AgentHandler.Register)
 	}
 	if opts.AgentHandler != nil && opts.AgentAuth != nil {
-		agentSecured := agentV1.Group("", middleware.AgentAuthMiddleware(opts.AgentAuth))
+		// 机器面鉴权策略（16 §S-2）：启用 mTLS 时按证书解析身份，token 回退默认关闭。
+		agentPolicy := middleware.AgentAuthPolicy{
+			MTLSPrimary:        opts.Config != nil && opts.Config.Auth.Agent.MTLSEnabled,
+			AllowTokenFallback: opts.Config == nil || opts.Config.Auth.Agent.AllowTokenFallback,
+			TrustedProxyHeader: opts.Config != nil && opts.Config.Auth.Agent.TrustedProxyHeader,
+		}
+		agentSecured := agentV1.Group("", middleware.AgentAuthMiddleware(opts.AgentAuth, agentPolicy))
 		// 心跳：吊销后仍可用（排空状态机，16 §3.3）。
 		agentSecured.POST("/heartbeat", opts.AgentHandler.Heartbeat)
 		// 业务端点：需凭证有效且未被吊销、非 offline。

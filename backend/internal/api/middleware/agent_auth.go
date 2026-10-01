@@ -7,6 +7,8 @@ package middleware
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"strconv"
 	"strings"
 
@@ -28,13 +30,50 @@ const (
 // AgentAuthenticator 是 Agent 凭证解析能力（由 service.AgentAuthService 实现）。
 type AgentAuthenticator interface {
 	AuthenticateAgent(ctx context.Context, apiKey string) (*entity.Agent, error)
+	// AuthenticateAgentByCert 按客户端证书指纹解析身份（16 §4.1 mTLS 主方案）。
+	AuthenticateAgentByCert(ctx context.Context, fingerprint string) (*entity.Agent, error)
 }
 
-// AgentAuthMiddleware 解析 Agent 凭证并注入身份（16 §3.2）。
-func AgentAuthMiddleware(authenticator AgentAuthenticator) gin.HandlerFunc {
+// AgentAuthPolicy 是机器面鉴权策略（16 §S-2：mTLS 主 + token 备选）。
+type AgentAuthPolicy struct {
+	// MTLSPrimary 表示已启用 mTLS：请求带客户端证书时优先按证书解析身份。
+	MTLSPrimary bool
+	// AllowTokenFallback 表示 mTLS 启用后是否仍允许仅凭 token 认证。
+	// 默认 false（fail-closed）：生产容器化环境应只用 mTLS（16 §4.1 注意事项）。
+	AllowTokenFallback bool
+	// TrustedProxyHeader 允许从 `X-Agent-Cert-Fingerprint` 头读取指纹，
+	// 仅在 TLS 由受信前置（nginx/ingress）终止时开启；开启前必须确保后端端口不可被旁路直连。
+	TrustedProxyHeader bool
+}
+
+// 证书指纹头（受信前置终止 TLS 时使用）。
+const HeaderAgentCertFingerprint = "X-Agent-Cert-Fingerprint"
+
+// AgentAuthMiddleware 解析 Agent 凭证并注入身份（16 §3.2/§4.1）。
+//
+// 解析顺序：① TLS 客户端证书（或受信前置透传的指纹）→ 按指纹查绑定；
+// ② Bearer token（仅在策略允许时）。
+func AgentAuthMiddleware(authenticator AgentAuthenticator, policy AgentAuthPolicy) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if authenticator == nil {
 			dto.FailWithCode(c, apperr.CodeAgentUnauthorized, "机器面未启用")
+			c.Abort()
+			return
+		}
+		if fingerprint := ClientCertFingerprint(c, policy); fingerprint != "" {
+			agent, err := authenticator.AuthenticateAgentByCert(c.Request.Context(), fingerprint)
+			if err != nil {
+				dto.FailWithCode(c, agentAuthErrorCode(err), agentAuthErrorMessage(err))
+				c.Abort()
+				return
+			}
+			SetAgent(c, agent)
+			c.Next()
+			return
+		}
+		if policy.MTLSPrimary && !policy.AllowTokenFallback {
+			dto.FailWithCode(c, apperr.CodeAgentUnauthorized,
+				"缺少客户端证书：本环境已启用 mTLS（16 §4.1），不接受的 token 回退认证")
 			c.Abort()
 			return
 		}
@@ -46,16 +85,53 @@ func AgentAuthMiddleware(authenticator AgentAuthenticator) gin.HandlerFunc {
 		}
 		agent, err := authenticator.AuthenticateAgent(c.Request.Context(), raw)
 		if err != nil {
-			code := apperr.CodeOf(err)
-			if code == apperr.CodeCommonInternal || code == "" {
-				code = apperr.CodeAgentUnauthorized
-			}
-			dto.FailWithCode(c, code, apperr.MessageOf(err))
+			dto.FailWithCode(c, agentAuthErrorCode(err), agentAuthErrorMessage(err))
 			c.Abort()
 			return
 		}
 		SetAgent(c, agent)
 		c.Next()
+	}
+}
+
+// ClientCertFingerprint 取客户端证书指纹（TLS 终止于本进程，或受信前置透传）。
+func ClientCertFingerprint(c *gin.Context, policy AgentAuthPolicy) string {
+	if c.Request.TLS != nil && len(c.Request.TLS.PeerCertificates) > 0 {
+		sum := sha256.Sum256(c.Request.TLS.PeerCertificates[0].Raw)
+		return hex.EncodeToString(sum[:])
+	}
+	if policy.TrustedProxyHeader {
+		raw := strings.ToLower(strings.TrimSpace(c.GetHeader(HeaderAgentCertFingerprint)))
+		raw = strings.NewReplacer(":", "", " ", "").Replace(raw)
+		if raw != "" {
+			return raw
+		}
+	}
+	return ""
+}
+
+// agentAuthErrorCode 归一化错误码（内部错误不暴露给机器面，统一按未授权处理）。
+func agentAuthErrorCode(err error) apperr.Code {
+	code := apperr.CodeOf(err)
+	if code == apperr.CodeCommonInternal || code == "" {
+		return apperr.CodeAgentUnauthorized
+	}
+	return code
+}
+
+// agentAuthErrorMessage 归一化对外消息。
+//
+// 实测教训：仅归一化错误码是不够的——内部错误（如"数据库不可用"）的消息会随响应发给 Agent，
+// 泄漏后端可用性与组件细节（16 §4.3 要求机器面只回必要信息）。故内部/未知错误统一换成通用文案，
+// 业务错误（未授权/已吊销/证书未注册）保留原文案：这些是 Agent 需要据此自愈的提示。
+func agentAuthErrorMessage(err error) string {
+	// 注意：这里必须按**原始错误码**判断——归一化后内部错误已变成"未授权"，
+	// 若按归一化码分支会把内部细节当业务提示发出去（实测踩到）。
+	switch apperr.CodeOf(err) {
+	case apperr.CodeAgentUnauthorized, apperr.CodeAgentRevoked, apperr.CodePermissionDenied:
+		return apperr.MessageOf(err)
+	default:
+		return "Agent 认证失败：请检查凭证配置或联系平台管理员"
 	}
 }
 
