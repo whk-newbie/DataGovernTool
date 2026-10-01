@@ -39,6 +39,8 @@ import {
   loadTemplateOptions,
   type Option,
 } from '@/views/Qc/parentOptions'
+import ListPagination from '@/components/ListPagination.vue'
+import { usePagination } from '@/composables/usePagination'
 import { useAuthStore } from '@/stores/auth'
 
 const router = useRouter()
@@ -58,21 +60,35 @@ const canEdit = computed(() => authStore.hasPermission('qc_rule:edit'))
 
 const rules = ref<RuleVersion[]>([])
 const total = ref(0)
+/** 是否处于筛选状态（决定空态文案：无数据 vs 筛选无结果）。 */
+const hasFilter = computed(() =>
+  Boolean(filters.status || filters.severity || filters.ruleType || filters.keyword),
+)
+
+/** 重置：清空筛选并回到第 1 页。 */
+function resetFilters(): void {
+  filters.status = ''
+  filters.severity = ''
+  filters.ruleType = ''
+  filters.keyword = ''
+  pager.resetToFirstPage()
+  void load()
+}
 const stats = ref<Record<string, number>>({})
 const loading = ref(false)
+// 分页状态统一由 usePagination 管理（默认 20、记忆、越界钳制）；筛选变化时回第 1 页。
+const pager = usePagination('qc-rules')
 const filters = reactive({
   status: '',
   severity: '',
   ruleType: '',
   keyword: '',
-  page: 1,
-  pageSize: 20,
 })
 
 /** 加载规则列表。 */
 async function load(resetPage = false): Promise<void> {
   if (resetPage) {
-    filters.page = 1
+    pager.resetToFirstPage()
   }
   loading.value = true
   try {
@@ -81,11 +97,12 @@ async function load(resetPage = false): Promise<void> {
       severity: filters.severity || undefined,
       rule_type: filters.ruleType || undefined,
       keyword: filters.keyword || undefined,
-      page: filters.page,
-      page_size: filters.pageSize,
+      page: pager.page.value,
+      page_size: pager.pageSize.value,
     })
     rules.value = result.items ?? []
     total.value = result.total ?? 0
+    pager.setTotal(total.value)
     stats.value = result.status_stats ?? {}
   } catch (error) {
     const apiError = error as ApiError
@@ -424,11 +441,18 @@ onMounted(() => load())
           >查询</el-button
         >
         <el-button size="small" :icon="Refresh" :loading="loading" @click="load()">刷新</el-button>
+        <el-button size="small" :disabled="!hasFilter" @click="resetFilters">重置</el-button>
       </el-form-item>
     </el-form>
 
     <el-table v-loading="loading" :data="rules" stripe @row-click="openRule">
-      <el-table-column prop="rule_code" label="规则编码" min-width="180" />
+      <el-table
+        :empty-text="hasFilter ? '没有符合筛选条件的结果，可点「重置」清空条件' : '暂无数据'"
+        -column
+        prop="rule_code"
+        label="规则编码"
+        min-width="180"
+      />
       <el-table-column prop="rule_name" label="规则名" min-width="160" />
       <el-table-column prop="version" label="版本" width="90" />
       <el-table-column label="类型" width="130">
@@ -481,13 +505,14 @@ onMounted(() => load())
       </el-table-column>
     </el-table>
 
-    <el-pagination
-      v-model:current-page="filters.page"
-      :page-size="filters.pageSize"
+    <ListPagination
       :total="total"
-      layout="total, prev, pager, next"
-      class="rules__pager"
-      @current-change="load()"
+      :page="pager.page.value"
+      :page-size="pager.pageSize.value"
+      :disabled="loading"
+      @update:page="pager.onPageChange"
+      @update:page-size="pager.onSizeChange"
+      @change="load()"
     />
   </el-card>
 
