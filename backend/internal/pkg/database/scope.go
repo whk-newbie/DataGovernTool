@@ -3,6 +3,7 @@ package database
 import (
 	"context"
 	"fmt"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/apperr"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -80,4 +81,24 @@ func applyScope(ctx context.Context, tx pgx.Tx, scope Scope) error {
 		return err
 	}
 	return nil
+}
+
+// RequireTenantID 从范围中取租户 id，取不到时返回**可操作的业务错误**。
+//
+// 背景（实测缺陷）：平台管理员（sysadmin）的会话是**平台范围**（TenantID=0），
+// 但不少接口是租户级写操作（如导出作业落 `tenant_id` 外键）。此前直接拿 0 去写库，
+// 触发外键约束 → 返回 500「内部错误」，运维完全看不出"是身份用错了"。
+// 统一用本函数在入口处拦下，并给出明确指引。
+//
+// 用法：租户级写接口在拿到 scope 后立即调用，例如
+//
+//	tenantID, err := database.RequireTenantID(scope)
+//	if err != nil { dto.Fail(c, err); return }
+func RequireTenantID(scope Scope) (int64, error) {
+	if scope.TenantID <= 0 {
+		return 0, apperr.New(apperr.CodeCommonInvalidArgument,
+			"当前账号是平台管理员（无租户上下文），不能执行租户级操作：请改用租户管理员账号，"+
+				"或由平台侧指定目标租户后再操作")
+	}
+	return scope.TenantID, nil
 }

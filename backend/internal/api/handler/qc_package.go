@@ -22,6 +22,7 @@ import (
 	"github.com/whk-newbie/data-governance-platform/backend/internal/domain/entity"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/domain/rulespkg"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/apperr"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/database"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/service"
 )
 
@@ -215,8 +216,14 @@ func (h *QcPackageHandler) ExportPackage(c *gin.Context) {
 			return
 		}
 	}
+	// 平台管理员无租户上下文：此前直接拿 0 去写 tenant_id 外键 → 500 且无原因（实测缺陷）。
+	tenantID, err := database.RequireTenantID(scope)
+	if err != nil {
+		dto.Fail(c, err)
+		return
+	}
 	result, err := h.packages.ExportPackage(c.Request.Context(), service.ExportInput{
-		TenantID:      scope.TenantID,
+		TenantID:      tenantID,
 		TemplateCodes: req.TemplateCodes,
 		IncludeDicts:  req.IncludeDicts,
 		Format:        req.Format,

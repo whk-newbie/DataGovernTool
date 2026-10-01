@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 )
 
 // Code 是业务错误码（域前缀 + 语义，如 AUTH_UNAUTHORIZED）。
@@ -109,6 +110,31 @@ func (e *Error) Error() string {
 
 // Unwrap 支持 errors.Is/errors.As 追溯底层错误。
 func (e *Error) Unwrap() error { return e.cause }
+
+// CauseChain 把错误链上的每层原因拼成一行，供服务端日志排查。
+//
+// 背景：apperr.Wrap 会多层包裹（"写入采集数据失败" → "SQLSTATE 23503"），
+// 但响应只回最外层文案，日志若不打印链式原因就完全查不出根因（实测踩过）。
+// 输出形如：`写入采集数据失败 <- 违反外键约束 <- ERROR: ... (SQLSTATE 23503)`。
+func CauseChain(err error) string {
+	if err == nil {
+		return ""
+	}
+	parts := make([]string, 0, 4)
+	seen := map[string]struct{}{}
+	for current := err; current != nil; current = errors.Unwrap(current) {
+		message := strings.TrimSpace(current.Error())
+		if message == "" {
+			continue
+		}
+		if _, dup := seen[message]; dup {
+			continue
+		}
+		seen[message] = struct{}{}
+		parts = append(parts, message)
+	}
+	return strings.Join(parts, " <- ")
+}
 
 // New 构造业务错误。
 func New(code Code, message string) *Error {

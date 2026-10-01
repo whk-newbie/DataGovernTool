@@ -5,6 +5,7 @@
 package dto
 
 import (
+	"log/slog"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -53,7 +54,22 @@ func Created(c *gin.Context, data any) {
 // Fail 按业务错误码返回失败响应。
 func Fail(c *gin.Context, err error) {
 	code := apperr.CodeOf(err)
-	c.JSON(apperr.HTTPStatus(code), Response{
+	status := apperr.HTTPStatus(code)
+	// 5xx 一律把**完整原因链**写进服务端日志（响应仍只给"内部错误"）：
+	// 这是排查线上问题的唯一线索——实测踩过"接口 500 但日志里只有一行 http_request、
+	// 拿着 trace_id 查不出任何原因"的坑（导出接口即为此例）。
+	// 4xx 属业务拒绝、原因已通过 message 返回给调用方，不记日志以免刷屏。
+	if status >= 500 {
+		slog.Default().Error("请求处理失败（内部错误）",
+			slog.String("code", string(code)),
+			slog.String("path", c.Request.URL.Path),
+			slog.String("method", c.Request.Method),
+			slog.String("trace_id", logger.TraceID(c.Request.Context())),
+			slog.String("cause", apperr.CauseChain(err)),
+			slog.Any("error", err),
+		)
+	}
+	c.JSON(status, Response{
 		Code:    string(code),
 		Message: apperr.MessageOf(err),
 		TraceID: logger.TraceID(c.Request.Context()),
