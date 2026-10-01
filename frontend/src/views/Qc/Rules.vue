@@ -639,11 +639,13 @@ onMounted(async () => {
       </el-table-column>
       <el-table-column label="启用" width="90">
         <template #default="{ row }">
-          <el-switch
-            :model-value="row.is_enabled !== false"
-            :disabled="!canEdit"
-            @change="(value: boolean) => toggleEnabled(row, value)"
-          />
+          <span @click.stop>
+            <el-switch
+              :model-value="row.is_enabled !== false"
+              :disabled="!canEdit"
+              @change="(value: boolean) => toggleEnabled(row, value)"
+            />
+          </span>
         </template>
       </el-table-column>
       <el-table-column label="状态" width="110">

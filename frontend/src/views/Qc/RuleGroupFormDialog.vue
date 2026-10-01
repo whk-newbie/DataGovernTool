@@ -18,7 +18,12 @@ import {
   type RuleGroupVersion,
   type SaveRuleGroupInput,
 } from '@/api/qcConfig'
-import { loadAssetOptions, loadFieldOptions, loadTemplateOptions, type Option } from '@/views/Qc/parentOptions'
+import {
+  loadAssetOptions,
+  loadFieldOptions,
+  loadTemplateOptions,
+  type Option,
+} from '@/views/Qc/parentOptions'
 import type { ApiError } from '@/types/api'
 
 const props = withDefaults(
@@ -177,9 +182,16 @@ async function save(): Promise<void> {
           style="width: 100%"
           :disabled="templateLocked"
         >
-          <el-option v-for="item in templateOptions" :key="item.value" :label="item.label" :value="item.value" />
+          <el-option
+            v-for="item in templateOptions"
+            :key="item.value"
+            :label="item.label"
+            :value="item.value"
+          />
         </el-select>
-        <div v-if="templateLocked" class="dialog-hint">模板归属来自模板页上下文，已锁定不可更改。</div>
+        <div v-if="templateLocked" class="dialog-hint">
+          模板归属来自模板页上下文，已锁定不可更改。
+        </div>
       </el-form-item>
       <el-form-item label="规则组名称" required>
         <el-input v-model="form.groupName" placeholder="如 身份证字段校验组" />
@@ -195,7 +207,12 @@ async function save(): Promise<void> {
           style="width: 100%"
           @change="onAssetChange"
         >
-          <el-option v-for="item in assetOptions" :key="item.value" :label="item.label" :value="item.value" />
+          <el-option
+            v-for="item in assetOptions"
+            :key="item.value"
+            :label="item.label"
+            :value="item.value"
+          />
         </el-select>
       </el-form-item>
       <el-form-item label="目标字段" required>
@@ -205,7 +222,12 @@ async function save(): Promise<void> {
           placeholder="先选资产，再从已发布契约字段中选择"
           style="width: 100%"
         >
-          <el-option v-for="item in fieldOptions" :key="item.value" :label="item.label" :value="item.value" />
+          <el-option
+            v-for="item in fieldOptions"
+            :key="item.value"
+            :label="item.label"
+            :value="item.value"
+          />
         </el-select>
       </el-form-item>
       <el-form-item label="组内逻辑">
