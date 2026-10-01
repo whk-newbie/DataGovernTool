@@ -17,6 +17,11 @@ services:
       # PG15：NULLS NOT DISTINCT 等特性依赖
       POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale=C"
     ports: ["5432:5432"]
+    # 集成测试会在库里累积大量 capture_* 表（每次测试建表不清理），而 RLS 应用/权限校验
+    # 需要按表加锁，默认 max_locks_per_transaction=64 会在表数很多时报
+    # "out of shared memory (SQLSTATE 53200)"（实测 2.4 万张表时必现）。
+    # 这里提高上限作为开发库的兜底；根治办法是定期清理测试残留表（已登记）。
+    command: ["postgres", "-c", "max_locks_per_transaction=512"]
     volumes:
       - pg_data:/var/lib/postgresql/data
     healthcheck:
