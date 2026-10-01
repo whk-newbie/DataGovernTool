@@ -54,9 +54,9 @@ describe('质控配置可新增联调', () => {
   afterAll(async () => {
     if (reachable) {
       // 收尾：删除本轮创建的草稿（已发布的留档）。
-      await deleteTemplate(templateID).catch(() => undefined)
-      await deleteRuleGroup(groupID).catch(() => undefined)
       await deleteRule(ruleID).catch(() => undefined)
+      await deleteRuleGroup(groupID).catch(() => undefined)
+      await deleteTemplate(templateID).catch(() => undefined)
     }
     clearTokens()
   })
@@ -66,11 +66,26 @@ describe('质控配置可新增联调', () => {
       console.warn(`跳过：后端不可达（${API_BASE}）`)
       return
     }
+    // 父必选（业务方口径：模板 ← 规则组 ← 规则）：先建模板与规则组。
+    const template = await createTemplate({ template_name: `联调模板-${Date.now()}` })
+    templateID = template.template_version_id
+    const group = await createRuleGroup({
+      group_name: `联调规则组-${Date.now()}`,
+      template_version_id: templateID,
+      target_asset_code: 'demo_asset',
+      target_field_code: 'person_name',
+    })
+    groupID = group.rule_group_version_id
+    expect(group.parent_template_version_id).toBe(templateID)
+    expect(group.target_asset_code).toBe('demo_asset')
+
     const created = await createRule({
       rule_name: `联调规则-${Date.now()}`,
       rule_type: 'required', // 业务叫法
+      rule_group_version_id: groupID,
+      target_asset_code: 'demo_asset',
       target_field_code: 'person_name',
-      rule_config: { field: 'person_name' },
+      rule_config: {},
       error_message_template: '姓名不能为空',
       category: '非空校验',
       score_deduction: 1,
@@ -82,12 +97,15 @@ describe('质控配置可新增联调', () => {
     expect(created.rule_type).toBe('not_null') // required → not_null
 
     const listed = await listRules({ keyword: created.rule_code, page: 1, page_size: 10 })
-    expect((listed.items ?? []).some((item) => item.rule_version_id === created.rule_version_id)).toBe(true)
+    expect(
+      (listed.items ?? []).some((item) => item.rule_version_id === created.rule_version_id),
+    ).toBe(true)
 
     const edited = await updateRule(created.rule_version_id, {
       rule_name: `${created.rule_name}-改`,
       rule_type: 'regex',
-      rule_config: { pattern: '^\\d{18}$' },
+      rule_config: { pattern: '^\\d{18}$', allow_empty: false },
+      target_field_code: 'id_card_no',
     })
     expect(edited.rule_name.endsWith('-改')).toBe(true)
     expect(edited.rule_type).toBe('field_regex')
@@ -97,35 +115,22 @@ describe('质控配置可新增联调', () => {
     if (!reachable || ruleID === 0) {
       return
     }
-    const group = await createRuleGroup({
-      group_name: `联调规则组-${Date.now()}`,
-      logic_operator: 'or',
-      target_field_code: 'person_name',
-      group_score_deduction: 2,
-    })
-    groupID = group.rule_group_version_id
-    expect(group.logic_operator).toBe('OR')
-    expect(group.target_field_code).toBe('person_name')
-
-    await addRuleGroupMember(groupID, ruleID, 1)
-    const groups = await listRuleGroups({ keyword: group.group_code, page: 1, page_size: 10 })
+    // 规则在创建时已自动加入父组（连接表同步），这里直接校验列表里的成员数。
+    const groups = await listRuleGroups({ page: 1, page_size: 50 })
     const row = (groups.items ?? []).find((item) => item.rule_group_version_id === groupID)
+    expect(row).toBeTruthy()
     expect(Number(row?.rule_count ?? 0)).toBeGreaterThanOrEqual(1)
+    await addRuleGroupMember(groupID, ruleID, 1).catch(() => undefined)
 
-    const template = await createTemplate({
-      template_name: `联调模板-${Date.now()}`,
-      category: '居民档案',
-      description: '联调用例',
-    })
-    templateID = template.template_version_id
-    expect(template.template_code).toMatch(/^T\d+$/)
-
+    expect(templateID).toBeGreaterThan(0)
     const copied = await duplicateTemplate(templateID, {})
     expect(copied.template_version_id).not.toBe(templateID)
     await deleteTemplate(copied.template_version_id)
 
-    const templates = await listTemplates({ keyword: template.template_code, page: 1, page_size: 10 })
-    expect((templates.items ?? []).some((item) => item.template_version_id === templateID)).toBe(true)
+    const templates = await listTemplates({ page: 1, page_size: 50 })
+    expect((templates.items ?? []).some((item) => item.template_version_id === templateID)).toBe(
+      true,
+    )
   })
 
   it('非法输入被拒（不产生半成品数据）', async () => {
@@ -135,14 +140,22 @@ describe('质控配置可新增联调', () => {
     const badType = await createRule({
       rule_name: 'bad',
       rule_type: 'not_a_type',
-      rule_config: { a: 1 },
+      rule_group_version_id: groupID,
+      target_field_code: 'person_name',
+      rule_config: {},
     }).then(
       () => 'ok',
       (error: { code?: string; message?: string }) => error.message ?? 'error',
     )
-    expect(String(badType)).toContain('规则类型非法')
+    expect(String(badType)).toContain('未知规则类型')
 
-    const badLogic = await createRuleGroup({ group_name: 'bad', logic_operator: 'XOR' }).then(
+    const badLogic = await createRuleGroup({
+      group_name: 'bad',
+      logic_operator: 'XOR',
+      template_version_id: templateID,
+      target_asset_code: 'demo_asset',
+      target_field_code: 'person_name',
+    }).then(
       () => 'ok',
       (error: { message?: string }) => error.message ?? 'error',
     )

@@ -250,7 +250,12 @@ export const GROUP_LOGIC_OPERATORS = ['AND', 'OR'] as const
 export interface SaveRuleInput {
   rule_code?: string
   rule_name: string
+  /** 业务规则类型（required/regex/range/enum/not_in/eq/ne/unique/custom_sql），服务端翻译为规范类型。 */
   rule_type: string
+  /** 所属规则组（000017：规则必属一个规则组，父子必选）。 */
+  rule_group_version_id?: number
+  /** 目标资产（"表"维度）。 */
+  target_asset_code?: string
   target_field_code?: string
   rule_config: Record<string, unknown>
   error_message_template?: string
@@ -264,9 +269,13 @@ export interface SaveRuleInput {
 export interface SaveRuleGroupInput {
   group_code?: string
   group_name: string
+  /** 所属模板（000017：规则组必属一个模板，父子必选）。 */
+  template_version_id?: number
   logic_operator?: string
   /** 字段级规则组的目标字段（参考实现经验：组绑定字段，组级扣分与提示才有落点）。 */
   target_field_code?: string
+  /** 目标资产（"表"维度，000017 新增）。 */
+  target_asset_code?: string
   group_score_deduction?: number
 }
 

@@ -10,7 +10,7 @@ import (
 
 // QcRunRequest 是 POST /api/v1/qc/runs 请求体。
 type QcRunRequest struct {
-	TemplateVersionID int64 `json:"template_version_id" binding:"required"`
+	TemplateVersionID int64 `json:"template_version_id"`
 	CaptureBatchID    int64 `json:"capture_batch_id" binding:"required"`
 	MaxIssues         int   `json:"max_issues"`
 	TimeoutSeconds    int   `json:"timeout_seconds"`
@@ -155,7 +155,7 @@ type CreateRuleRequest struct {
 	// RuleType 用业务叫法（required/regex/range/enum/not_in/eq/ne/…），服务端翻译为规范类型。
 	RuleType string `json:"rule_type" binding:"required,max=50"`
 	// RuleGroupVersionID 是所属规则组（业务方口径：必选，模板←规则组←规则）。
-	RuleGroupVersionID   int64          `json:"rule_group_version_id" binding:"required"`
+	RuleGroupVersionID   int64          `json:"rule_group_version_id"`
 	TargetAssetCode      string         `json:"target_asset_code" binding:"max=100"`
 	TargetFieldCode      string         `json:"target_field_code" binding:"max=100"`
 	RuleConfig           map[string]any `json:"rule_config" binding:"required"`
@@ -170,8 +170,8 @@ type CreateRuleRequest struct {
 type CreateRuleGroupRequest struct {
 	GroupCode string `json:"group_code" binding:"max=100"`
 	GroupName string `json:"group_name" binding:"required,max=200"`
-	// TemplateVersionID 是所属模板（业务方口径：必选，模板←规则组←规则）。
-	TemplateVersionID   int64   `json:"template_version_id" binding:"required"`
+	// TemplateVersionID 是所属模板（业务方口径：**创建必选**）；同上，binding 不标 required。
+	TemplateVersionID   int64   `json:"template_version_id"`
 	LogicOperator       string  `json:"logic_operator" binding:"max=10"`
 	TargetAssetCode     string  `json:"target_asset_code" binding:"max=100"`
 	TargetFieldCode     string  `json:"target_field_code" binding:"max=100"`
