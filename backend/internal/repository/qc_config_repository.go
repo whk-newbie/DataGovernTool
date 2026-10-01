@@ -46,6 +46,8 @@ type RuleVersionView struct {
 	CreatedAt            time.Time
 	UpdatedAt            time.Time
 	UpdatedBy            string
+	// IsEnabled 运行期启用开关（000019；与 status 正交）。
+	IsEnabled bool
 	// 父级链路（模板 › 规则组）：列表页要显示"这条规则属于谁"，
 	// 否则改完规则不知道该去哪个模板下验证。历史数据可能为空（无父）。
 	ParentGroupCode    string
@@ -85,7 +87,7 @@ const ruleVersionColumns = `
 	rule_config, COALESCE(error_message_template, ''), severity, COALESCE(category, ''),
 	COALESCE(score_deduction, 0), COALESCE(remediation_strategy, ''), status,
 	published_at, COALESCE(published_by, ''), deprecated_at, COALESCE(deprecated_by, ''),
-	COALESCE(needs_verify, FALSE), created_at, updated_at, COALESCE(updated_by, '')`
+	COALESCE(needs_verify, FALSE), is_enabled, created_at, updated_at, COALESCE(updated_by, '')`
 
 // ListRuleVersions 分页查询规则版本（按 id 倒序，最新在前）。
 func (r *QcConfigRepository) ListRuleVersions(ctx context.Context, tx pgx.Tx, tenantID int64, filter RuleVersionFilter) ([]RuleVersionView, int64, error) {
@@ -147,7 +149,7 @@ func scanRuleVersionWithParent(row pgx.Row) (RuleVersionView, error) {
 		&version.RuleType, &version.TargetFieldCode, &version.RuleConfig, &version.ErrorMessageTemplate,
 		&version.Severity, &version.Category, &version.ScoreDeduction, &version.RemediationStrategy,
 		&version.Status, &version.PublishedAt, &version.PublishedBy, &version.DeprecatedAt,
-		&version.DeprecatedBy, &version.NeedsVerify, &version.CreatedAt, &version.UpdatedAt, &version.UpdatedBy,
+		&version.DeprecatedBy, &version.NeedsVerify, &version.IsEnabled, &version.CreatedAt, &version.UpdatedAt, &version.UpdatedBy,
 		&version.ParentGroupCode, &version.ParentGroupName,
 		&version.ParentTemplateCode, &version.ParentTemplateName)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -226,7 +228,9 @@ type TemplateVersionView struct {
 	Description  string
 	Status       string
 	// IsLocked 表示模板已锁定（000016 新增；锁定后不可编辑/增删成员）。
-	IsLocked     bool
+	IsLocked bool
+	// IsEnabled 运行期启用开关（000019）。
+	IsEnabled    bool
 	PublishedAt  *time.Time
 	PublishedBy  string
 	DeprecatedAt *time.Time
@@ -267,7 +271,7 @@ func (r *QcConfigRepository) ListTemplateVersions(ctx context.Context, tx pgx.Tx
 	// 绑定关系用聚合子查询一次取回，避免逐行查询。
 	const query = `
 		SELECT t.id, t.tenant_id, t.template_code, t.template_name, t.version, COALESCE(t.category, ''),
-		       COALESCE(t.description, ''), COALESCE(t.is_locked, FALSE),
+		       COALESCE(t.description, ''), COALESCE(t.is_locked, FALSE), t.is_enabled,
 		       t.status, t.published_at, COALESCE(t.published_by, ''), t.deprecated_at,
 		       COALESCE(t.deprecated_by, ''), COALESCE(t.needs_verify, FALSE),
 		       t.created_at, t.updated_at, COALESCE(t.updated_by, ''),
@@ -290,7 +294,7 @@ func (r *QcConfigRepository) ListTemplateVersions(ctx context.Context, tx pgx.Tx
 	for rows.Next() {
 		var version TemplateVersionView
 		if err := rows.Scan(&version.ID, &version.TenantID, &version.TemplateCode, &version.TemplateName,
-			&version.Version, &version.Category, &version.Description, &version.IsLocked,
+			&version.Version, &version.Category, &version.Description, &version.IsLocked, &version.IsEnabled,
 			&version.Status, &version.PublishedAt, &version.PublishedBy,
 			&version.DeprecatedAt, &version.DeprecatedBy, &version.NeedsVerify, &version.CreatedAt,
 			&version.UpdatedAt, &version.UpdatedBy, &version.RuleCount, &version.AssetCodes); err != nil {
@@ -308,7 +312,8 @@ func scanRuleVersionView(row pgx.Row) (RuleVersionView, error) {
 		&version.RuleType, &version.TargetFieldCode, &version.RuleConfig, &version.ErrorMessageTemplate,
 		&version.Severity, &version.Category, &version.ScoreDeduction, &version.RemediationStrategy,
 		&version.Status, &version.PublishedAt, &version.PublishedBy, &version.DeprecatedAt,
-		&version.DeprecatedBy, &version.NeedsVerify, &version.CreatedAt, &version.UpdatedAt, &version.UpdatedBy)
+		&version.DeprecatedBy, &version.NeedsVerify, &version.IsEnabled, &version.CreatedAt,
+		&version.UpdatedAt, &version.UpdatedBy)
 	if err == pgx.ErrNoRows {
 		return RuleVersionView{}, ErrNotFound
 	}
@@ -331,7 +336,9 @@ type RuleGroupVersionView struct {
 	// TemplateVersionID 是所属模板（000017 严格父子）。
 	TemplateVersionID int64
 	// TargetAssetCode 是目标资产（"表"维度）。
-	TargetAssetCode     string
+	TargetAssetCode string
+	// IsEnabled 运行期启用开关（000019）。
+	IsEnabled           bool
 	GroupScoreDeduction float64
 	Status              string
 	NeedsVerify         bool

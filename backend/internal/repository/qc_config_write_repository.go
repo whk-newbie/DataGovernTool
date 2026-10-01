@@ -448,23 +448,65 @@ var allowedQcCodeTargets = map[string]bool{
 }
 
 // 写路径列集合（比读路径少统计列，避免为写操作附带子查询）。
+// SetRuleEnabled 设置规则启用开关（运行期开关，与 status 正交；000019）。
+func (r *QcConfigRepository) SetRuleEnabled(ctx context.Context, tx pgx.Tx, tenantID, versionID int64,
+	enabled bool) (*RuleVersionView, error) {
+	view, err := scanRuleVersionView(tx.QueryRow(ctx, `UPDATE qc_rule_versions SET is_enabled = $3, updated_at = NOW()
+		WHERE id = $1 AND tenant_id = $2 RETURNING `+ruleVersionColumns, versionID, tenantID, enabled))
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("设置规则启用状态失败: %w", err)
+	}
+	return &view, nil
+}
+
+// SetRuleGroupEnabled 设置规则组启用开关（000019）。
+func (r *QcConfigRepository) SetRuleGroupEnabled(ctx context.Context, tx pgx.Tx, tenantID, versionID int64,
+	enabled bool) (*RuleGroupVersionView, error) {
+	view, err := scanRuleGroupWriteRow(tx.QueryRow(ctx, `UPDATE qc_rule_group_versions SET is_enabled = $3, updated_at = NOW()
+		WHERE id = $1 AND tenant_id = $2 RETURNING `+ruleGroupWriteColumns, versionID, tenantID, enabled))
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("设置规则组启用状态失败: %w", err)
+	}
+	return &view, nil
+}
+
+// SetTemplateEnabled 设置模板启用开关（000019）。
+func (r *QcConfigRepository) SetTemplateEnabled(ctx context.Context, tx pgx.Tx, tenantID, versionID int64,
+	enabled bool) (*TemplateVersionView, error) {
+	view, err := scanTemplateWriteRow(tx.QueryRow(ctx, `UPDATE qc_template_versions SET is_enabled = $3, updated_at = NOW()
+		WHERE id = $1 AND tenant_id = $2 RETURNING `+templateWriteColumns, versionID, tenantID, enabled))
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("设置模板启用状态失败: %w", err)
+	}
+	return &view, nil
+}
+
 // 注意：写路径列必须与 scanRuleGroupWriteRow 一一对应；漏列会让接口返回空值
 // （实测：创建规则组后响应里 parent_template_version_id/target_asset_code 为 null，界面回显不了父级）。
 const ruleGroupWriteColumns = `
 	id, tenant_id, group_code, group_name, version, COALESCE(logic_operator, 'AND'),
 	COALESCE(target_field_code, ''), COALESCE(template_version_id, 0), COALESCE(target_asset_code, ''),
-	COALESCE(group_score_deduction, 0), status, created_at, updated_at`
+	COALESCE(group_score_deduction, 0), is_enabled, status, created_at, updated_at`
 
 const templateWriteColumns = `
 	id, tenant_id, template_code, template_name, version, COALESCE(category, ''),
-	COALESCE(description, ''), status, COALESCE(is_locked, FALSE), created_at, updated_at`
+	COALESCE(description, ''), COALESCE(is_locked, FALSE), is_enabled, status, created_at, updated_at`
 
 // scanRuleGroupWriteRow 扫描规则组写路径结果。
 func scanRuleGroupWriteRow(row pgx.Row) (RuleGroupVersionView, error) {
 	var view RuleGroupVersionView
 	err := row.Scan(&view.ID, &view.TenantID, &view.GroupCode, &view.GroupName, &view.Version,
 		&view.LogicOperator, &view.TargetFieldCode, &view.TemplateVersionID, &view.TargetAssetCode,
-		&view.GroupScoreDeduction, &view.Status, &view.CreatedAt, &view.UpdatedAt)
+		&view.GroupScoreDeduction, &view.IsEnabled, &view.Status, &view.CreatedAt, &view.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return RuleGroupVersionView{}, ErrNotFound
 	}
@@ -478,7 +520,8 @@ func scanRuleGroupWriteRow(row pgx.Row) (RuleGroupVersionView, error) {
 func scanTemplateWriteRow(row pgx.Row) (TemplateVersionView, error) {
 	var view TemplateVersionView
 	err := row.Scan(&view.ID, &view.TenantID, &view.TemplateCode, &view.TemplateName, &view.Version,
-		&view.Category, &view.Description, &view.Status, &view.IsLocked, &view.CreatedAt, &view.UpdatedAt)
+		&view.Category, &view.Description, &view.IsLocked, &view.IsEnabled, &view.Status,
+		&view.CreatedAt, &view.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return TemplateVersionView{}, ErrNotFound
 	}
