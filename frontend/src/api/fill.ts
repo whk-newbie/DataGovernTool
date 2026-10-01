@@ -93,7 +93,12 @@ export interface FillRecheckResult {
 
 /** GET /api/v1/fill/batches（需 qc_issue:view）。 */
 export function listFillBatches(
-  query: { page?: number; page_size?: number } = {},
+  query: {
+    /** 关键字：批次名 / 批次号 / QC 运行 ID（服务端筛选，跨页有效）。 */
+    keyword?: string
+    page?: number
+    page_size?: number
+  } = {},
 ): Promise<PageResult<RemediationBatch>> {
   return api.get<PageResult<RemediationBatch>>('/fill/batches', { ...query })
 }

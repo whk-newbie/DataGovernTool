@@ -499,14 +499,14 @@ func (s *FillService) Recheck(
 }
 
 // ListBatches 列出补救批次。
-func (s *FillService) ListBatches(ctx context.Context, tenantID int64, page, pageSize int) ([]repository.RemediationBatch, int64, error) {
+func (s *FillService) ListBatches(ctx context.Context, tenantID int64, keyword string, page, pageSize int) ([]repository.RemediationBatch, int64, error) {
 	normalizePaging(&page, &pageSize)
 	var (
 		batches []repository.RemediationBatch
 		total   int64
 	)
 	if err := database.WithTx(ctx, s.pool, database.TenantScope(tenantID), func(tx pgx.Tx) error {
-		list, count, err := s.fill.ListRemediationBatches(ctx, tx, tenantID, page, pageSize)
+		list, count, err := s.fill.ListRemediationBatches(ctx, tx, tenantID, keyword, page, pageSize)
 		if err != nil {
 			return err
 		}

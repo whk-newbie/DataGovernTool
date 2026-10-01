@@ -249,18 +249,26 @@ type RemediationBatch struct {
 }
 
 // ListRemediationBatches 列出补救批次。
-func (r *FillRepository) ListRemediationBatches(ctx context.Context, tx pgx.Tx, tenantID int64, page, pageSize int) ([]RemediationBatch, int64, error) {
+func (r *FillRepository) ListRemediationBatches(ctx context.Context, tx pgx.Tx, tenantID int64, keyword string, page, pageSize int) ([]RemediationBatch, int64, error) {
+	// keyword 支持批次名 / 批次号 / QC 运行 ID 模糊匹配。
+	// 说明：界面此前是"只过滤当前页"的前端筛选，跨页检索会漏结果（看起来能用、实际不完整），
+	// 故改为服务端筛选：条件进 SQL，分页与总数一致。
+	const filter = `
+		WHERE tenant_id = $1
+		  AND ($2 = '' OR COALESCE(name, '') ILIKE '%' || $2 || '%'
+		       OR batch_no ILIKE '%' || $2 || '%'
+		       OR qc_run_id::text LIKE '%' || $2 || '%')`
 	var total int64
-	if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM remediation_batches WHERE tenant_id = $1`, tenantID).Scan(&total); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM remediation_batches`+filter, tenantID, keyword).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("统计补救批次失败: %w", err)
 	}
 
 	const query = `
 		SELECT id, tenant_id, qc_run_id, batch_no, COALESCE(name, ''), status,
 		       COALESCE(created_by, ''), created_at, updated_at
-		FROM remediation_batches WHERE tenant_id = $1
-		ORDER BY id DESC LIMIT $2 OFFSET $3`
-	rows, err := tx.Query(ctx, query, tenantID, pageSize, (page-1)*pageSize)
+		FROM remediation_batches` + filter + `
+		ORDER BY id DESC LIMIT $3 OFFSET $4`
+	rows, err := tx.Query(ctx, query, tenantID, keyword, pageSize, (page-1)*pageSize)
 	if err != nil {
 		return nil, 0, fmt.Errorf("查询补救批次失败: %w", err)
 	}

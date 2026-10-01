@@ -60,7 +60,7 @@ func (h *FillHandler) ListBatches(c *gin.Context) {
 	}
 	page := parseIntDefault(c.Query("page"), 1)
 	pageSize := parseIntDefault(c.Query("page_size"), 20)
-	batches, total, err := h.fill.ListBatches(c.Request.Context(), scope.TenantID, page, pageSize)
+	batches, total, err := h.fill.ListBatches(c.Request.Context(), scope.TenantID, c.Query("keyword"), page, pageSize)
 	if err != nil {
 		dto.Fail(c, err)
 		return

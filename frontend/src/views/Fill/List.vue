@@ -20,6 +20,8 @@ import { useAuthStore } from '@/stores/auth'
 import type { ApiError } from '@/types/api'
 import { formatDateTime } from '@/utils/format'
 import { fillStatusLabel, fillStatusType } from '@/views/Fill/fill'
+import { usePagination } from '@/composables/usePagination'
+import ListPagination from '@/components/ListPagination.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -29,7 +31,9 @@ const canResolve = computed(() => authStore.hasPermission('qc_issue:resolve'))
 const loading = ref(false)
 const rows = ref<RemediationBatch[]>([])
 const total = ref(0)
-const filters = reactive({ page: 1, pageSize: 20, runKeyword: '' })
+// 分页状态统一由 usePagination 管理（默认 20、记忆、越界钳制）。
+const pager = usePagination('fill-batches')
+const filters = reactive({ runKeyword: '' })
 
 /** 生成批次对话框（支持从质控结果页 `?qc_run_id=` 带入）。 */
 const dialog = reactive({ visible: false, saving: false })
@@ -39,9 +43,14 @@ const form = reactive({ qcRunID: 0, name: '', maxItems: 500 })
 async function load(): Promise<void> {
   loading.value = true
   try {
-    const result = await listFillBatches({ page: filters.page, page_size: filters.pageSize })
+    const result = await listFillBatches({
+      keyword: filters.runKeyword.trim() || undefined,
+      page: pager.page.value,
+      page_size: pager.pageSize.value,
+    })
     rows.value = result.items ?? []
     total.value = result.total ?? 0
+    pager.setTotal(total.value)
   } catch (error) {
     ElMessage.error((error as ApiError).message)
   } finally {
@@ -86,14 +95,23 @@ function openDetail(row: RemediationBatch): void {
   void router.push({ name: 'FillDetail', params: { id: String(row.remediation_batch_id) } })
 }
 
-/** 按 QC 运行 ID 过滤（前端侧过滤当前页；跨页检索需后端支持，已在计划文档登记）。 */
-const visibleRows = computed(() => {
-  const keyword = filters.runKeyword.trim()
-  if (!keyword) {
-    return rows.value
-  }
-  return rows.value.filter((row) => String(row.qc_run_id).includes(keyword))
-})
+/**
+ * 列表数据直接使用接口返回（筛选已在**服务端**完成）。
+ *
+ * 改造前这里是"过滤当前页"的前端筛选：看起来能用，跨页检索却会漏结果——
+ * 已按方案 A 补后端 keyword 参数（批次名/批次号/QC 运行 ID），故此处不再做二次过滤。
+ */
+const visibleRows = computed(() => rows.value)
+
+/** 是否处于筛选状态（决定空态文案）。 */
+const hasFilter = computed(() => Boolean(filters.runKeyword.trim()))
+
+/** 重置：清空筛选并回到第 1 页。 */
+function resetFilters(): void {
+  filters.runKeyword = ''
+  pager.resetToFirstPage()
+  void load()
+}
 
 onMounted(load)
 </script>
@@ -114,7 +132,8 @@ onMounted(load)
             >
               由质控运行生成批次
             </el-button>
-            <el-button size="small" :icon="Refresh" @click="load">刷新</el-button>
+            <el-button size="small" :icon="Refresh" @click="load">刷新</el-button
+            ><el-button size="small" :disabled="!hasFilter" @click="resetFilters">重置</el-button>
           </div>
         </div>
       </template>
@@ -141,7 +160,14 @@ onMounted(load)
         </el-form-item>
       </el-form>
 
-      <el-table v-loading="loading" :data="visibleRows" size="small" border @row-click="openDetail">
+      <el-table
+        v-loading="loading"
+        :data="visibleRows"
+        size="small"
+        border
+        @row-click="openDetail"
+        :empty-text="hasFilter ? '没有符合筛选条件的批次，可点「重置」清空条件' : '暂无回填批次'"
+      >
         <el-table-column prop="batch_no" label="批次编号" min-width="200" />
         <el-table-column prop="name" label="名称" min-width="150" />
         <el-table-column prop="qc_run_id" label="来源 QC 运行" width="130" />
@@ -165,15 +191,14 @@ onMounted(load)
         </el-table-column>
       </el-table>
 
-      <el-pagination
-        v-model:current-page="filters.page"
-        v-model:page-size="filters.pageSize"
-        class="fill-list__pager"
-        layout="total, sizes, prev, pager, next"
+      <ListPagination
         :total="total"
-        :page-sizes="[20, 50, 100]"
-        @current-change="load"
-        @size-change="load"
+        :page="pager.page.value"
+        :page-size="pager.pageSize.value"
+        :disabled="loading"
+        @update:page="pager.onPageChange"
+        @update:page-size="pager.onSizeChange"
+        @change="load()"
       />
     </el-card>
 
