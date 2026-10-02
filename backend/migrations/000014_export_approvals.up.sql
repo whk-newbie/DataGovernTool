@@ -61,7 +61,7 @@ SELECT app_apply_tenant_rls('export_approvals'::regclass);
 -- 权限点：导出审批（20 §4.2 approver）。resource=export、action=approve。
 INSERT INTO permissions (code, name, resource, action, group_code, description)
 VALUES ('export:approve', '导出审批', 'export', 'approve', 'audit',
-        '批准/驳回导出申请（含明文列或超机构范围的导出必经审批，20 §4.2）')
+        '批准/驳回导出申请（含明文列或超机构范围的导出必经审批）')
 ON CONFLICT (code) DO NOTHING;
 
 -- 授予既有管理员角色：租户管理员（tenant_admin）与平台管理员（platform_admin）。

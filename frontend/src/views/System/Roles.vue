@@ -321,14 +321,13 @@ onMounted(load)
         v-model="permissionKeyword"
         class="roles__search"
         clearable
-        placeholder="搜索权限（中文名 / code / 说明），例如：规则发布、qc_rule:publish"
+        placeholder="搜索权限（按中文名或说明），例如：规则发布、导出审批"
       />
 
       <div class="roles__groups">
         <div v-for="group in groups" :key="group.group" class="roles__group">
           <div class="roles__group-head">
             <span class="roles__group-name">{{ group.label }}</span>
-            <span class="roles__group-code">{{ group.group }}</span>
             <el-button
               link
               type="primary"
@@ -359,7 +358,6 @@ onMounted(load)
               <span class="roles__perm-name" :title="item.description || item.code">
                 {{ permissionLabel(item) }}
               </span>
-              <span class="roles__perm-code">{{ item.code }}</span>
             </el-checkbox>
           </el-checkbox-group>
         </div>
