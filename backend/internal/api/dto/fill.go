@@ -77,3 +77,26 @@ func NewRemediationItemResponses(items []repository.RemediationItem) []Remediati
 
 // ValidationIssuesResponse 是校验问题视图（复用领域结构，保持字段口径一致）。
 type ValidationIssuesResponse = []fill.ValidationIssue
+
+// FillUploadRequest 是回填上传请求（03 §6：整行数据按回填模板填写）。
+//
+// Rows 为**整行原文**（键为模板列名，回填列以 `_回填` 结尾）：
+// 不拆成固定字段，因为列集合由回填模板决定（参考实现同样以 JSONB 整行入队）。
+type FillUploadRequest struct {
+	BatchName string           `json:"batch_name" binding:"max=100"`
+	Rows      []map[string]any `json:"rows" binding:"required,min=1"`
+}
+
+// FillUploadResponse 回填上传结果（入队即返回，处理异步）。
+type FillUploadResponse struct {
+	CaptureBatchID int64 `json:"capture_batch_id"`
+	Enqueued       int   `json:"enqueued"`
+}
+
+// FillQueueStatusResponse 回填队列进度。
+type FillQueueStatusResponse struct {
+	Pending    int64 `json:"pending"`
+	Processing int64 `json:"processing"`
+	Completed  int64 `json:"completed"`
+	Failed     int64 `json:"failed"`
+}

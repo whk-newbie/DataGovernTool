@@ -210,6 +210,9 @@ func New(opts Options) *gin.Engine {
 		fillGroup.POST("/fill/batches/:batch_id/values", middleware.RequirePermission("qc_issue:resolve"), opts.FillHandler.SubmitValues)
 		fillGroup.POST("/fill/batches/:batch_id/execute", middleware.RequirePermission("qc_issue:resolve"), opts.FillHandler.ExecuteFill)
 		fillGroup.POST("/fill/batches/:batch_id/recheck", middleware.RequirePermission("qc_run:execute"), opts.FillHandler.Recheck)
+		// 回填归并采集（000020）：上传整行入队，处理异步；队列进度可查。
+		fillGroup.POST("/fill/uploads", middleware.RequirePermission("qc_issue:resolve"), opts.FillHandler.UploadFill)
+		fillGroup.GET("/fill/queue/status", middleware.RequirePermission("qc_issue:view"), opts.FillHandler.FillQueueStatus)
 	}
 	// M6：SSE 统一网关（24 §6.1）——ticket 鉴权 + 频道订阅
 	if opts.StreamHandler != nil {

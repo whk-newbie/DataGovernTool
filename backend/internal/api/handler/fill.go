@@ -19,6 +19,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/whk-newbie/data-governance-platform/backend/internal/api/dto"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/api/middleware"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/apperr"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/service"
 )
@@ -157,4 +158,51 @@ func (h *FillHandler) Recheck(c *gin.Context) {
 		return
 	}
 	dto.OK(c, result)
+}
+
+// UploadFill 处理 POST /api/v1/fill/uploads（回填数据上传 → 入队）。
+//
+// 上传只入队、立即返回（几千行同步逐行写会把请求挂住且失败难重试）；
+// 处理进度由 GET /api/v1/fill/queue/status 查询。
+func (h *FillHandler) UploadFill(c *gin.Context) {
+	tenantID, _, _, tenantErr := middleware.ResolveTenant(c)
+	if tenantErr != nil {
+		dto.Fail(c, tenantErr)
+		return
+	}
+	var req dto.FillUploadRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		dto.FailWithCode(c, apperr.CodeCommonInvalidArgument, "请求体非法: "+err.Error())
+		return
+	}
+	result, err := h.fill.EnqueueFillUpload(c.Request.Context(), service.EnqueueFillUploadInput{
+		TenantID:  tenantID,
+		BatchName: req.BatchName,
+		Rows:      req.Rows,
+		Actor:     actorFrom(c),
+	})
+	if err != nil {
+		dto.Fail(c, err)
+		return
+	}
+	dto.OK(c, dto.FillUploadResponse{CaptureBatchID: result.BatchID, Enqueued: result.Enqueued})
+}
+
+// FillQueueStatus 处理 GET /api/v1/fill/queue/status（队列进度）。
+func (h *FillHandler) FillQueueStatus(c *gin.Context) {
+	tenantID, _, _, tenantErr := middleware.ResolveTenant(c)
+	if tenantErr != nil {
+		dto.Fail(c, tenantErr)
+		return
+	}
+	batchID := int64(parseIntDefault(c.Query("capture_batch_id"), 0))
+	stats, err := h.fill.FillQueueStatus(c.Request.Context(), tenantID, batchID)
+	if err != nil {
+		dto.Fail(c, err)
+		return
+	}
+	dto.OK(c, dto.FillQueueStatusResponse{
+		Pending: stats.Pending, Processing: stats.Processing,
+		Completed: stats.Completed, Failed: stats.Failed,
+	})
 }
