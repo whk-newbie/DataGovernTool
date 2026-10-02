@@ -107,7 +107,7 @@ onMounted(() => load())
         <el-input
           v-model="filters.assetCode"
           clearable
-          placeholder="asset_code"
+          placeholder="资产编码"
           style="width: 180px"
         />
       </el-form-item>

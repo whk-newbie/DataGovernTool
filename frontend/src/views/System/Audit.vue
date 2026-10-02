@@ -190,7 +190,7 @@ onMounted(() => {
             type="info"
             :closable="false"
             show-icon
- title="快捷筛选：敏感数据读取按 data.read* 前缀过滤；下载审计为 artifact.download。"
+            title="快捷筛选：敏感数据读取按 data.read* 前缀过滤；下载审计为 artifact.download。"
           />
 
           <div class="audit__presets">
@@ -246,7 +246,7 @@ onMounted(() => {
             <el-form-item label="追踪号">
               <el-input
                 v-model="logQuery.traceId"
-                placeholder="trace_id"
+                placeholder="追踪号"
                 clearable
                 style="width: 200px"
               />

@@ -200,7 +200,7 @@ async function submitDeprecate(): Promise<void> {
     return
   }
   if (!deprecateDialog.reason.trim()) {
- ElMessage.warning('废弃原因必填')
+    ElMessage.warning('废弃原因必填')
     return
   }
   deprecateDialog.submitting = true
@@ -491,10 +491,7 @@ onMounted(() => {
           </div>
         </el-tab-pane>
         <el-tab-pane v-else label="变更历史（无权限）" name="changes-denied" disabled>
-          <el-empty
- description="需要 audit:view 权限才能查看对象变更历史"
-            :image-size="60"
-          />
+          <el-empty description="需要 audit:view 权限才能查看对象变更历史" :image-size="60" />
         </el-tab-pane>
       </el-tabs>
     </el-card>
@@ -514,7 +511,10 @@ onMounted(() => {
           </el-select>
         </el-form-item>
         <el-form-item label="目标字段">
-          <el-input v-model="editDialog.form.targetFieldCode" placeholder="person_name" />
+          <el-input
+            v-model="editDialog.form.targetFieldCode"
+            placeholder="如 姓名（person_name）"
+          />
         </el-form-item>
         <el-form-item label="严重度">
           <el-select v-model="editDialog.form.severity" style="width: 160px">
@@ -527,7 +527,7 @@ onMounted(() => {
           </el-select>
         </el-form-item>
         <el-form-item label="类别">
-          <el-input v-model="editDialog.form.category" placeholder="completeness" />
+          <el-input v-model="editDialog.form.category" placeholder="如 完整性（completeness）" />
         </el-form-item>
         <el-form-item label="扣分">
           <el-input-number
@@ -538,7 +538,10 @@ onMounted(() => {
           />
         </el-form-item>
         <el-form-item label="补救策略">
-          <el-input v-model="editDialog.form.remediationStrategy" placeholder="fill_candidate" />
+          <el-input
+            v-model="editDialog.form.remediationStrategy"
+            placeholder="如 生成候选值（fill_candidate）"
+          />
         </el-form-item>
         <el-form-item label="错误提示">
           <el-input v-model="editDialog.form.errorMessageTemplate" placeholder="姓名为空" />
@@ -614,7 +617,7 @@ onMounted(() => {
         type="warning"
         :closable="false"
         show-icon
- title="废弃后该版本不再参与新的 QC 运行，存量运行结果照旧"
+        title="废弃后该版本不再参与新的 QC 运行，存量运行结果照旧"
         class="rule-detail__notice"
       />
       <el-form label-width="90px">
@@ -623,7 +626,7 @@ onMounted(() => {
             v-model="deprecateDialog.reason"
             type="textarea"
             :rows="3"
- placeholder="必填：写入变更历史"
+            placeholder="必填：写入变更历史"
           />
         </el-form-item>
       </el-form>
