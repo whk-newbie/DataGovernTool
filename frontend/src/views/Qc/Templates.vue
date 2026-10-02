@@ -15,10 +15,12 @@ import {
   createTemplate,
   deleteTemplate,
   duplicateTemplate,
+  listTemplateCategories,
   listTemplates,
   lockTemplate,
   RULE_STATUSES,
   updateTemplate,
+  type QcTemplateCategory,
   type TemplateVersion,
 } from '@/api/qcConfig'
 import StatusTag from '@/components/StatusTag.vue'
@@ -75,6 +77,31 @@ const filters = reactive({
   /** 类别（空=不限）。 */
   category: '',
 })
+
+/**
+ * 类别下拉（迁移 000022：类别改为可管理字典，模板不再手写类别文本）。
+ * 表单只列**启用**类别；筛选列全部（便于按已停用类别回溯历史模板）。
+ */
+const categoryOptions = ref<QcTemplateCategory[]>([])
+const enabledCategoryOptions = ref<QcTemplateCategory[]>([])
+
+/** 载入类别下拉（表单用启用项，筛选用全部）。 */
+async function loadCategoryOptions(): Promise<void> {
+  if (categoryOptions.value.length > 0) {
+    return
+  }
+  try {
+    const [all, enabled] = await Promise.all([
+      listTemplateCategories(false),
+      listTemplateCategories(true),
+    ])
+    categoryOptions.value = all.items ?? []
+    enabledCategoryOptions.value = enabled.items ?? []
+  } catch {
+    categoryOptions.value = []
+    enabledCategoryOptions.value = []
+  }
+}
 
 /** 筛选用的资产下拉。 */
 const filterAssetOptions = ref<Option[]>([])
@@ -288,6 +315,7 @@ function openCreateGroup(row: TemplateVersion): void {
 }
 
 onMounted(async () => {
+  await loadCategoryOptions()
   await loadFilterOptions()
   await load()
 })
@@ -470,7 +498,23 @@ onMounted(async () => {
         <el-input v-model="tplForm.templateCode" placeholder="留空由系统生成（T0001）" />
       </el-form-item>
       <el-form-item label="分类">
-        <el-input v-model="tplForm.category" placeholder="如 居民档案 / 老年人管理" />
+        <el-select
+          v-model="tplForm.category"
+          clearable
+          filterable
+          placeholder="选择类别（可留空）"
+          style="width: 100%"
+        >
+          <el-option
+            v-for="item in enabledCategoryOptions"
+            :key="item.category_id"
+            :label="`${item.name}（${item.code}）`"
+            :value="item.name"
+          />
+        </el-select>
+        <div class="templates__hint">
+          类别来自「模板类别」字典；如需新增请到该页面维护（此处只列已启用类别）。
+        </div>
       </el-form-item>
       <el-form-item label="描述">
         <el-input v-model="tplForm.description" type="textarea" :rows="3" />
