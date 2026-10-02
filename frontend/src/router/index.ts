@@ -240,9 +240,9 @@ export const layoutChildren: RouteRecordRaw[] = [
     name: 'AssetContractReview',
     component: () => import('@/views/Asset/ContractReview.vue'),
     meta: {
-      title: '契约变更审批',
+      title: '表配置与契约',
       icon: 'Stamp',
-      menuGroup: '数据资产与契约',
+      menuGroup: '质控配置',
       permission: 'asset:view',
     },
   },
@@ -251,9 +251,9 @@ export const layoutChildren: RouteRecordRaw[] = [
     name: 'AssetList',
     component: () => import('@/views/Asset/List.vue'),
     meta: {
-      title: '数据资产',
+      title: '数据源',
       icon: 'Coin',
-      menuGroup: '数据资产与契约',
+      menuGroup: '质控配置',
       permission: 'asset:view',
     },
   },
@@ -312,7 +312,7 @@ export const layoutChildren: RouteRecordRaw[] = [
     name: 'QcRuleGroups',
     component: () => import('@/views/Qc/RuleGroups.vue'),
     meta: {
-      title: '规则组',
+      title: '字段规则组',
       icon: 'Grid',
       menuGroup: '质控配置',
       permission: 'qc_rule_group:view',
@@ -323,7 +323,7 @@ export const layoutChildren: RouteRecordRaw[] = [
     name: 'QcTemplates',
     component: () => import('@/views/Qc/Templates.vue'),
     meta: {
-      title: '质控模板',
+      title: '规则模板',
       icon: 'Document',
       menuGroup: '质控配置',
       permission: 'qc_template:view',
