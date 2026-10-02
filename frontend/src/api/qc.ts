@@ -133,3 +133,25 @@ export const QC_ISSUE_STATUSES = ['open', 'resolved', 'waived', 'remaining'] as 
 
 /** 严重度枚举。 */
 export const QC_SEVERITIES = ['error', 'warning', 'info'] as const
+
+/** 发起质控运行请求（dto.QcRunRequest）。 */
+export interface QcRunRequest {
+  /** 质控模板版本（已发布；未传表示用批次默认模板？后端要求 >0）。 */
+  template_version_id: number
+  /** 采集批次（需已封存）。 */
+  capture_batch_id: number
+  max_issues?: number
+  timeout_seconds?: number
+  /** async=正式运行（落库）/ sandbox=试跑（只回样本统计）。 */
+  mode?: 'async' | 'sandbox'
+}
+
+/**
+ * POST /api/v1/qc/runs —— **发起质控运行**（需 qc_run:execute）。
+ *
+ * 说明：此前该接口只有后端，前端没有任何入口（"质控运行"页只能看历史运行），
+ * 故在此补上调用封装，供运行页的「发起运行」对话框使用。
+ */
+export function runQc(payload: QcRunRequest): Promise<Record<string, unknown>> {
+  return api.post<Record<string, unknown>>('/qc/runs', payload)
+}

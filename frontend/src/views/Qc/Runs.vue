@@ -5,12 +5,12 @@
  * 能力：运行分页列表、状态色板、跳转结果页；「实时」订阅 qc_run_progress 频道，
  * 收到进度事件即提示（异步运行的阶段/进度由服务端推送，24 §6.1）。
  */
-import { Refresh, Search } from '@element-plus/icons-vue'
+import { Refresh, Search, VideoPlay } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
-import { listRuns, QC_RUN_STATUSES, type QcRunBrief } from '@/api/qc'
+import { listRuns, QC_RUN_STATUSES, runQc, type QcRunBrief } from '@/api/qc'
 import StatusTag from '@/components/StatusTag.vue'
 import { enumLabel, EXECUTION_MODE_LABELS, RUN_STATUS_LABELS } from '@/utils/enums'
 import { useSseChannel } from '@/composables/useSseChannel'
@@ -18,8 +18,12 @@ import { formatDateTime, formatDuration } from '@/utils/format'
 import type { ApiError } from '@/types/api'
 import { usePagination } from '@/composables/usePagination'
 import ListPagination from '@/components/ListPagination.vue'
+import { loadTemplateOptions, type Option } from '@/views/Qc/parentOptions'
+import { listBatches } from '@/api/batch'
+import { useAuthStore } from '@/stores/auth'
 
 const router = useRouter()
+const authStore = useAuthStore()
 
 const runs = ref<QcRunBrief[]>([])
 const total = ref(0)
@@ -95,6 +99,80 @@ function resetFilters(): void {
   void load()
 }
 
+/**
+ * 「发起运行」对话框（qc_run:execute）。
+ *
+ * 为什么需要它：`POST /qc/runs` 此前只有后端接口、前端没有入口，
+ * 「质控运行」页只能看历史运行，业务方反馈"没看到发起运行的按钮"。
+ * 运行对象＝已封存的采集批次 + 已发布的质控模板。
+ */
+const runDialog = reactive({
+  visible: false,
+  saving: false,
+  batchId: undefined as number | undefined,
+  templateVersionId: undefined as number | undefined,
+  mode: 'async' as 'async' | 'sandbox',
+  maxIssues: 1000,
+  timeoutSeconds: 300,
+})
+const batchOptions = ref<Array<{ label: string; value: number }>>([])
+const runTemplateOptions = ref<Option[]>([])
+const canRun = computed(() => authStore.hasPermission('qc_run:execute'))
+
+/** 打开对话框：载入可选批次（已封存）与已发布模板。 */
+async function openRunDialog(): Promise<void> {
+  runDialog.batchId = undefined
+  runDialog.templateVersionId = undefined
+  runDialog.visible = true
+  try {
+    const [batches, templates] = await Promise.all([
+      listBatches({ status: 'sealed', page: 1, page_size: 100 }),
+      loadTemplateOptions(),
+    ])
+    batchOptions.value = (batches.items ?? []).map((item) => ({
+      label: `${item.capture_batch_no}（${item.name || '未命名'}）`,
+      value: item.batch_id,
+    }))
+    runTemplateOptions.value = templates.filter((item) => item.label.includes('v'))
+  } catch (error) {
+    ElMessage.error((error as ApiError).message)
+  }
+}
+
+/** 提交发起运行。 */
+async function submitRun(): Promise<void> {
+  if (!runDialog.batchId) {
+    ElMessage.warning('请选择采集批次（需已封存）')
+    return
+  }
+  if (!runDialog.templateVersionId) {
+    ElMessage.warning('请选择质控模板')
+    return
+  }
+  runDialog.saving = true
+  try {
+    const result = await runQc({
+      template_version_id: runDialog.templateVersionId,
+      capture_batch_id: runDialog.batchId,
+      mode: runDialog.mode,
+      max_issues: runDialog.maxIssues,
+      timeout_seconds: runDialog.timeoutSeconds,
+    })
+    const runNo = String(result.run_no ?? '')
+    ElMessage.success(
+      runDialog.mode === 'sandbox'
+        ? `试跑完成${runNo ? `（${runNo}）` : ''}：仅返回样本统计，未落库`
+        : `质控运行已发起${runNo ? `：${runNo}` : ''}`,
+    )
+    runDialog.visible = false
+    await load()
+  } catch (error) {
+    ElMessage.error((error as ApiError).message)
+  } finally {
+    runDialog.saving = false
+  }
+}
+
 onMounted(load)
 </script>
 
@@ -126,9 +204,74 @@ onMounted(load)
           <el-button size="small" @click="toggleLive">
             {{ live.status.value === 'connected' ? '停止实时' : '实时订阅' }}
           </el-button>
+          <el-button
+            v-if="canRun"
+            size="small"
+            type="primary"
+            :icon="VideoPlay"
+            @click="openRunDialog"
+            >发起运行</el-button
+          >
           <el-button size="small" :icon="Refresh" :loading="loading" @click="load">刷新</el-button>
         </div>
       </div>
+
+      <!-- 发起质控运行：选择已封存批次 + 已发布模板 -->
+      <el-dialog v-model="runDialog.visible" title="发起质控运行" width="560px">
+        <el-form label-width="120px" size="small">
+          <el-form-item label="采集批次" required>
+            <el-select
+              v-model="runDialog.batchId"
+              filterable
+              placeholder="选择已封存的采集批次"
+              style="width: 100%"
+            >
+              <el-option
+                v-for="item in batchOptions"
+                :key="item.value"
+                :label="item.label"
+                :value="item.value"
+              />
+            </el-select>
+            <div class="qc-runs__hint">
+              只列已封存批次：未封存的数据仍在采集，质控结果会随数据变化而不稳定。
+            </div>
+          </el-form-item>
+          <el-form-item label="质控模板" required>
+            <el-select
+              v-model="runDialog.templateVersionId"
+              filterable
+              placeholder="选择模板"
+              style="width: 100%"
+            >
+              <el-option
+                v-for="item in runTemplateOptions"
+                :key="item.value"
+                :label="item.label"
+                :value="item.value"
+              />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="执行方式">
+            <el-radio-group v-model="runDialog.mode">
+              <el-radio-button value="async">正式运行（落库）</el-radio-button>
+              <el-radio-button value="sandbox">试跑（不落库）</el-radio-button>
+            </el-radio-group>
+          </el-form-item>
+          <el-form-item label="最大问题数">
+            <el-input-number v-model="runDialog.maxIssues" :min="1" :step="100" />
+          </el-form-item>
+          <el-form-item label="超时（秒）">
+            <el-input-number v-model="runDialog.timeoutSeconds" :min="10" :step="30" />
+          </el-form-item>
+        </el-form>
+        <template #footer>
+          <el-button size="small" @click="runDialog.visible = false">取消</el-button>
+          <el-button size="small" type="primary" :loading="runDialog.saving" @click="submitRun"
+            >发起运行</el-button
+          >
+        </template>
+      </el-dialog>
     </template>
 
     <el-form inline class="qc-runs__filter" @submit.prevent>
