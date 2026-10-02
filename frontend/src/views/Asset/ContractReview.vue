@@ -99,7 +99,7 @@ async function approve(row: ContractVersion): Promise<void> {
   let comment = ''
   try {
     const result = await ElMessageBox.prompt(
-      `批准后立即发布并执行 DDL（表结构变更不可回退，06 §十一 C-1）。\n资产：${row.asset_code ?? row.asset_id} 版本：${row.version}`,
+ `批准后立即发布并执行 DDL。\n资产：${row.asset_code ?? row.asset_id} 版本：${row.version}`,
       '批准并发布',
       {
         inputPlaceholder: '评审意见（必填，写入审计）',
@@ -188,7 +188,7 @@ onMounted(load)
         type="info"
         :closable="false"
         show-icon
-        title="职责分离（19 §3.2）：不能批准自己提交的契约；批准即发布并执行 DDL，请先核对字段类型与敏感级别。"
+ title="职责分离：不能批准自己提交的契约；批准即发布并执行 DDL，请先核对字段类型与敏感级别。"
       />
 
       <el-table
@@ -255,7 +255,7 @@ onMounted(load)
           <template #default="{ row }">
             <el-tooltip
               v-if="row.submitted_by === currentUser"
-              content="职责分离：不能批准/驳回自己提交的契约（19 §3.2）"
+ content="职责分离：不能批准/驳回自己提交的契约"
               placement="top"
             >
               <span>

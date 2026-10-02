@@ -185,7 +185,7 @@ watch(assetCode, load)
         type="warning"
         :closable="false"
         show-icon
-        title="含绝密级字段：平台不展示明文，且禁止导出（20 §4.1）"
+ title="含绝密级字段：平台不展示明文，且禁止导出"
       />
 
       <el-table :data="selected?.fields ?? []" size="small" border>

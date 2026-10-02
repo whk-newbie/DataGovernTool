@@ -44,7 +44,7 @@ describe('导出审批联调', () => {
     clearTokens()
   })
 
-  it('提交 → 我的申请 → 待审中心 → 批准 → 重复决策冲突（20 §4.2）', async () => {
+ it('提交 → 我的申请 → 待审中心 → 批准 → 重复决策冲突', async () => {
     if (!reachable) {
       console.warn(`跳过：后端不可达（${API_BASE}）`)
       return
@@ -105,7 +105,7 @@ describe('导出审批联调', () => {
     expect(repeated).toBe('COMMON_CONFLICT')
   })
 
-  it('撤回与参数校验：缺少敏感级别被拒（20 §4.2/§4.1）', async () => {
+ it('撤回与参数校验：缺少敏感级别被拒', async () => {
     if (!reachable) {
       return
     }

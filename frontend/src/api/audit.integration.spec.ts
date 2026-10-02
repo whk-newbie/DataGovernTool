@@ -78,7 +78,7 @@ describe('审计检索联调', () => {
     }
   })
 
-  it('动作前缀通配（20 §4.2「谁查过敏感数据」= data.read*）', async () => {
+ it('动作前缀通配', async () => {
     if (!reachable) {
       return
     }
@@ -102,7 +102,7 @@ describe('审计检索联调', () => {
     expect(all.items?.[0]?.action).toBeTruthy()
   })
 
-  it('对象变更：obj_type 过滤 + 字段级 diff/导入批次关联（11 §4.5、12 §11.1）', async () => {
+ it('对象变更：obj_type 过滤 + 字段级 diff/导入批次关联', async () => {
     if (!reachable) {
       return
     }

@@ -61,7 +61,7 @@ describe('幂等键', () => {
   })
 })
 
-describe('执行配置校验（14 §4.1 R-4 边界）', () => {
+describe('执行配置校验',() =>  {
   it('合法配置通过', () => {
     expect(
       validateExecutionConfig({ process_count: 4, task_timeout_seconds: 300, max_retries: 2 }),

@@ -69,7 +69,7 @@ const display = computed(() => (revealed.value ? (props.value ?? '-') : masked.v
     >
       {{ revealed ? '隐藏' : '查看' }}
     </el-button>
-    <el-tooltip v-if="revealed" content="已展示敏感值；服务端读取审计（20 §三）" placement="top">
+ <el-tooltip v-if="revealed" content="已展示敏感值；服务端读取审计" placement="top">
       <el-tag type="warning" size="small" effect="plain">已揭示</el-tag>
     </el-tooltip>
   </span>

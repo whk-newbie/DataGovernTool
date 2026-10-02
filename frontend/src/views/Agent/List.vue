@@ -311,7 +311,7 @@ onBeforeUnmount(() => live.close())
         type="warning"
         :closable="false"
         show-icon
-        title="注册码仅展示一次且有限期，签发后请立即在 Agent 侧使用（16 §3.1）"
+ title="注册码仅展示一次且有限期，签发后请立即在 Agent 侧使用"
         class="agents__alert"
       />
       <el-form label-width="110px">

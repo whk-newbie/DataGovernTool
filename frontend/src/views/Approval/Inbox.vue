@@ -174,7 +174,7 @@ async function approve(row: ExportApproval): Promise<void> {
   try {
     const result = await ElMessageBox.prompt(
       `批准申请 #${row.approval_id}（${exportResourceLabel(row.resource_type)} / ${row.requester}）？\n` +
-        '批准即认可按声明的掩码策略生成产物（20 §4.3：机密默认掩码、绝密剔除）。',
+ '批准即认可按声明的掩码策略生成产物。',
       '批准导出申请',
       {
         inputPlaceholder: '审批意见（必填，写入审计）',
@@ -269,7 +269,7 @@ onMounted(load)
         :title="
           autoApproved
             ? '当前策略：数据导出**无需审批**（系统管理员配置）——提交后直接通过，审批人记为 policy:auto，记录仍留痕。'
-            : '20 §4.2：含明文列或超机构范围的导出必须先经审批；批准即按声明掩码策略生成产物。审批不授予导出权限。'
+ : '：含明文列或超机构范围的导出必须先经审批；批准即按声明掩码策略生成产物。审批不授予导出权限。'
         "
       />
       <el-alert
@@ -382,7 +382,7 @@ onMounted(load)
             </el-button>
             <el-tooltip
               v-if="row.status === 'approved' && !row.download_ready"
-              content="对象存储未接入：产物尚未生成，接入 S3/MinIO 后此处会出现 5 分钟签名下载链接（20 §4.3）"
+ content="对象存储未接入：产物尚未生成，接入 S3/MinIO 后此处会出现 5 分钟签名下载链接"
               placement="top"
             >
               <span class="inbox__muted">产物待生成</span>
@@ -464,7 +464,7 @@ onMounted(load)
         type="info"
         :closable="false"
         show-icon
-        title="提交申请不等于获得导出权限：批准后仍需通过对应导出接口并按权限执行（20 §4.2）。"
+ title="提交申请不等于获得导出权限：批准后仍需通过对应导出接口并按权限执行。"
       />
       <template #footer>
         <el-button size="small" @click="dialog.visible = false">取消</el-button>

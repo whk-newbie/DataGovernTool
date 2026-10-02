@@ -53,7 +53,7 @@ onMounted(load)
       :closable="false"
       show-icon
       class="orgs__notice"
-      title="只读视图：机构与数据范围的编辑属后续实现（后端接口待补）；用户会话的机构范围决定其可见数据（19 §4.2）"
+ title="只读视图：机构与数据范围的编辑属后续实现（后端接口待补）；用户会话的机构范围决定其可见数据"
     />
 
     <el-table

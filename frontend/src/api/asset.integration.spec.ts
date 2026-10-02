@@ -71,7 +71,7 @@ describe('资产与契约联调', () => {
     clearTokens()
   })
 
-  it('新建 → 检索 → 详情 → 上报契约 → 自动发布 → 状态过滤（25 §三 资产与契约）', async () => {
+ it('新建 → 检索 → 详情 → 上报契约 → 自动发布 → 状态过滤', async () => {
     if (!reachable) {
       console.warn(`跳过：后端不可达（${API_BASE}）`)
       return

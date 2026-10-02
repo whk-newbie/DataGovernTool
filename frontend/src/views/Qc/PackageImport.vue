@@ -355,7 +355,7 @@ onBeforeUnmount(() => progress.close())
             <div class="el-upload__text">拖拽规则包到此处，或<em>点击选择</em></div>
             <template #tip>
               <div class="el-upload__tip">
-                支持 YAML（v1.0）与 XLSX（多 sheet，12 §3.3）；格式按扩展名自动识别。
+ 支持 YAML（v1.0）与 XLSX；格式按扩展名自动识别。
                 解析与校验在服务端完成，大包不阻塞页面。
               </div>
             </template>

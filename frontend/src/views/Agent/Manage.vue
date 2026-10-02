@@ -213,7 +213,7 @@ onMounted(loadAgents)
         type="warning"
         :closable="false"
         show-icon
-        title="明文凭证只在下发那一刻显示一次（库里仅存哈希）：请立即复制保存；本页不写入浏览器存储（20 §三）。"
+ title="明文凭证只在下发那一刻显示一次（库里仅存哈希）：请立即复制保存；本页不写入浏览器存储。"
       />
 
       <el-row :gutter="12">
@@ -417,7 +417,7 @@ onMounted(loadAgents)
               type="error"
               :closable="false"
               show-icon
-              title="吊销是终态：不可恢复，需重新签发注册码注册（16 §4.3）。"
+ title="吊销是终态：不可恢复，需重新签发注册码注册。"
             />
           </el-card>
         </el-col>

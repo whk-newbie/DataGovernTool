@@ -48,7 +48,7 @@ export function rotateHint(agentName: string): string {
   return [
     `① 在 Agent 主机上把新的 DGP_API_KEY 注入运行环境（如 systemd EnvironmentFile 或容器挂载的 secret 文件）；`,
     `② 重启 Agent：DGP_AGENT_NAME=${agentName || '<agent_name>'} python3 -m dgp_agent run；`,
-    '③ 旧 Key 已立即失效，重启前该 Agent 无法领取任务（16 §四）。',
+ '③ 旧 Key 已立即失效，重启前该 Agent 无法领取任务。',
   ].join('\n')
 }
 

@@ -116,7 +116,7 @@ describe('规则包导入向导联调', () => {
     expect(batch.background_job_id).toBe(applied.job_id)
   })
 
-  it('复核：未通过不清位，资产同步后通过并清位（12 §5.3.3）', async () => {
+ it('复核：未通过不清位，资产同步后通过并清位', async () => {
     if (!reachable) {
       return
     }
@@ -206,7 +206,7 @@ rules:
     expect(batch.field_check_status).toBe('verified')
   })
 
-  it('预览令牌不匹配时拒绝执行（12 §5.5 令牌校验）', async () => {
+ it('预览令牌不匹配时拒绝执行', async () => {
     if (!reachable) {
       return
     }
@@ -223,7 +223,7 @@ rules:
     expect(['PERMISSION_DENIED', 403]).toContain(outcome)
   })
 
-  it('XLSX 导出 → 二进制上传预览（12 §3.3 双向）', async () => {
+ it('XLSX 导出 → 二进制上传预览', async () => {
     if (!reachable) {
       console.warn(`跳过：后端不可达（${API_BASE}）`)
       return

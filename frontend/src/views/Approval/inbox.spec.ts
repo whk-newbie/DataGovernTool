@@ -60,7 +60,7 @@ describe('状态与文案', () => {
   })
 })
 
-describe('是否需要审批（20 §4.2）', () => {
+describe('是否需要审批',() =>  {
   it('机密/绝密触发审批，公开/内部不触发', () => {
     expect(requiresApproval(['confidential'])).toBe(true)
     expect(requiresApproval(['secret'])).toBe(true)

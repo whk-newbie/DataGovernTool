@@ -66,7 +66,7 @@ describe('summarizeMetrics', () => {
   })
 })
 
-describe('heartbeatText（09 §6 心跳超时）', () => {
+describe('heartbeatText',() =>  {
   it('分钟/秒级文案与超时标记', () => {
     expect(heartbeatText(30)).toBe('30 秒前')
     expect(heartbeatText(90)).toBe('2 分钟前')

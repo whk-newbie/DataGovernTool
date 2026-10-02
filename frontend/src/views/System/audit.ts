@@ -100,7 +100,7 @@ export interface AuditPreset {
 }
 
 export const AUDIT_PRESETS: AuditPreset[] = [
-  { label: '敏感数据读取', action: 'data.read*', hint: '谁查过敏感数据（20 §4.2）' },
+ { label: '敏感数据读取', action: 'data.read*', hint: '谁查过敏感数据' },
   { label: '文件下载', action: 'artifact.download', hint: '产物与导出文件下载审计' },
   { label: '登录审计', action: 'auth.login', hint: '登录成功/失败记录' },
   { label: '任务下发', action: 'tasks.dispatch.post', hint: '人工下发动作' },

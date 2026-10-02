@@ -128,7 +128,7 @@ async function runAction(
     try {
       const result = await ElMessageBox.prompt(
         action === 'approve'
-          ? '批准将立即发布并执行 DDL（06 §十一）。请填写评审意见：'
+ ? '批准将立即发布并执行 DDL。请填写评审意见：'
           : '驳回将退回草稿。请填写驳回原因：',
         action === 'approve' ? '批准契约' : '驳回契约',
         {
@@ -257,7 +257,7 @@ watch(assetCode, load)
           <div class="asset-contracts__actions">
             <el-tooltip
               v-if="canSubmit && pendingVersion"
-              :content="`存在未发布版本 v${pendingVersion.version}（${contractStatusLabel(pendingVersion.status)}）：请先完成评审并发布后再上报新版本（06 §十一 C-1）`"
+ :content="`存在未发布版本 v${pendingVersion.version}（${contractStatusLabel(pendingVersion.status)}）：请先完成评审并发布后再上报新版本`"
               placement="bottom"
             >
               <span>
@@ -286,7 +286,7 @@ watch(assetCode, load)
         type="info"
         :closable="false"
         show-icon
-        :title="`当前有未发布版本 v${pendingVersion.version}（${contractStatusLabel(pendingVersion.status)}）：完成评审并发布后才能上报下一版（06 §十一 C-1：published 不可变，新变更一律新版本）`"
+ :title="`当前有未发布版本 v${pendingVersion.version}（${contractStatusLabel(pendingVersion.status)}）：完成评审并发布后才能上报下一版`"
       />
 
       <el-table
@@ -428,7 +428,7 @@ watch(assetCode, load)
         type="info"
         :closable="false"
         show-icon
-        title="兼容变更（patch/minor）按配置自动发布并执行 DDL；不兼容变更（major）进入评审，需 asset:contract.review 批准（06 §十二/§十五）。"
+ title="兼容变更（patch/minor）按配置自动发布并执行 DDL；不兼容变更（major）进入评审，需 asset:contract.review 批准。"
       />
       <template #footer>
         <el-button @click="dialog.visible = false">取消</el-button>

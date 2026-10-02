@@ -102,7 +102,7 @@ onMounted(load)
       :closable="false"
       show-icon
       class="recheck__notice"
-      title="复核 = 按当前已发布契约重新核验：先同步目标局点资产契约，再发起复核；通过后 needs_verify 清位，草稿才允许发布（12 §5.3.3 / 21 §3.1）"
+ title="复核 = 按当前已发布契约重新核验：先同步目标局点资产契约，再发起复核；通过后 needs_verify 清位，草稿才允许发布"
     />
 
     <el-card v-if="batch" shadow="never" class="recheck__card">

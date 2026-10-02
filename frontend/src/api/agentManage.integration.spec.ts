@@ -42,7 +42,7 @@ describe('Agent 管理联调', () => {
     clearTokens()
   })
 
-  it('签发注册码：绑定 agent_name、带过期时间与认证方式（16 §3.1）', async () => {
+ it('签发注册码：绑定 agent_name、带过期时间与认证方式', async () => {
     if (!reachable) {
       console.warn(`跳过：后端不可达（${API_BASE}）`)
       return
@@ -61,7 +61,7 @@ describe('Agent 管理联调', () => {
     expect(new Date(result.expires_at).getTime()).toBeGreaterThan(Date.now())
   })
 
-  it('凭证轮换与吊销：新 Key 一次性下发、已吊销不可轮换（16 §四）', async () => {
+ it('凭证轮换与吊销：新 Key 一次性下发、已吊销不可轮换', async () => {
     if (!reachable) {
       return
     }

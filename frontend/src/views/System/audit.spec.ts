@@ -63,7 +63,7 @@ describe('auditActionLabel', () => {
   })
 })
 
-describe('敏感数据读取口径（20 §4.2）', () => {
+describe('敏感数据读取口径',() =>  {
   it('data.read 系列与文件下载属于读取审计面', () => {
     expect(isSensitiveRead('data.read')).toBe(true)
     expect(isSensitiveRead('data.read.person_name')).toBe(true)
@@ -140,7 +140,7 @@ describe('对象变更摘要与来源', () => {
     expect(diffChangeCount('not-an-array')).toBe(0)
   })
 
-  it('导入来源可反查批次（12 §11.1）', () => {
+ it('导入来源可反查批次',() =>  {
     expect(isImportSourced(change({ source: 'import' }))).toBe(true)
     expect(isImportSourced(change({ import_batch_id: 42 }))).toBe(true)
     expect(isImportSourced(change())).toBe(false)

@@ -311,7 +311,7 @@ onMounted(load)
         type="info"
         :closable="false"
         show-icon
-        title="资产编码创建后不可修改（02 §4.1）；创建完成后需上报契约才会生成采集表。"
+ title="资产编码创建后不可修改；创建完成后需上报契约才会生成采集表。"
       />
       <template #footer>
         <el-button @click="dialog.visible = false">取消</el-button>

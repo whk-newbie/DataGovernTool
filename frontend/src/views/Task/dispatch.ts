@@ -43,11 +43,11 @@ export function validateExecutionConfig(config: AgentExecutionConfig): string {
     count < EXECUTION_LIMITS.processCountMin ||
     count > EXECUTION_LIMITS.processCountMax
   ) {
-    return `并发进程数需为 ${EXECUTION_LIMITS.processCountMin}~${EXECUTION_LIMITS.processCountMax}（14 §4.1 R-4）`
+ return `并发进程数需为 ${EXECUTION_LIMITS.processCountMin}~${EXECUTION_LIMITS.processCountMax}`
   }
   const timeout = Number(config.task_timeout_seconds)
   if (!Number.isFinite(timeout) || timeout < EXECUTION_LIMITS.timeoutMinSeconds) {
-    return `单任务超时需 ≥${EXECUTION_LIMITS.timeoutMinSeconds} 秒（14 §4.1 R-4）`
+ return `单任务超时需 ≥${EXECUTION_LIMITS.timeoutMinSeconds} 秒`
   }
   const retries = Number(config.max_retries ?? 0)
   if (!Number.isFinite(retries) || retries < 0 || retries > EXECUTION_LIMITS.maxRetriesMax) {

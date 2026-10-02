@@ -50,7 +50,7 @@ function field(overrides: Partial<ContractField> = {}): ContractField {
   }
 }
 
-describe('contractActions（对齐 06 §十一 状态机）', () => {
+describe('contractActions',() =>  {
   it('draft：可送审、可直接发布（兼容变更）、不可批准/停用', () => {
     const actions = contractActions(contract({ status: 'draft' }))
     expect(actions.canReview).toBe(true)
@@ -124,7 +124,7 @@ describe('状态与级别文案', () => {
   })
 })
 
-describe('敏感字段掩码（20 §4.1）', () => {
+describe('敏感字段掩码',() =>  {
   it('secret 与 confidential 需要掩码，public/internal 不需要', () => {
     expect(shouldMaskField('secret')).toBe(true)
     expect(shouldMaskField('SECRET')).toBe(true)

@@ -126,7 +126,7 @@ async function revoke(): Promise<void> {
   let reason = ''
   try {
     const result = await ElMessageBox.prompt(
-      `吊销后 Agent「${current.agent_name}」的凭证立即失效、无法再领取任务（16 §4.3）。\n如需恢复须重新签发注册码并注册。`,
+ `吊销后 Agent「${current.agent_name}」的凭证立即失效、无法再领取任务。\n如需恢复须重新签发注册码并注册。`,
       '吊销 Agent 凭证',
       {
         inputPlaceholder: '吊销原因（必填，写入审计）',
@@ -242,7 +242,7 @@ onMounted(refresh)
     <el-card shadow="never" class="agent-detail__section">
       <template #header>
         <div class="agent-detail__header">
-          <span>资源曲线（09 §5.2）</span>
+ <span>资源曲线</span>
           <div class="agent-detail__actions">
             <el-radio-group v-model="hours" size="small" @change="loadMetrics">
               <el-radio-button :value="6">6 小时</el-radio-button>

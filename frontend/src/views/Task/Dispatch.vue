@@ -185,7 +185,7 @@ onMounted(loadReferences)
         type="info"
         :closable="false"
         show-icon
-        :title="`幂等键 ${idempotencyKey}：同一份表单重复提交不会重复建批次（14 §4.1）；目标系统 URL/凭证由 Agent 本地环境提供，不要写进 payload（08 §五）。`"
+ :title="`幂等键 ${idempotencyKey}：同一份表单重复提交不会重复建批次；目标系统 URL/凭证由 Agent 本地环境提供，不要写进 payload。`"
       />
 
       <el-row :gutter="12">
@@ -237,7 +237,7 @@ onMounted(loadReferences)
             <el-form-item label="采集批次名称" required>
               <el-input v-model="form.captureBatchName" placeholder="如 居民档案采集-0901" />
             </el-form-item>
-            <el-divider content-position="left">统一执行配置（14 §4.1 R-4）</el-divider>
+ <el-divider content-position="left">统一执行配置</el-divider>
             <el-form-item label="并发进程数">
               <el-input-number
                 v-model="form.processCount"
@@ -280,7 +280,7 @@ onMounted(loadReferences)
               <el-input v-model="form.itemsText" type="textarea" :rows="10" />
               <div class="dispatch__hint">
                 形如 <code>[{ "task_name": "t1", "payload": { "record_id": "1" } }]</code>； payload
-                只放业务参数（08 §五）。
+ 只放业务参数。
               </div>
             </el-form-item>
             <el-form-item>

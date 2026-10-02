@@ -190,7 +190,7 @@ onMounted(() => {
             type="info"
             :closable="false"
             show-icon
-            title="快捷筛选（20 §4.2「谁查过敏感数据」）：敏感数据读取按 data.read* 前缀过滤；下载审计为 artifact.download。"
+ title="快捷筛选：敏感数据读取按 data.read* 前缀过滤；下载审计为 artifact.download。"
           />
 
           <div class="audit__presets">

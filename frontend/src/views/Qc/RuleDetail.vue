@@ -200,7 +200,7 @@ async function submitDeprecate(): Promise<void> {
     return
   }
   if (!deprecateDialog.reason.trim()) {
-    ElMessage.warning('废弃原因必填（11 §4.5 变更理由）')
+ ElMessage.warning('废弃原因必填')
     return
   }
   deprecateDialog.submitting = true
@@ -310,7 +310,7 @@ onMounted(() => {
       show-icon
       class="rule-detail__notice"
       title="写路径已接线：草稿编辑（qc_rule:edit）→ 发布闸口（qc_rule:publish）→ 废弃（qc_rule:deprecate）；
-每个动作都会写入变更历史（11 §4.5）。未实现：克隆新草稿、重新启用、沙盒试跑。"
+每个动作都会写入变更历史。未实现：克隆新草稿、重新启用、沙盒试跑。"
     />
 
     <el-card v-if="selected" shadow="never" class="rule-detail__card">
@@ -492,7 +492,7 @@ onMounted(() => {
         </el-tab-pane>
         <el-tab-pane v-else label="变更历史（无权限）" name="changes-denied" disabled>
           <el-empty
-            description="需要 audit:view 权限才能查看对象变更历史（11 §4.5）"
+ description="需要 audit:view 权限才能查看对象变更历史"
             :image-size="60"
           />
         </el-tab-pane>
@@ -614,7 +614,7 @@ onMounted(() => {
         type="warning"
         :closable="false"
         show-icon
-        title="废弃后该版本不再参与新的 QC 运行，存量运行结果照旧（21 §2.2）"
+ title="废弃后该版本不再参与新的 QC 运行，存量运行结果照旧"
         class="rule-detail__notice"
       />
       <el-form label-width="90px">
@@ -623,7 +623,7 @@ onMounted(() => {
             v-model="deprecateDialog.reason"
             type="textarea"
             :rows="3"
-            placeholder="必填：写入变更历史（11 §4.5）"
+ placeholder="必填：写入变更历史"
           />
         </el-form-item>
       </el-form>
