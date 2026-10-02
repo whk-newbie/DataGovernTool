@@ -158,3 +158,25 @@ export interface DashboardSummary {
 export function fetchDashboardSummary(rangeDays = 7): Promise<DashboardSummary> {
   return api.get<DashboardSummary>('/dashboard/summary', { range_days: rangeDays })
 }
+
+/** 场景菜单项（workflow 侧上报，25 §三）。 */
+export interface SceneMenuItem {
+  scene_code: string
+  title: string
+  group_title?: string
+  icon?: string
+  /** internal_route=平台内路由 | external_url=外部地址 */
+  target_kind: string
+  target: string
+  sort_order: number
+  source?: string
+}
+
+/**
+ * GET /api/v1/scene-menus —— 场景菜单（业务场景，由 workflow 侧上报）。
+ *
+ * 后端已按当前用户权限过滤；平台管理员未选租户时返回空列表（菜单渲染失败不该让整页崩掉）。
+ */
+export function fetchSceneMenus(): Promise<{ items: SceneMenuItem[] | null }> {
+  return api.get<{ items: SceneMenuItem[] | null }>('/scene-menus')
+}
