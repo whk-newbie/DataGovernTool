@@ -652,6 +652,13 @@ onMounted(async () => {
           </span>
         </template>
       </el-table-column>
+      <el-table-column label="最后修改" width="180">
+        <template #default="{ row }">
+          <span v-if="row.updated_by">{{ row.updated_by }}</span>
+          <span v-else class="qc-muted">—</span>
+          <div class="qc-muted">{{ formatDateTime(row.updated_at) }}</div>
+        </template>
+      </el-table-column>
       <el-table-column label="状态" width="110">
         <template #default="{ row }"><StatusTag :status="row.status" /></template>
       </el-table-column>
@@ -917,6 +924,11 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+.qc-muted {
+  color: var(--el-text-color-placeholder);
+  font-size: 12px;
+}
+
 /* 行内操作按钮：统一等宽 + 间距一致，避免"有无图标"导致参差不齐。 */
 .rules__row-actions {
   display: flex;

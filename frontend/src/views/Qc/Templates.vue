@@ -384,6 +384,13 @@ onMounted(async () => {
           />
         </template>
       </el-table-column>
+      <el-table-column label="最后修改" width="180">
+        <template #default="{ row }">
+          <span v-if="row.updated_by">{{ row.updated_by }}</span>
+          <span v-else class="qc-muted">—</span>
+          <div class="qc-muted">{{ formatDateTime(row.updated_at) }}</div>
+        </template>
+      </el-table-column>
       <el-table-column label="状态" width="110">
         <template #default="{ row }"><StatusTag :status="row.status" /></template>
       </el-table-column>
@@ -573,6 +580,11 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+.qc-muted {
+  color: var(--el-text-color-placeholder);
+  font-size: 12px;
+}
+
 .templates__tag {
   margin-right: 4px;
 }

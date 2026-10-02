@@ -38,6 +38,7 @@ import {
   RULE_TYPE_LABELS,
   SEVERITY_LABELS,
 } from '@/utils/enums'
+import { auditActionLabel } from '@/views/System/audit'
 import { useAuthStore } from '@/stores/auth'
 import type { ApiError } from '@/types/api'
 import { formatDateTime } from '@/utils/format'
@@ -454,7 +455,7 @@ onMounted(() => {
                 :type="change.action.includes('publish') ? 'success' : 'primary'"
               >
                 <div class="rule-detail__change-head">
-                  <el-tag size="small" effect="plain">{{ change.action }}</el-tag>
+                  <el-tag size="small" effect="plain">{{ auditActionLabel(change.action) }}</el-tag>
                   <span class="rule-detail__change-meta">
                     {{ change.username || 'system' }} · 版本 {{ change.obj_version || '-' }}
                     <template v-if="change.import_batch_id">
