@@ -72,3 +72,59 @@ export function listTenants(
 ): Promise<PageResult<TenantItem>> {
   return api.get<PageResult<TenantItem>>('/system/tenants', { ...query })
 }
+
+/** 工作台待办项（dto/summary.todos）。 */
+export interface DashboardTodo {
+  key: string
+  label: string
+  count: number
+  /** 直达路径（含筛选条件），点击后直接进入对应列表。 */
+  route: string
+}
+
+/** 工作台质控概览。 */
+export interface DashboardQc {
+  runs_in_range: number
+  issues_in_range: number
+  failed_runs: number
+  open_issues: number
+  avg_pass_rate: number
+  issues_error: number
+  issues_warning: number
+  issues_info: number
+}
+
+/** 工作台数据概览。 */
+export interface DashboardData {
+  assets_total: number
+  contracts_published: number
+  contracts_in_review: number
+}
+
+/** 工作台配置概览。 */
+export interface DashboardConfig {
+  rules_enabled: number
+  rules_disabled: number
+  draft_rules: number
+  templates_total: number
+  categories_total: number
+}
+
+/** 工作台汇总响应（各块按权限可选返回）。 */
+export interface DashboardSummary {
+  range_days: number
+  todos: DashboardTodo[]
+  qc?: DashboardQc
+  data?: DashboardData
+  config?: DashboardConfig
+}
+
+/**
+ * GET /api/v1/dashboard/summary —— 工作台聚合（25 §三）。
+ *
+ * 一次请求返回待办/质控/数据/配置多块：避免前端打 6~8 个接口拼数字
+ * （既慢，各块还可能来自不同瞬间导致口径不一致）。内容已按权限裁剪。
+ */
+export function fetchDashboardSummary(rangeDays = 7): Promise<DashboardSummary> {
+  return api.get<DashboardSummary>('/dashboard/summary', { range_days: rangeDays })
+}

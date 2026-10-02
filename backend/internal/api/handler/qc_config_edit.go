@@ -565,3 +565,22 @@ func (h *QcHandler) DeleteTemplateCategory(c *gin.Context) {
 	}
 	dto.OK(c, gin.H{"deleted": true})
 }
+
+// GetDashboardSummary 处理 GET /api/v1/dashboard/summary（25 §三 总览页）。
+//
+// 登录即可访问（各块内容按权限裁剪）：工作台是"每个人看自己该看的"，
+// 若整体要求某个权限，普通用户会打不开首页。
+func (h *QcHandler) GetDashboardSummary(c *gin.Context) {
+	tenantID, _, ok := resolveScopedTenant(c)
+	if !ok {
+		return
+	}
+	rangeDays := parseIntDefault(c.Query("range_days"), 7)
+	summary, err := h.config.DashboardSummary(c.Request.Context(), tenantID, rangeDays,
+		func(code string) bool { return middleware.HasPermission(middleware.ClaimsFrom(c), code) })
+	if err != nil {
+		dto.Fail(c, err)
+		return
+	}
+	dto.OK(c, summary)
+}

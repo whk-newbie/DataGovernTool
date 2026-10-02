@@ -1,119 +1,332 @@
 <script setup lang="ts">
 /**
- * 总览页（M0 骨架）：验证前端 → Nginx → 后端 链路可用。
+ * 工作台（25 §三 总览页）。
  *
- * 后端 /api/v1/ping 返回纯文本 pong，/readyz 返回依赖状态，
- * 二者打通即说明容器编排与反向代理配置正确。
+ * 定位：一屏回答三个问题——
+ *   1. 我现在要做什么？ → 待办卡片（**可点击直达**对应列表，并带上筛选条件）
+ *   2. 数据质量怎么样？ → 质控概览（近 N 天运行/问题/合格率/严重度分布）
+ *   3. 系统好不好？     → 依赖就绪（保留原探针能力，缩为一块）
+ *
+ * 数据来源：一次请求 `GET /dashboard/summary`（后端已按权限裁剪，
+ * 无权限的块不会返回，避免出现一片空白卡片）。
  */
+import { Refresh } from '@element-plus/icons-vue'
 import { onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 
-import { fetchReadiness, ping } from '@/api/system'
+import { fetchDashboardSummary, fetchReadiness, ping, type DashboardSummary } from '@/api/system'
+import { enumLabel, HEALTH_STATUS_LABELS } from '@/utils/enums'
 import type { ApiError, HealthReport } from '@/types/api'
-import {
-  DEPENDENCY_NAME_LABELS,
-  DEPENDENCY_STATUS_LABELS,
-  enumLabel,
-  HEALTH_STATUS_LABELS,
-} from '@/utils/enums'
 
-/** 接口联通结果。 */
-const pingText = ref('检测中…')
-/** 依赖就绪报告。 */
-const readiness = ref<HealthReport | null>(null)
-/** 最近一次错误（含 trace_id）。 */
-const lastError = ref<string>('')
-/** 加载态。 */
+const router = useRouter()
+
 const loading = ref(false)
+const summary = ref<DashboardSummary | null>(null)
+const pingText = ref('检测中…')
+const readiness = ref<HealthReport | null>(null)
+const lastError = ref('')
+/** 时间范围（天）：影响质控概览口径。 */
+const rangeDays = ref(7)
 
-/** 依次调用探针接口并记录结果。 */
+/** 拉取工作台聚合与探针结果。 */
 async function refresh(): Promise<void> {
   loading.value = true
   lastError.value = ''
   try {
-    pingText.value = await ping()
+    summary.value = await fetchDashboardSummary(rangeDays.value)
   } catch (error) {
     const apiError = error as ApiError
+    lastError.value = `${apiError.code}: ${apiError.message}`
+  }
+  try {
+    pingText.value = await ping()
+  } catch {
     pingText.value = '不可达'
-    lastError.value = `${apiError.code}: ${apiError.message}${apiError.traceId ? ` (trace_id=${apiError.traceId})` : ''}`
   }
   try {
     readiness.value = await fetchReadiness()
-  } catch (error) {
-    const apiError = error as ApiError
+  } catch {
     readiness.value = null
-    lastError.value = `${apiError.code}: ${apiError.message}`
   }
   loading.value = false
+}
+
+/** 切换时间范围后重新统计质控概览。 */
+async function changeRange(days: number): Promise<void> {
+  rangeDays.value = days
+  await refresh()
+}
+
+/** 点击待办卡片直达对应列表（路由已带筛选条件）。 */
+function goTodo(route: string): void {
+  void router.push(route)
 }
 
 onMounted(refresh)
 </script>
 
 <template>
-  <div class="dashboard">
-    <el-card shadow="never">
+  <div class="dash">
+    <el-alert v-if="lastError" type="warning" :closable="false" show-icon :title="lastError" />
+
+    <!-- 待办：我现在要做什么 -->
+    <el-card shadow="never" class="dash__card">
       <template #header>
-        <div class="dashboard__card-header">
-          <span>链路自检</span>
-          <el-button type="primary" size="small" :loading="loading" @click="refresh"
-            >重新检测</el-button
+        <div class="dash__header">
+          <span>待办（按我的权限显示）</span>
+          <el-button size="small" :icon="Refresh" :loading="loading" @click="refresh"
+            >刷新</el-button
           >
         </div>
       </template>
-
-      <el-descriptions :column="2" border>
-        <el-descriptions-item label="接口探活 (/api/v1/ping)">{{ pingText }}</el-descriptions-item>
-        <el-descriptions-item label="就绪状态 (/readyz)">
-          <el-tag
-            :type="readiness?.status === 'ready' ? 'success' : 'danger'"
-            effect="plain"
-            size="small"
-          >
-            {{ enumLabel(HEALTH_STATUS_LABELS, readiness?.status) }}
-          </el-tag>
-        </el-descriptions-item>
-      </el-descriptions>
-
-      <el-table
-        v-if="readiness?.details"
-        :data="Object.entries(readiness.details).map(([name, state]) => ({ name, state }))"
-        class="dashboard__table"
-        size="small"
-        border
-      >
-        <el-table-column label="依赖组件" width="200">
-          <template #default="{ row }">{{ enumLabel(DEPENDENCY_NAME_LABELS, row.name) }}</template>
-        </el-table-column>
-        <el-table-column label="状态">
-          <template #default="{ row }">
-            {{ enumLabel(DEPENDENCY_STATUS_LABELS, row.state) }}
-          </template>
-        </el-table-column>
-      </el-table>
-
-      <el-alert
-        v-if="lastError"
-        class="dashboard__alert"
-        type="error"
-        :closable="false"
-        :title="lastError"
+      <el-empty
+        v-if="!summary || summary.todos.length === 0"
+        description="当前没有需要你处理的事项"
+        :image-size="70"
       />
+      <div v-else class="dash__todos">
+        <div
+          v-for="item in summary.todos"
+          :key="item.key"
+          class="dash__todo"
+          :class="{ 'dash__todo--active': item.count > 0 }"
+          @click="goTodo(item.route)"
+        >
+          <div class="dash__todo-count">{{ item.count }}</div>
+          <div class="dash__todo-label">{{ item.label }}</div>
+          <div class="dash__todo-more">去处理 →</div>
+        </div>
+      </div>
     </el-card>
+
+    <!-- 质控概览：数据质量怎么样 -->
+    <el-card v-if="summary?.qc" shadow="never" class="dash__card">
+      <template #header>
+        <div class="dash__header">
+          <span>质控概览</span>
+          <el-radio-group
+            :model-value="rangeDays"
+            size="small"
+            @change="(value: string | number | boolean) => changeRange(Number(value))"
+          >
+            <el-radio-button :value="1">今日</el-radio-button>
+            <el-radio-button :value="7">近 7 天</el-radio-button>
+            <el-radio-button :value="30">近 30 天</el-radio-button>
+          </el-radio-group>
+        </div>
+      </template>
+      <div class="dash__stats">
+        <div class="dash__stat">
+          <div class="dash__stat-value">{{ summary.qc.runs_in_range }}</div>
+          <div class="dash__stat-label">质控运行次数</div>
+        </div>
+        <div class="dash__stat">
+          <div class="dash__stat-value">{{ summary.qc.avg_pass_rate.toFixed(1) }}%</div>
+          <div class="dash__stat-label">平均合格率</div>
+        </div>
+        <div class="dash__stat">
+          <div class="dash__stat-value">{{ summary.qc.issues_in_range }}</div>
+          <div class="dash__stat-label">检出问题数</div>
+        </div>
+        <div class="dash__stat">
+          <div
+            class="dash__stat-value"
+            :class="{ 'dash__stat-value--warn': summary.qc.failed_runs > 0 }"
+          >
+            {{ summary.qc.failed_runs }}
+          </div>
+          <div class="dash__stat-label">失败运行数</div>
+        </div>
+      </div>
+      <div class="dash__severity">
+        <span class="dash__severity-title">待处置问题按严重度：</span>
+        <el-tag type="danger" effect="plain" size="small"
+          >错误 {{ summary.qc.issues_error }}</el-tag
+        >
+        <el-tag type="warning" effect="plain" size="small"
+          >警告 {{ summary.qc.issues_warning }}</el-tag
+        >
+        <el-tag type="info" effect="plain" size="small">提示 {{ summary.qc.issues_info }}</el-tag>
+        <el-button link type="primary" size="small" @click="goTodo('/qc/issues?status=open')"
+          >查看全部 →</el-button
+        >
+      </div>
+    </el-card>
+
+    <div class="dash__grid">
+      <!-- 数据概览 -->
+      <el-card v-if="summary?.data" shadow="never" class="dash__card">
+        <template #header><span>数据资产与契约</span></template>
+        <el-descriptions :column="1" size="small" border>
+          <el-descriptions-item label="数据资产">
+            <el-button link type="primary" @click="goTodo('/asset/list')">{{
+              summary.data.assets_total
+            }}</el-button>
+          </el-descriptions-item>
+          <el-descriptions-item label="已发布契约">
+            <el-button link type="primary" @click="goTodo('/asset/contracts/review')">
+              {{ summary.data.contracts_published }}
+            </el-button>
+          </el-descriptions-item>
+          <el-descriptions-item label="待审契约">
+            <el-button link type="primary" @click="goTodo('/asset/contracts/review')">
+              {{ summary.data.contracts_in_review }}
+            </el-button>
+          </el-descriptions-item>
+        </el-descriptions>
+      </el-card>
+
+      <!-- 配置概览 -->
+      <el-card v-if="summary?.config" shadow="never" class="dash__card">
+        <template #header><span>质控配置</span></template>
+        <el-descriptions :column="1" size="small" border>
+          <el-descriptions-item label="启用规则">
+            <el-button link type="primary" @click="goTodo('/qc/rules?enabled=true')">
+              {{ summary.config.rules_enabled }}
+            </el-button>
+          </el-descriptions-item>
+          <el-descriptions-item label="停用规则">
+            <el-button link type="primary" @click="goTodo('/qc/rules?enabled=false')">
+              {{ summary.config.rules_disabled }}
+            </el-button>
+          </el-descriptions-item>
+          <el-descriptions-item label="规则草稿">
+            <el-button link type="primary" @click="goTodo('/qc/rules?status=draft')">
+              {{ summary.config.draft_rules }}
+            </el-button>
+          </el-descriptions-item>
+          <el-descriptions-item label="规则模板">
+            <el-button link type="primary" @click="goTodo('/qc/templates')">
+              {{ summary.config.templates_total }}
+            </el-button>
+          </el-descriptions-item>
+          <el-descriptions-item label="模板类别">
+            <el-button link type="primary" @click="goTodo('/qc/template-categories')">
+              {{ summary.config.categories_total }}
+            </el-button>
+          </el-descriptions-item>
+        </el-descriptions>
+      </el-card>
+
+      <!-- 系统状态 -->
+      <el-card shadow="never" class="dash__card">
+        <template #header><span>系统状态</span></template>
+        <el-descriptions :column="1" size="small" border>
+          <el-descriptions-item label="接口探活">{{ pingText }}</el-descriptions-item>
+          <el-descriptions-item label="依赖就绪">
+            <el-tag
+              :type="readiness?.status === 'ready' ? 'success' : 'danger'"
+              effect="plain"
+              size="small"
+            >
+              {{ enumLabel(HEALTH_STATUS_LABELS, readiness?.status) }}
+            </el-tag>
+          </el-descriptions-item>
+          <el-descriptions-item
+            v-for="(state, name) in readiness?.details ?? {}"
+            :key="name"
+            :label="String(name)"
+          >
+            {{ state }}
+          </el-descriptions-item>
+        </el-descriptions>
+      </el-card>
+    </div>
   </div>
 </template>
 
 <style scoped>
-.dashboard__card-header {
+.dash {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.dash__header {
   display: flex;
   align-items: center;
   justify-content: space-between;
 }
 
-.dashboard__table {
-  margin-top: 16px;
+.dash__todos {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 12px;
 }
 
-.dashboard__alert {
-  margin-top: 16px;
+/* 待办卡片：可点击直达，故给出明确的可交互反馈 */
+.dash__todo {
+  border: 1px solid var(--el-border-color-light);
+  border-radius: 6px;
+  padding: 12px 14px;
+  cursor: pointer;
+  transition:
+    border-color 0.2s,
+    box-shadow 0.2s;
+}
+
+.dash__todo:hover {
+  border-color: var(--el-color-primary);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 8%);
+}
+
+.dash__todo--active .dash__todo-count {
+  color: var(--el-color-danger);
+}
+
+.dash__todo-count {
+  font-size: 26px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.dash__todo-label {
+  color: var(--el-text-color-regular);
+  font-size: 13px;
+}
+
+.dash__todo-more {
+  color: var(--el-color-primary);
+  font-size: 12px;
+  margin-top: 4px;
+}
+
+.dash__stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 12px;
+}
+
+.dash__stat-value {
+  font-size: 22px;
+  font-weight: 600;
+}
+
+.dash__stat-value--warn {
+  color: var(--el-color-danger);
+}
+
+.dash__stat-label {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+
+.dash__severity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  flex-wrap: wrap;
+}
+
+.dash__severity-title {
+  color: var(--el-text-color-secondary);
+  font-size: 13px;
+}
+
+.dash__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 12px;
 }
 </style>

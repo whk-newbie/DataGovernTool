@@ -147,6 +147,8 @@ func New(opts Options) *gin.Engine {
 	// M4：质控引擎（02 §5、05、21）
 	if opts.QcHandler != nil && opts.Auth != nil {
 		qcGroup := apiV1.Group("", middleware.AuthMiddleware(opts.Auth))
+		// 工作台聚合（25 §三）：一次请求返回多块；内容按权限裁剪，故只要求登录。
+		qcGroup.GET("/dashboard/summary", opts.QcHandler.GetDashboardSummary)
 		qcGroup.POST("/qc/runs", middleware.RequirePermission("qc_run:execute"), opts.QcHandler.RunQc)
 		qcGroup.GET("/qc/runs", middleware.RequirePermission("qc_run:view"), opts.QcHandler.ListRuns)
 		qcGroup.GET("/qc/runs/:run_id", middleware.RequirePermission("qc_run:view"), opts.QcHandler.GetRun)
