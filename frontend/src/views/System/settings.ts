@@ -9,13 +9,29 @@ import type { PlatformSetting } from '@/api/settings'
 export const CATEGORY_META: Record<string, { title: string; hint: string }> = {
   approval: {
     title: '审批策略',
-    hint: '关闭后对应流程"直接下一步、默认通过审核"；审批记录仍完整留痕（审批人记为 policy:auto）。',
+    hint: '关闭后对应流程"直接下一步、默认通过审核"；审批记录仍完整留痕（标记为"策略自动通过"）。',
   },
   masking: {
     title: '导出脱敏策略',
     hint: '控制导出时是否提供脱敏选项；关闭后导出一律不脱敏。',
   },
   general: { title: '通用', hint: '' },
+}
+
+/** 脱敏策略值 → 中文标签（界面不展示 mask_confidential 这类内部值）。 */
+export function maskPolicyLabel(value: string): string {
+  switch (value) {
+    case 'none':
+      return '不脱敏'
+    case 'mask_confidential':
+      return '脱敏机密及以上'
+    case 'mask_all':
+      return '全部脱敏'
+    case 'strip_secret':
+      return '移除绝密字段'
+    default:
+      return value
+  }
 }
 
 /** 高风险配置项：关闭/放宽前需要二次确认（合规留痕）。 */
@@ -110,7 +126,7 @@ export function policySummary(policies: {
     policies.approval_export_required ? '数据导出需审批' : '数据导出免审批（提交即通过）',
     policies.approval_contract_change_required ? '契约变更需审批' : '契约变更免审批（自动通过）',
     policies.masking_export_enabled
-      ? `导出可选脱敏（默认 ${policies.masking_export_default_policy}）`
+      ? `导出可选脱敏（默认${maskPolicyLabel(policies.masking_export_default_policy)}）`
       : '导出不脱敏',
   ]
   return parts.join('；')

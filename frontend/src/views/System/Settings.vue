@@ -134,7 +134,7 @@ onMounted(load)
         <template #default>
           <span class="settings__muted">
             配置来源：{{ policies?.source === 'db' ? '平台配置表' : '默认值（配置表不可用）' }}。
-            关闭审批后流程"直接下一步、默认通过审核"，审批记录仍留痕（审批人记为 policy:auto）。
+            关闭审批后流程"直接下一步、默认通过审核"，审批记录仍留痕（标记为"策略自动通过"）。
           </span>
         </template>
       </el-alert>
@@ -182,7 +182,6 @@ onMounted(load)
               <div class="settings__meta">
                 <div>{{ item.description }}</div>
                 <div class="settings__muted">
-                  键：<code>{{ item.setting_key }}</code>
                   <span v-if="item.updated_by">
                     · 最后修改：{{ item.updated_by }} @ {{ formatDateTime(item.updated_at) }}
                   </span>
