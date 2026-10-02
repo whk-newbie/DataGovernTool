@@ -177,6 +177,11 @@ func New(opts Options) *gin.Engine {
 		qcGroup.PUT("/qc/templates/:template_version_id", middleware.RequirePermission("qc_template:edit"), opts.QcHandler.UpdateTemplate)
 		qcGroup.DELETE("/qc/templates/:template_version_id", middleware.RequirePermission("qc_template:edit"), opts.QcHandler.DeleteTemplate)
 		qcGroup.POST("/qc/templates/:template_version_id/lock", middleware.RequirePermission("qc_template:edit"), opts.QcHandler.LockTemplate)
+		// 规则模板类别（000022）：类别独立成表，模板的"类别"由此下拉选择。
+		qcGroup.GET("/qc/template-categories", middleware.RequirePermission("qc_template:view"), opts.QcHandler.ListTemplateCategories)
+		qcGroup.POST("/qc/template-categories", middleware.RequirePermission("qc_template:edit"), opts.QcHandler.SaveTemplateCategory)
+		qcGroup.PUT("/qc/template-categories/:category_id", middleware.RequirePermission("qc_template:edit"), opts.QcHandler.SaveTemplateCategory)
+		qcGroup.DELETE("/qc/template-categories/:category_id", middleware.RequirePermission("qc_template:edit"), opts.QcHandler.DeleteTemplateCategory)
 		// 启用开关（000019）：运行期启停，与版本状态正交。
 		qcGroup.PATCH("/qc/rules/:rule_version_id/enabled", middleware.RequirePermission("qc_rule:edit"), opts.QcHandler.SetRuleEnabled)
 		qcGroup.PATCH("/qc/rule-groups/:group_version_id/enabled", middleware.RequirePermission("qc_rule_group:edit"), opts.QcHandler.SetRuleGroupEnabled)

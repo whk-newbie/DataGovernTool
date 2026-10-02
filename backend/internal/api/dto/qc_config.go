@@ -226,3 +226,43 @@ func NewRuleGroupVersionResponses(groups []repository.RuleGroupVersionView) []Ru
 	}
 	return items
 }
+
+// QcTemplateCategoryRequest 是模板类别新建/更新请求（25 §三）。
+type QcTemplateCategoryRequest struct {
+	// Code 新建时可空（服务端生成 CAT###）；更新时忽略（编码不可改，保证引用稳定）。
+	Code        string `json:"code" binding:"max=50"`
+	Name        string `json:"name" binding:"required,max=100"`
+	Description string `json:"description" binding:"max=500"`
+	SortOrder   int    `json:"sort_order"`
+	IsEnabled   *bool  `json:"is_enabled"`
+}
+
+// QcTemplateCategoryResponse 是模板类别响应。
+type QcTemplateCategoryResponse struct {
+	CategoryID  int64  `json:"category_id"`
+	Code        string `json:"code"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	SortOrder   int    `json:"sort_order"`
+	IsEnabled   bool   `json:"is_enabled"`
+	CreatedAt   string `json:"created_at,omitempty"`
+	UpdatedAt   string `json:"updated_at,omitempty"`
+}
+
+// NewQcTemplateCategoryResponse 转换模板类别。
+func NewQcTemplateCategoryResponse(item repository.QcTemplateCategory) QcTemplateCategoryResponse {
+	return QcTemplateCategoryResponse{
+		CategoryID: item.ID, Code: item.Code, Name: item.Name, Description: item.Description,
+		SortOrder: item.SortOrder, IsEnabled: item.IsEnabled,
+		CreatedAt: item.CreatedAt.Format(time.RFC3339), UpdatedAt: item.UpdatedAt.Format(time.RFC3339),
+	}
+}
+
+// NewQcTemplateCategoryResponses 批量转换。
+func NewQcTemplateCategoryResponses(items []repository.QcTemplateCategory) []QcTemplateCategoryResponse {
+	out := make([]QcTemplateCategoryResponse, 0, len(items))
+	for _, item := range items {
+		out = append(out, NewQcTemplateCategoryResponse(item))
+	}
+	return out
+}

@@ -329,6 +329,18 @@ export const layoutChildren: RouteRecordRaw[] = [
       permission: 'qc_template:view',
     },
   },
+
+  {
+    path: '/qc/template-categories',
+    name: 'QcTemplateCategories',
+    component: () => import('@/views/Qc/TemplateCategories.vue'),
+    meta: {
+      title: '模板类别',
+      icon: 'Collection',
+      menuGroup: '质控配置',
+      permission: 'qc_template:view',
+    },
+  },
   {
     path: '/qc/packages/import',
     name: 'QcPackageImport',

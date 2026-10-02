@@ -508,3 +508,53 @@ export function setTemplateEnabled(
 ): Promise<TemplateVersion> {
   return api.patch<TemplateVersion>(`/qc/templates/${templateVersionId}/enabled`, { enabled })
 }
+
+/** 规则模板类别（dto.QcTemplateCategoryResponse，25 §三 / 迁移 000022）。 */
+export interface QcTemplateCategory {
+  category_id: number
+  code: string
+  name: string
+  description?: string
+  sort_order: number
+  is_enabled: boolean
+  created_at?: string
+  updated_at?: string
+}
+
+/** GET /api/v1/qc/template-categories（需 qc_template:view）。 */
+export function listTemplateCategories(
+  enabledOnly = false,
+): Promise<{ items: QcTemplateCategory[] }> {
+  return api.get<{ items: QcTemplateCategory[] }>('/qc/template-categories', {
+    enabled_only: enabledOnly ? 'true' : undefined,
+  })
+}
+
+/** 新建/更新请求（编码新建时可空，服务端生成 CAT###；更新时忽略编码）。 */
+export interface SaveTemplateCategoryInput {
+  code?: string
+  name: string
+  description?: string
+  sort_order?: number
+  is_enabled?: boolean
+}
+
+/** POST /api/v1/qc/template-categories（新建，需 qc_template:edit）。 */
+export function createTemplateCategory(
+  payload: SaveTemplateCategoryInput,
+): Promise<QcTemplateCategory> {
+  return api.post<QcTemplateCategory>('/qc/template-categories', payload)
+}
+
+/** PUT /api/v1/qc/template-categories/{id}（更新，需 qc_template:edit）。 */
+export function updateTemplateCategory(
+  categoryId: number,
+  payload: SaveTemplateCategoryInput,
+): Promise<QcTemplateCategory> {
+  return api.put<QcTemplateCategory>(`/qc/template-categories/${categoryId}`, payload)
+}
+
+/** DELETE /api/v1/qc/template-categories/{id}（删除；被模板引用时后端拒绝）。 */
+export function deleteTemplateCategory(categoryId: number): Promise<{ deleted: boolean }> {
+  return api.delete<{ deleted: boolean }>(`/qc/template-categories/${categoryId}`)
+}

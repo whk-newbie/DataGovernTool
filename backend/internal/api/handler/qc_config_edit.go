@@ -21,6 +21,7 @@ package handler
 
 import (
 	"github.com/gin-gonic/gin"
+	"strings"
 
 	"github.com/whk-newbie/data-governance-platform/backend/internal/api/dto"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/api/middleware"
@@ -493,4 +494,74 @@ func bindScoped[T any](c *gin.Context) (database.Scope, T, bool) {
 	}
 	scope = database.TenantScope(tenantID, scope.OrgUnitIDs...)
 	return scope, req, true
+}
+
+// ListTemplateCategories 处理 GET /api/v1/qc/template-categories（25 §三）。
+//
+// enabled_only=true 时只返回启用项（新建/编辑模板的下拉用）；默认返回全部（管理页用）。
+func (h *QcHandler) ListTemplateCategories(c *gin.Context) {
+	tenantID, _, ok := resolveScopedTenant(c)
+	if !ok {
+		return
+	}
+	enabledOnly := strings.EqualFold(c.Query("enabled_only"), "true")
+	items, err := h.config.ListQcTemplateCategories(c.Request.Context(), tenantID, enabledOnly)
+	if err != nil {
+		dto.Fail(c, err)
+		return
+	}
+	dto.OK(c, gin.H{"items": dto.NewQcTemplateCategoryResponses(items)})
+}
+
+// SaveTemplateCategory 处理 POST /api/v1/qc/template-categories 与
+// PUT /api/v1/qc/template-categories/{category_id}。
+func (h *QcHandler) SaveTemplateCategory(c *gin.Context) {
+	tenantID, _, ok := resolveScopedTenant(c)
+	if !ok {
+		return
+	}
+	categoryID := int64(0)
+	if raw := c.Param("category_id"); raw != "" {
+		parsed, ok := parsePathID(c, "category_id")
+		if !ok {
+			return
+		}
+		categoryID = parsed
+	}
+	var req dto.QcTemplateCategoryRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		dto.FailWithCode(c, apperr.CodeCommonInvalidArgument, "请求体非法: "+err.Error())
+		return
+	}
+	enabled := true
+	if req.IsEnabled != nil {
+		enabled = *req.IsEnabled
+	}
+	saved, err := h.config.SaveQcTemplateCategory(c.Request.Context(), service.SaveQcTemplateCategoryInput{
+		TenantID: tenantID, ID: categoryID, Code: req.Code, Name: req.Name,
+		Description: req.Description, SortOrder: req.SortOrder, IsEnabled: enabled,
+		Actor: actorFrom(c),
+	})
+	if err != nil {
+		dto.Fail(c, err)
+		return
+	}
+	dto.OK(c, dto.NewQcTemplateCategoryResponse(*saved))
+}
+
+// DeleteTemplateCategory 处理 DELETE /api/v1/qc/template-categories/{category_id}。
+func (h *QcHandler) DeleteTemplateCategory(c *gin.Context) {
+	tenantID, _, ok := resolveScopedTenant(c)
+	if !ok {
+		return
+	}
+	categoryID, ok := parsePathID(c, "category_id")
+	if !ok {
+		return
+	}
+	if err := h.config.DeleteQcTemplateCategory(c.Request.Context(), tenantID, categoryID); err != nil {
+		dto.Fail(c, err)
+		return
+	}
+	dto.OK(c, gin.H{"deleted": true})
 }
