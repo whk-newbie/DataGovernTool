@@ -18,6 +18,7 @@ import (
 
 	"github.com/whk-newbie/data-governance-platform/backend/internal/api/dto"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/apperr"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/database"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/service"
 )
 
@@ -192,4 +193,98 @@ func (h *SystemHandler) ListDictionaryEntries(c *gin.Context) {
 		return
 	}
 	dto.OK(c, gin.H{"items": dto.NewDictionaryEntryResponses(entries), "total": len(entries)})
+}
+
+// CreateRole 处理 POST /api/v1/system/roles（新建自定义角色并可选授权）。
+func (h *SystemHandler) CreateRole(c *gin.Context) {
+	var req struct {
+		Code            string   `json:"code" binding:"required,max=50"`
+		Name            string   `json:"name" binding:"required,max=100"`
+		Description     string   `json:"description" binding:"max=500"`
+		PermissionCodes []string `json:"permission_codes"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		dto.FailWithCode(c, apperr.CodeCommonInvalidArgument, "请求体非法: "+err.Error())
+		return
+	}
+	scope, ok := mustScope(c)
+	if !ok {
+		return
+	}
+	created, err := h.system.CreateRole(c.Request.Context(), scope, actorFrom(c), service.CreateRoleInput{
+		Code: req.Code, Name: req.Name, Description: req.Description,
+		PermissionCodes: req.PermissionCodes,
+	})
+	if err != nil {
+		dto.Fail(c, err)
+		return
+	}
+	dto.OK(c, dto.NewRoleResponse(*created))
+}
+
+// UpdateRole 处理 PUT /api/v1/system/roles/{role_id}（改名/说明；编码不可改）。
+func (h *SystemHandler) UpdateRole(c *gin.Context) {
+	roleID, ok := parsePathID(c, "role_id")
+	if !ok {
+		return
+	}
+	var req struct {
+		Name        string `json:"name" binding:"required,max=100"`
+		Description string `json:"description" binding:"max=500"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		dto.FailWithCode(c, apperr.CodeCommonInvalidArgument, "请求体非法: "+err.Error())
+		return
+	}
+	scope, ok := mustScope(c)
+	if !ok {
+		return
+	}
+	updated, err := h.system.UpdateRole(c.Request.Context(), scope, actorFrom(c), roleID,
+		req.Name, req.Description)
+	if err != nil {
+		dto.Fail(c, err)
+		return
+	}
+	dto.OK(c, dto.NewRoleResponse(*updated))
+}
+
+// DeleteRole 处理 DELETE /api/v1/system/roles/{role_id}（系统角色/被引用角色会被拒绝）。
+func (h *SystemHandler) DeleteRole(c *gin.Context) {
+	roleID, ok := parsePathID(c, "role_id")
+	if !ok {
+		return
+	}
+	scope, ok := mustScope(c)
+	if !ok {
+		return
+	}
+	if err := h.system.DeleteRole(c.Request.Context(), scope, actorFrom(c), roleID); err != nil {
+		dto.Fail(c, err)
+		return
+	}
+	dto.OK(c, gin.H{"deleted": true})
+}
+
+// ListRolePermissions 处理 GET /api/v1/system/roles/{role_id}/permissions（回显勾选状态）。
+func (h *SystemHandler) ListRolePermissions(c *gin.Context) {
+	roleID, ok := parsePathID(c, "role_id")
+	if !ok {
+		return
+	}
+	codes, err := h.system.ListRolePermissions(c.Request.Context(), roleID)
+	if err != nil {
+		dto.Fail(c, err)
+		return
+	}
+	dto.OK(c, gin.H{"permission_codes": codes})
+}
+
+// mustScope 取会话范围；失败时已写响应（返回零值与 false，调用方直接 return）。
+func mustScope(c *gin.Context) (database.Scope, bool) {
+	scope, ok := scopeFromContext(c)
+	if !ok {
+		dto.FailWithCode(c, apperr.CodeAuthUnauthorized, "未登录")
+	}
+	return scope, ok
 }

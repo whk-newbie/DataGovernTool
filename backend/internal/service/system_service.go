@@ -2,8 +2,12 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -317,4 +321,152 @@ func (s *SystemService) writeAudit(ctx context.Context, tenantID int64, actor Ac
 		entry.UserID = &userID
 	}
 	s.audit.RecordAsync(ctx, entry)
+}
+
+// CreateRoleInput 新建角色入参。
+type CreateRoleInput struct {
+	Code        string
+	Name        string
+	Description string
+	// PermissionCodes 为初始权限点（可空：先建角色再配权限）。
+	PermissionCodes []string
+}
+
+// CreateRole 新建自定义角色并按需授权。
+//
+// 规则：编码必填且租户内唯一（**编码不可改**——权限与审计都按 code 关联）；
+// 系统内置角色不通过本接口创建（避免出现"看似内置、其实可删"的角色）。
+func (s *SystemService) CreateRole(ctx context.Context, scope database.Scope, actor Actor,
+	input CreateRoleInput) (*repository.RoleView, error) {
+	code := strings.ToLower(strings.TrimSpace(input.Code))
+	name := strings.TrimSpace(input.Name)
+	if code == "" || name == "" {
+		return nil, apperr.New(apperr.CodeCommonInvalidArgument, "角色编码与名称必填")
+	}
+	if !roleCodePattern.MatchString(code) {
+		return nil, apperr.New(apperr.CodeCommonInvalidArgument,
+			"角色编码只能包含小写字母、数字与下划线（如 qc_reviewer_2）")
+	}
+	tenantID := scope.TenantID
+	if scope.PlatformAdmin {
+		tenantID = 0
+	}
+	var created *repository.RoleView
+	err := database.WithTx(ctx, s.pool, database.PlatformScope(), func(tx pgx.Tx) error {
+		role, err := s.system.CreateRole(ctx, tx, tenantID, code, name, input.Description)
+		if err != nil {
+			return err
+		}
+		if len(input.PermissionCodes) > 0 {
+			if _, err := s.system.ReplaceRolePermissions(ctx, tx, role.ID, input.PermissionCodes); err != nil {
+				return err
+			}
+		}
+		created = role
+		return nil
+	})
+	if err != nil {
+		return nil, wrapSystemError(err, "新建角色失败")
+	}
+	s.auditRoleChange(ctx, scope, actor, "system.role.create", created.Code, nil, input.PermissionCodes)
+	return created, nil
+}
+
+// UpdateRole 修改角色名称/说明（编码不可改）。
+func (s *SystemService) UpdateRole(ctx context.Context, scope database.Scope, actor Actor,
+	roleID int64, name, description string) (*repository.RoleView, error) {
+	if strings.TrimSpace(name) == "" {
+		return nil, apperr.New(apperr.CodeCommonInvalidArgument, "角色名称必填")
+	}
+	var updated *repository.RoleView
+	err := database.WithTx(ctx, s.pool, database.PlatformScope(), func(tx pgx.Tx) error {
+		role, err := s.system.UpdateRole(ctx, tx, roleID, strings.TrimSpace(name), description)
+		if err != nil {
+			return err
+		}
+		updated = role
+		return nil
+	})
+	if err != nil {
+		return nil, wrapSystemError(err, "修改角色失败")
+	}
+	s.auditRoleChange(ctx, scope, actor, "system.role.update", updated.Code, nil, nil)
+	return updated, nil
+}
+
+// DeleteRole 删除自定义角色（系统角色或被引用的角色会被拒绝）。
+func (s *SystemService) DeleteRole(ctx context.Context, scope database.Scope, actor Actor,
+	roleID int64) error {
+	var code string
+	err := database.WithTx(ctx, s.pool, database.PlatformScope(), func(tx pgx.Tx) error {
+		if err := s.system.DeleteRole(ctx, tx, roleID); err != nil {
+			return err
+		}
+		code = strconv.FormatInt(roleID, 10)
+		return nil
+	})
+	if err != nil {
+		return wrapSystemError(err, "删除角色失败")
+	}
+	s.auditRoleChange(ctx, scope, actor, "system.role.delete", code, nil, nil)
+	return nil
+}
+
+// ListRolePermissions 返回角色当前权限点（界面回显勾选状态）。
+func (s *SystemService) ListRolePermissions(ctx context.Context, roleID int64) ([]string, error) {
+	var codes []string
+	err := database.WithTx(ctx, s.pool, database.PlatformScope(), func(tx pgx.Tx) error {
+		list, err := s.system.ListRolePermissionCodes(ctx, tx, roleID)
+		if err != nil {
+			return err
+		}
+		codes = list
+		return nil
+	})
+	if err != nil {
+		return nil, wrapSystemError(err, "查询角色权限失败")
+	}
+	return codes, nil
+}
+
+// roleCodePattern 限定角色编码形态（小写字母开头 + 小写字母/数字/下划线），
+// 便于权限点引用与审计追溯时的稳定性（编码不可改）。
+var roleCodePattern = regexp.MustCompile(`^[a-z][a-z0-9_]{1,49}$`)
+
+// wrapSystemError 把仓储哨兵错误翻译为业务语义（冲突/不存在给明确提示）。
+func wrapSystemError(err error, message string) error {
+	if err == nil {
+		return nil
+	}
+	switch {
+	case errors.Is(err, repository.ErrConflict):
+		return apperr.New(apperr.CodeCommonConflict,
+			"角色编码已存在，或该角色不可删除（系统内置角色 / 仍被用户引用）")
+	case errors.Is(err, repository.ErrNotFound):
+		return apperr.New(apperr.CodeCommonNotFound, "角色不存在")
+	}
+	if code := apperr.CodeOf(err); code != apperr.CodeCommonInternal {
+		return err
+	}
+	return apperr.Wrap(apperr.CodeCommonInternal, message, err)
+}
+
+// auditRoleChange 记录角色变更。
+//
+// 为什么必须留痕：角色是权限模型的入口，改角色等于改"谁能做什么"；
+// 这类变更若查不出是谁做的，等于权限体系没有追责能力（19 §4.3）。
+func (s *SystemService) auditRoleChange(ctx context.Context, scope database.Scope, actor Actor,
+	action, roleCode string, before, after any) {
+	if s.audit == nil {
+		return
+	}
+	tenantID := scope.TenantID
+	payload := map[string]any{"role_code": roleCode, "before": before, "after": after}
+	encoded, _ := json.Marshal(payload)
+	_ = s.audit.Record(ctx, repository.AuditEntry{
+		TenantID: &tenantID, Username: actor.Username, Action: action,
+		ResourceType: "role", ResourceName: roleCode, ActionResult: "success",
+		RequestIP: actor.RequestIP, RequestUserAgent: actor.UserAgent,
+		RequestPayload: encoded,
+	})
 }

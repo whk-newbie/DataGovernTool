@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -406,4 +407,98 @@ func (r *SystemRepository) ListDictionaryEntries(ctx context.Context, tx pgx.Tx,
 		entries = append(entries, entry)
 	}
 	return entries, rows.Err()
+}
+
+// CreateRole 新建角色（自定义角色，is_system=false）。
+//
+// 设计取舍：**系统内置角色**（is_system=true，如 tenant_admin/platform_admin）不允许删除，
+// 也不允许通过本接口创建——它们是权限模型的基线，混入"看起来一样但能被删掉"的角色会造成混乱。
+// 自定义角色仅在本租户内可见（tenant_id 取自当前范围；平台管理员建的是平台角色）。
+func (r *SystemRepository) CreateRole(ctx context.Context, tx pgx.Tx, tenantID int64,
+	code, name, description string) (*RoleView, error) {
+	const query = `
+		INSERT INTO roles (tenant_id, code, name, description, is_system)
+		VALUES (NULLIF($1, 0), $2, $3, NULLIF($4, ''), FALSE)
+		RETURNING id, COALESCE(tenant_id, 0), code, name, COALESCE(description, ''), is_system`
+	var role RoleView
+	err := tx.QueryRow(ctx, query, tenantID, code, name, description).Scan(
+		&role.ID, &role.TenantID, &role.Code, &role.Name, &role.Description, &role.IsSystem)
+	if err != nil {
+		if isUniqueViolation(err) {
+			return nil, ErrConflict
+		}
+		return nil, fmt.Errorf("新建角色失败: %w", err)
+	}
+	return &role, nil
+}
+
+// UpdateRole 修改角色名称与说明（**编码不可改**：权限点与审计都按 code 关联）。
+func (r *SystemRepository) UpdateRole(ctx context.Context, tx pgx.Tx, roleID int64,
+	name, description string) (*RoleView, error) {
+	const query = `
+		UPDATE roles SET name = $2, description = NULLIF($3, ''), updated_at = NOW()
+		WHERE id = $1 AND NOT is_system
+		RETURNING id, COALESCE(tenant_id, 0), code, name, COALESCE(description, ''), is_system`
+	var role RoleView
+	err := tx.QueryRow(ctx, query, roleID, name, description).Scan(
+		&role.ID, &role.TenantID, &role.Code, &role.Name, &role.Description, &role.IsSystem)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("修改角色失败: %w", err)
+	}
+	return &role, nil
+}
+
+// DeleteRole 删除自定义角色。
+//
+// 保护：系统角色不可删；**仍被用户/成员引用的角色不可删**（否则这些用户会突然失去全部权限）。
+func (r *SystemRepository) DeleteRole(ctx context.Context, tx pgx.Tx, roleID int64) error {
+	var isSystem bool
+	var code string
+	if err := tx.QueryRow(ctx, `SELECT is_system, code FROM roles WHERE id = $1`, roleID).
+		Scan(&isSystem, &code); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		return fmt.Errorf("查询角色失败: %w", err)
+	}
+	if isSystem {
+		return ErrConflict
+	}
+	var used int
+	if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM user_role_bindings WHERE role_id = $1`, roleID).
+		Scan(&used); err != nil {
+		return fmt.Errorf("统计角色引用失败: %w", err)
+	}
+	if used > 0 {
+		return ErrConflict
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM roles WHERE id = $1`, roleID); err != nil {
+		return fmt.Errorf("删除角色失败: %w", err)
+	}
+	return nil
+}
+
+// ListRolePermissionCodes 返回角色当前已授权的权限点编码（供界面回显勾选状态）。
+func (r *SystemRepository) ListRolePermissionCodes(ctx context.Context, tx pgx.Tx,
+	roleID int64) ([]string, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT p.code FROM role_permissions rp
+		JOIN permissions p ON p.id = rp.permission_id
+		WHERE rp.role_id = $1 ORDER BY p.code`, roleID)
+	if err != nil {
+		return nil, fmt.Errorf("查询角色权限失败: %w", err)
+	}
+	defer rows.Close()
+	codes := make([]string, 0, 32)
+	for rows.Next() {
+		var code string
+		if err := rows.Scan(&code); err != nil {
+			return nil, fmt.Errorf("扫描角色权限失败: %w", err)
+		}
+		codes = append(codes, code)
+	}
+	return codes, rows.Err()
 }

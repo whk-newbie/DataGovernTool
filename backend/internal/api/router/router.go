@@ -252,6 +252,11 @@ func New(opts Options) *gin.Engine {
 		systemGroup.PATCH("/users/:user_id/status", middleware.RequirePermission("system:user.manage"), opts.SystemHandler.UpdateUserStatus)
 		systemGroup.GET("/roles", middleware.RequirePermission("system:role.manage"), opts.SystemHandler.ListRoles)
 		systemGroup.PUT("/roles/:role_id/permissions", middleware.RequirePermission("system:role.manage"), opts.SystemHandler.UpdateRolePermissions)
+		// 角色管理：支持新建自定义角色与自定义权限（19 §二；系统内置角色不可删）。
+		systemGroup.POST("/roles", middleware.RequirePermission("system:role.manage"), opts.SystemHandler.CreateRole)
+		systemGroup.PUT("/roles/:role_id", middleware.RequirePermission("system:role.manage"), opts.SystemHandler.UpdateRole)
+		systemGroup.DELETE("/roles/:role_id", middleware.RequirePermission("system:role.manage"), opts.SystemHandler.DeleteRole)
+		systemGroup.GET("/roles/:role_id/permissions", middleware.RequirePermission("system:role.manage"), opts.SystemHandler.ListRolePermissions)
 		systemGroup.GET("/permissions", middleware.RequirePermission("system:role.manage"), opts.SystemHandler.ListPermissions)
 		systemGroup.GET("/tenants", middleware.RequirePermission("system:tenant.manage"), opts.SystemHandler.ListTenants)
 		systemGroup.GET("/orgs", middleware.RequirePermission("org:view"), opts.SystemHandler.ListOrgUnits)
