@@ -247,7 +247,8 @@ func (h *AgentHandler) ReportSceneMenus(c *gin.Context) {
 		menus = append(menus, service.SceneMenuInput{
 			SceneCode: item.SceneCode, Title: item.Title, GroupTitle: item.GroupTitle,
 			Icon: item.Icon, TargetKind: item.TargetKind, Target: item.Target,
-			PermissionCode: item.PermissionCode, SortOrder: item.SortOrder, IsEnabled: item.IsEnabled,
+			PermissionCode: item.PermissionCode, SortOrder: item.SortOrder,
+			IsEnabled: item.IsEnabled, OrgUnitScopeIDs: item.OrgUnitScopeIDs,
 		})
 	}
 	result, err := h.scenes.ReportSceneMenus(c.Request.Context(), service.SceneMenuReportInput{

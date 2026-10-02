@@ -313,7 +313,7 @@ type WorkflowVersionResponse struct {
 // SceneMenuReportRequest 是 workflow 侧上报场景菜单的请求（25 §三）。
 type SceneMenuReportRequest struct {
 	// Source 是上报方标识（如 workflow_code），用于追溯"这条菜单是谁报的"。
-	Source string `json:"source" binding:"max=100"`
+	Source string           `json:"source" binding:"max=100"`
 	Menus  []SceneMenuInput `json:"menus" binding:"required,min=1,dive"`
 }
 
@@ -328,6 +328,8 @@ type SceneMenuInput struct {
 	PermissionCode string `json:"permission_code" binding:"max=100"`
 	SortOrder      int    `json:"sort_order"`
 	IsEnabled      *bool  `json:"is_enabled"`
+	// OrgUnitScopeIDs 可见机构范围（可空=全租户可见，迁移 000024）。
+	OrgUnitScopeIDs []int64 `json:"org_unit_scope_ids"`
 }
 
 // SceneMenuReportResponse 是上报结果。

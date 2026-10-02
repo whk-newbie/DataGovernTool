@@ -62,6 +62,8 @@ type SceneMenuInput struct {
 	PermissionCode string `json:"permission_code"`
 	SortOrder      int    `json:"sort_order"`
 	IsEnabled      *bool  `json:"is_enabled"`
+	// OrgUnitScopeIDs 可见机构范围（可空=全租户可见，迁移 000024）。
+	OrgUnitScopeIDs []int64 `json:"org_unit_scope_ids"`
 }
 
 // SceneMenuReportInput 是批量上报入参。
@@ -181,12 +183,18 @@ func (s *SceneMenuService) validate(ctx context.Context, tx pgx.Tx, tenantID int
 		GroupTitle: strings.TrimSpace(menu.GroupTitle), Icon: strings.TrimSpace(menu.Icon),
 		TargetKind: kind, Target: target, PermissionCode: permission,
 		SortOrder: menu.SortOrder, IsEnabled: enabled,
+		OrgUnitScopeIDs: menu.OrgUnitScopeIDs,
 	}, nil
 }
 
-// ListSceneMenus 供前端渲染菜单：只返回启用项，并按当前用户权限过滤。
+// ListSceneMenus 供前端渲染菜单：只返回启用项，并按**权限 + 机构**过滤。
+//
+// 机构维度口径（迁移 000024）：
+//   - 菜单未声明机构范围（NULL/空）→ 全租户可见；
+//   - 菜单声明了范围 → 与用户机构范围有交集才可见；
+//   - 用户是"全租户"范围（orgUnitIDs 为空）→ 视为可见（不因未分配机构而看不到菜单）。
 func (s *SceneMenuService) ListSceneMenus(ctx context.Context, tenantID int64,
-	can func(string) bool) ([]repository.SceneMenu, error) {
+	orgUnitIDs []int64, can func(string) bool) ([]repository.SceneMenu, error) {
 	if tenantID <= 0 {
 		// 平台管理员未指定租户时返回空菜单（而非报错）：菜单渲染失败不该让整页崩掉。
 		return []repository.SceneMenu{}, nil
@@ -209,9 +217,34 @@ func (s *SceneMenuService) ListSceneMenus(ctx context.Context, tenantID int64,
 		if item.PermissionCode != "" && !can(item.PermissionCode) {
 			continue
 		}
+		// 机构过滤：未声明范围=全租户可见；声明了则需与用户机构范围有交集。
+		if !visibleToOrgUnits(item.OrgUnitScopeIDs, orgUnitIDs) {
+			continue
+		}
 		filtered = append(filtered, item)
 	}
 	return filtered, nil
+}
+
+// visibleToOrgUnits 判断菜单的机构范围是否覆盖用户（口径见 ListSceneMenus 注释）。
+func visibleToOrgUnits(scope, userOrgUnits []int64) bool {
+	if len(scope) == 0 {
+		return true
+	}
+	if len(userOrgUnits) == 0 {
+		// 用户为"全租户"范围：可见（否则未分配机构的账号会看不到任何有范围的菜单）。
+		return true
+	}
+	allowed := make(map[int64]struct{}, len(scope))
+	for _, id := range scope {
+		allowed[id] = struct{}{}
+	}
+	for _, id := range userOrgUnits {
+		if _, ok := allowed[id]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 // isAllowedInternalRoute 判断平台内路由是否在白名单内。

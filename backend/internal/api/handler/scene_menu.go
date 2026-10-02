@@ -20,8 +20,9 @@ func (h *QcHandler) ListSceneMenus(c *gin.Context) {
 		dto.OK(c, gin.H{"items": []dto.SceneMenuResponse{}})
 		return
 	}
-	items, listErr := h.scenes.ListSceneMenus(c.Request.Context(), tenantID,
-		func(code string) bool { return middleware.HasPermission(middleware.ClaimsFrom(c), code) })
+	claims := middleware.ClaimsFrom(c)
+	items, listErr := h.scenes.ListSceneMenus(c.Request.Context(), tenantID, claims.OrgUnitScopes,
+		func(code string) bool { return middleware.HasPermission(claims, code) })
 	if listErr != nil {
 		dto.Fail(c, listErr)
 		return
