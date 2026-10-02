@@ -341,28 +341,6 @@ export const layoutChildren: RouteRecordRaw[] = [
     },
   },
   {
-    path: '/fill/list',
-    name: 'FillList',
-    component: () => import('@/views/Fill/List.vue'),
-    meta: {
-      title: '回填管理',
-      icon: 'MagicStick',
-      menuGroup: '质控运行与结果',
-      permission: 'qc_issue:view',
-    },
-  },
-  {
-    path: '/fill/batches/:id',
-    name: 'FillDetail',
-    component: () => import('@/views/Fill/Detail.vue'),
-    meta: {
-      title: '回填批次详情',
-      menuGroup: '质控运行与结果',
-      hidden: true,
-      permission: 'qc_issue:view',
-    },
-  },
-  {
     path: '/qc/exports/approvals',
     name: 'QcExportApprovals',
     component: () => import('@/views/Approval/Inbox.vue'),

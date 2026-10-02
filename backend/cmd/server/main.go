@@ -106,7 +106,7 @@ func run(configPath string) error {
 
 	// M1：认证与审计装配。依赖不可用时对应路由不注册（fail-closed，不降级为无鉴权）。
 	metricsInstance := metrics.New()
-	authHandler, auditHandler, assetHandler, taskHandler, agentHandler, qcHandler, taskLogHandler, fillHandler, packageHandler, streamHandler, jobHandler, batchHandler, systemHandler, monitorService, taskLogService, tokenManager, auditService, agentAuth, jobExecutor := buildAuthStack(cfg, log, postgres, pgErr, redisClient, mongoClient, metricsInstance, redisErr)
+	authHandler, auditHandler, assetHandler, taskHandler, agentHandler, qcHandler, taskLogHandler, packageHandler, streamHandler, jobHandler, batchHandler, systemHandler, monitorService, taskLogService, tokenManager, auditService, agentAuth, jobExecutor := buildAuthStack(cfg, log, postgres, pgErr, redisClient, mongoClient, metricsInstance, redisErr)
 
 	var auditRecorder middleware.AuditRecorder
 	if auditService != nil {
@@ -158,7 +158,6 @@ func run(configPath string) error {
 		AgentAuth:               agentAuth,
 		QcHandler:               qcHandler,
 		TaskLogHandler:          taskLogHandler,
-		FillHandler:             fillHandler,
 		QcPackageHandler:        packageHandler,
 		StreamHandler:           streamHandler,
 		JobHandler:              jobHandler,
@@ -359,17 +358,17 @@ func buildAuthStack(
 	mongoClient *database.Mongo,
 	metricsInstance *metrics.Metrics,
 	redisErr error,
-) (*handler.AuthHandler, *handler.AuditHandler, *handler.AssetHandler, *handler.TaskHandler, *handler.AgentHandler, *handler.QcHandler, *handler.TaskLogHandler, *handler.FillHandler, *handler.QcPackageHandler, *handler.StreamHandler, *handler.JobHandler, *handler.BatchHandler, *handler.SystemHandler, *service.AgentMonitorService, *service.TaskLogService, *token.Manager, *service.AuditService, *service.AgentAuthService, *executor.JobExecutor) {
+) (*handler.AuthHandler, *handler.AuditHandler, *handler.AssetHandler, *handler.TaskHandler, *handler.AgentHandler, *handler.QcHandler, *handler.TaskLogHandler, *handler.QcPackageHandler, *handler.StreamHandler, *handler.JobHandler, *handler.BatchHandler, *handler.SystemHandler, *service.AgentMonitorService, *service.TaskLogService, *token.Manager, *service.AuditService, *service.AgentAuthService, *executor.JobExecutor) {
 	if pgErr != nil || postgres == nil || postgres.Pool == nil {
 		log.Warn("PostgreSQL 不可用，M1 认证与审计路由未启用")
-		return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
+		return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
 	}
 
 	resolver := secret.Resolver{AllowLiteral: cfg.Server.Mode == "debug"}
 	rawSecret, err := resolver.Resolve(cfg.Auth.JWT.SecretRef)
 	if err != nil {
 		log.Error("JWT 密钥不可用，M1 认证路由未启用", slog.String("secret_ref", cfg.Auth.JWT.SecretRef), slog.Any("error", err))
-		return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
+		return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
 	}
 	tokenManager, err := token.NewManager(token.Config{
 		Issuer:     cfg.Auth.JWT.Issuer,
@@ -379,7 +378,7 @@ func buildAuthStack(
 	})
 	if err != nil {
 		log.Error("JWT 配置非法，M1 认证路由未启用", slog.Any("error", err))
-		return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
+		return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
 	}
 
 	identityRepo := repository.NewIdentityRepository()
@@ -414,7 +413,6 @@ func buildAuthStack(
 	qcService := service.NewQcRunService(postgres.Pool, qcRepo, assetRepo, auditService, metricsInstance, cfg.Qc, log)
 
 	// M5：回填（补救）闭环。
-	fillService := service.NewFillService(postgres.Pool, repository.NewFillRepository(), assetRepo, qcRepo, auditService, log)
 
 	// M5：规则包导入导出。
 	qcConfigService := service.NewQcConfigService(postgres.Pool, repository.NewQcConfigRepository())
@@ -461,7 +459,6 @@ func buildAuthStack(
 		handler.NewAgentHandler(agentAuthService, taskService, monitorService),
 		buildQcHandler(qcService, qcConfigService, qcEditService, postgres, log),
 		handler.NewTaskLogHandler(taskLogService),
-		handler.NewFillHandler(fillService, qcService),
 		handler.NewQcPackageHandler(packageService, jobService),
 		handler.NewStreamHandler(sseService, taskLogService),
 		handler.NewJobHandler(jobService),

@@ -50,8 +50,6 @@ type Options struct {
 	QcHandler *handler.QcHandler
 	// TaskLogHandler 提供运行日志上报/检索/SSE（M5）。
 	TaskLogHandler *handler.TaskLogHandler
-	// FillHandler 提供回填（补救）闭环接口（M5）。
-	FillHandler *handler.FillHandler
 	// QcPackageHandler 提供规则包导入导出接口（M5）。
 	QcPackageHandler *handler.QcPackageHandler
 	// StreamHandler 提供 SSE 网关与运行日志导出（M6）。
@@ -202,18 +200,6 @@ func New(opts Options) *gin.Engine {
 	}
 
 	// M5：回填（补救）闭环（03 §6）
-	if opts.FillHandler != nil {
-		fillGroup := apiV1.Group("", middleware.AuthMiddleware(opts.Auth))
-		fillGroup.POST("/fill/batches", middleware.RequirePermission("qc_issue:resolve"), opts.FillHandler.CreateBatch)
-		fillGroup.GET("/fill/batches", middleware.RequirePermission("qc_issue:view"), opts.FillHandler.ListBatches)
-		fillGroup.GET("/fill/batches/:batch_id", middleware.RequirePermission("qc_issue:view"), opts.FillHandler.GetBatch)
-		fillGroup.POST("/fill/batches/:batch_id/values", middleware.RequirePermission("qc_issue:resolve"), opts.FillHandler.SubmitValues)
-		fillGroup.POST("/fill/batches/:batch_id/execute", middleware.RequirePermission("qc_issue:resolve"), opts.FillHandler.ExecuteFill)
-		fillGroup.POST("/fill/batches/:batch_id/recheck", middleware.RequirePermission("qc_run:execute"), opts.FillHandler.Recheck)
-		// 回填归并采集（000020）：上传整行入队，处理异步；队列进度可查。
-		fillGroup.POST("/fill/uploads", middleware.RequirePermission("qc_issue:resolve"), opts.FillHandler.UploadFill)
-		fillGroup.GET("/fill/queue/status", middleware.RequirePermission("qc_issue:view"), opts.FillHandler.FillQueueStatus)
-	}
 	// M6：SSE 统一网关（24 §6.1）——ticket 鉴权 + 频道订阅
 	if opts.StreamHandler != nil {
 		streamGroup := apiV1.Group("/stream", middleware.AuthMiddleware(opts.Auth))
