@@ -3,8 +3,10 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -42,6 +44,23 @@ type SaveQcTemplateCategoryInput struct {
 	SortOrder   int
 	IsEnabled   bool
 	Actor       Actor
+}
+
+// auditCategory 记录类别变更（新建/更新/删除）。
+//
+// 审计覆盖核查（2026-10-02）发现该服务此前未写审计：类别会被模板引用并影响筛选口径，
+// 属"改了就影响他人"的配置，必须能追溯是谁改的（19 §4.3）。
+func (s *QcConfigService) auditCategory(ctx context.Context, tenantID int64, actor Actor,
+	action, code string, detail map[string]any) {
+	if s.audit == nil {
+		return
+	}
+	enc, _ := json.Marshal(detail)
+	_ = s.audit.Record(ctx, repository.AuditEntry{
+		TenantID: &tenantID, Username: actor.Username, Action: action,
+		ResourceType: "qc_template_category", ResourceName: code, ActionResult: "success",
+		RequestIP: actor.RequestIP, RequestUserAgent: actor.UserAgent, RequestPayload: enc,
+	})
 }
 
 // SaveQcTemplateCategory 新建或更新类别。
@@ -87,17 +106,25 @@ func (s *QcConfigService) SaveQcTemplateCategory(ctx context.Context,
 	if err != nil {
 		return nil, wrapCategoryError(err, "保存模板类别失败")
 	}
+	action := "qc_template_category.update"
+	if input.ID == 0 {
+		action = "qc_template_category.create"
+	}
+	s.auditCategory(ctx, input.TenantID, input.Actor, action, saved.Code,
+		map[string]any{"name": saved.Name, "is_enabled": saved.IsEnabled})
 	return saved, nil
 }
 
 // DeleteQcTemplateCategory 删除类别（被模板引用时拒绝，提示先停用）。
-func (s *QcConfigService) DeleteQcTemplateCategory(ctx context.Context, tenantID, id int64) error {
+func (s *QcConfigService) DeleteQcTemplateCategory(ctx context.Context, tenantID, id int64,
+	actor Actor) error {
 	err := database.WithTx(ctx, s.pool, database.TenantScope(tenantID), func(tx pgx.Tx) error {
 		return s.config.DeleteQcTemplateCategory(ctx, tx, tenantID, id)
 	})
 	if err != nil {
 		return wrapCategoryError(err, "删除模板类别失败")
 	}
+	s.auditCategory(ctx, tenantID, actor, "qc_template_category.delete", strconv.FormatInt(id, 10), nil)
 	return nil
 }
 

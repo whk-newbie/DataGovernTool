@@ -6,6 +6,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -36,6 +37,13 @@ var internalRoutePrefixes = []string{
 type SceneMenuService struct {
 	pool   *pgxpool.Pool
 	config *repository.QcConfigRepository
+	// audit 记录上报动作（可为 nil）。
+	audit *AuditService
+}
+
+// SetAudit 注入审计服务（可选依赖）。
+func (s *SceneMenuService) SetAudit(audit *AuditService) {
+	s.audit = audit
 }
 
 // NewSceneMenuService 构造场景菜单服务。
@@ -88,6 +96,20 @@ func (s *SceneMenuService) ReportSceneMenus(ctx context.Context, input SceneMenu
 			saved, err := s.config.UpsertSceneMenu(ctx, tx, normalized)
 			if err != nil {
 				return err
+			}
+			// 场景菜单改变的是"用户看到什么入口"，属必须留痕的配置变更（19 §4.3）。
+			if s.audit != nil {
+				tenant := input.TenantID
+				payload, _ := json.Marshal(map[string]any{
+					"scene_code": saved.SceneCode, "target": saved.Target,
+					"source": saved.Source, "is_enabled": saved.IsEnabled,
+				})
+				_ = s.audit.Record(ctx, repository.AuditEntry{
+					TenantID: &tenant, Username: "agent:" + input.Source,
+					Action: "scene_menu.report", ResourceType: "scene_menu",
+					ResourceName: saved.SceneCode, ActionResult: "success",
+					RequestPayload: payload,
+				})
 			}
 			result.SceneCodes = append(result.SceneCodes, saved.SceneCode)
 			result.Upserted++

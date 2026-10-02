@@ -559,7 +559,7 @@ func (h *QcHandler) DeleteTemplateCategory(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if err := h.config.DeleteQcTemplateCategory(c.Request.Context(), tenantID, categoryID); err != nil {
+	if err := h.config.DeleteQcTemplateCategory(c.Request.Context(), tenantID, categoryID, actorFrom(c)); err != nil {
 		dto.Fail(c, err)
 		return
 	}

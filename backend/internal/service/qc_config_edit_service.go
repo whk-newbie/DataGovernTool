@@ -372,7 +372,12 @@ func (s *QcConfigEditService) AddRuleGroupMember(ctx context.Context, tenantID, 
 		if _, err := s.config.FindRuleVersionStatusTx(ctx, tx, tenantID, ruleVersionID); err != nil {
 			return err
 		}
-		return s.config.AddRuleGroupMember(ctx, tx, groupVersionID, ruleVersionID, order)
+		if err := s.config.AddRuleGroupMember(ctx, tx, groupVersionID, ruleVersionID, order); err != nil {
+			return err
+		}
+		// 成员关系改变会直接影响执行结果，必须留痕（此前遗漏，2026-10-02 审计覆盖核查补上）。
+		return s.writeMemberChange(ctx, tx, tenantID, "qc_rule_group", groupVersionID,
+			"member_add", map[string]any{"rule_version_id": ruleVersionID, "rule_order": order})
 	})
 	if err != nil {
 		return wrapQcEditError(err, "加入规则组成员失败")
@@ -390,7 +395,11 @@ func (s *QcConfigEditService) RemoveRuleGroupMember(ctx context.Context, tenantI
 		if group.Status != "draft" {
 			return apperr.Newf(apperr.CodeCommonConflict, "已发布规则组不可增删成员（当前 %s）", group.Status)
 		}
-		return s.config.RemoveRuleGroupMember(ctx, tx, groupVersionID, ruleVersionID)
+		if err := s.config.RemoveRuleGroupMember(ctx, tx, groupVersionID, ruleVersionID); err != nil {
+			return err
+		}
+		return s.writeMemberChange(ctx, tx, tenantID, "qc_rule_group", groupVersionID,
+			"member_remove", map[string]any{"rule_version_id": ruleVersionID})
 	})
 	if err != nil {
 		return wrapQcEditError(err, "移除规则组成员失败")
@@ -1119,3 +1128,18 @@ func wrapQcEditError(err error, message string) error {
 }
 
 var _ = fmt.Sprintf
+
+// writeMemberChange 记录"成员关系"变更（规则进/出规则组、组进/出模板）。
+//
+// 为什么单独提出来：成员关系改动**不改变对象本身**，但会改变"下一次运行会执行哪些规则"，
+// 属必须留痕的写操作；审计覆盖核查（2026-10-02）发现成员增删此前未写审计，故补齐。
+func (s *QcConfigEditService) writeMemberChange(ctx context.Context, tx pgx.Tx, tenantID int64,
+	objType string, objVersionID int64, action string, detail map[string]any) error {
+	if s.changes == nil {
+		return nil
+	}
+	return s.changes.WriteQcObjectChange(ctx, tx, QcChangeEntry{
+		TenantID: tenantID, ObjType: objType, ObjVersionID: objVersionID,
+		Action: action, AfterSnapshot: detail, Source: "manual",
+	})
+}

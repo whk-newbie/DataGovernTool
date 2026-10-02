@@ -417,6 +417,7 @@ func buildAuthStack(
 
 	// M5：规则包导入导出。
 	qcConfigService := service.NewQcConfigService(postgres.Pool, repository.NewQcConfigRepository())
+	qcConfigService.SetAudit(auditService)
 	// 质控配置写路径（新建/编辑/成员/复制）：21 §二；变更日志复用 qcConfigService。
 	qcEditService := service.NewQcConfigEditService(postgres.Pool, repository.NewQcConfigRepository(),
 		qcConfigService, log)
@@ -456,6 +457,7 @@ func buildAuthStack(
 	// M10：场景菜单服务（供 Agent 侧上报接口使用）。
 	// M10：场景菜单服务（workflow 侧上报 → 按租户+权限展示；无状态，薄封装 pool+仓储）。
 	sceneMenuService := service.NewSceneMenuService(postgres.Pool, repository.NewQcConfigRepository())
+	sceneMenuService.SetAudit(auditService)
 	return handler.NewAuthHandler(authService, identityRepo, postgres),
 		handler.NewAuditHandler(auditService),
 		handler.NewAssetHandler(assetService),

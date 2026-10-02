@@ -20,6 +20,13 @@ import (
 type QcConfigService struct {
 	pool   *pgxpool.Pool
 	config *repository.QcConfigRepository
+	// audit 用于配置类变更的留痕（模板类别等；可为 nil，调用方需判空）。
+	audit *AuditService
+}
+
+// SetAudit 注入审计服务（可选依赖：避免为其改动构造函数签名与装配顺序）。
+func (s *QcConfigService) SetAudit(audit *AuditService) {
+	s.audit = audit
 }
 
 // NewQcConfigService 构造服务。
