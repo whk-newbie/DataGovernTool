@@ -23,13 +23,10 @@ import StatusTag from '@/components/StatusTag.vue'
 import { enumLabel, ISSUE_STATUS_LABELS, SEVERITY_LABELS } from '@/utils/enums'
 import { formatDateTime, formatDuration } from '@/utils/format'
 import type { ApiError } from '@/types/api'
-import { useAuthStore } from '@/stores/auth'
 
 const route = useRoute()
-const authStore = useAuthStore()
 
 /** 是否可生成补救批次（qc_issue:resolve）。 */
-const canResolveIssues = computed(() => authStore.hasPermission('qc_issue:resolve'))
 const router = useRouter()
 
 const runId = Number(route.params.id)
@@ -103,14 +100,6 @@ onMounted(load)
         <div class="qc-run-detail__header">
           <span>运行概要</span>
           <div class="qc-run-detail__actions">
-            <el-button
-              v-if="canResolveIssues"
-              size="small"
-              type="primary"
-              @click="router.push({ name: 'FillList', query: { qc_run_id: String(runId) } })"
-            >
-              生成回填批次
-            </el-button>
             <el-button size="small" :icon="Refresh" @click="load">刷新</el-button>
           </div>
         </div>

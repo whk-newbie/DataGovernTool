@@ -31,9 +31,6 @@ export const AUDIT_ACTION_LABELS: EnumLabels = {
   'qc.package.import_apply': '规则包导入执行',
   'qc.packages.import.post': '规则包上传',
   'qc.packages.imports.apply.post': '规则包确认执行',
-  'fill.batch.create': '创建回填批次',
-  'fill.execute': '执行回填',
-  'fill.recheck': '回填复检',
   'contract.submit': '上报契约',
   'contract.publish': '发布契约',
   'contract.review': '评审契约',
@@ -54,7 +51,6 @@ export const AUDIT_DOMAIN_LABELS: EnumLabels = {
   agents: 'Agent',
   agent: 'Agent',
   qc: '质控',
-  fill: '回填',
   contract: '契约',
   asset: '资产',
   system: '系统管理',
@@ -111,7 +107,6 @@ export const AUDIT_PRESETS: AuditPreset[] = [
   { label: '规则包导入', action: 'qc.package.*', hint: '导入预览与执行' },
   { label: '契约变更', action: 'contract.*', hint: '契约上报/评审/发布/停用' },
   { label: 'Agent 告警', action: 'agent.alert.*', hint: '资源与离线告警留痕' },
-  { label: '回填操作', action: 'fill.*', hint: '回填批次创建/执行/复检' },
 ]
 
 /** 结果色板（成功/失败）。 */
