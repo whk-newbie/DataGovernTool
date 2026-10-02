@@ -112,8 +112,6 @@ const runDialog = reactive({
   batchId: undefined as number | undefined,
   templateVersionId: undefined as number | undefined,
   mode: 'async' as 'async' | 'sandbox',
-  maxIssues: 1000,
-  timeoutSeconds: 300,
 })
 const batchOptions = ref<Array<{ label: string; value: number }>>([])
 const runTemplateOptions = ref<Option[]>([])
@@ -155,8 +153,6 @@ async function submitRun(): Promise<void> {
       template_version_id: runDialog.templateVersionId,
       capture_batch_id: runDialog.batchId,
       mode: runDialog.mode,
-      max_issues: runDialog.maxIssues,
-      timeout_seconds: runDialog.timeoutSeconds,
     })
     const runNo = String(result.run_no ?? '')
     ElMessage.success(
@@ -257,12 +253,6 @@ onMounted(load)
               <el-radio-button value="async">正式运行（落库）</el-radio-button>
               <el-radio-button value="sandbox">试跑（不落库）</el-radio-button>
             </el-radio-group>
-          </el-form-item>
-          <el-form-item label="最大问题数">
-            <el-input-number v-model="runDialog.maxIssues" :min="1" :step="100" />
-          </el-form-item>
-          <el-form-item label="超时（秒）">
-            <el-input-number v-model="runDialog.timeoutSeconds" :min="10" :step="30" />
           </el-form-item>
         </el-form>
         <template #footer>
