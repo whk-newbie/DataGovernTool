@@ -54,19 +54,62 @@ const contextTemplateId = computed(() => Number(route.query.template_version_id 
 const groups = ref<RuleGroupVersion[]>([])
 const total = ref(0)
 /** 是否处于筛选状态（决定空态文案）。 */
-const hasFilter = computed(() => Boolean(filters.status || filters.keyword))
+const hasFilter = computed(() =>
+  Boolean(
+    filters.status ||
+    filters.keyword ||
+    filters.enabled !== '' ||
+    filters.templateVersionId ||
+    filters.targetAssetCode ||
+    filters.logicOperator,
+  ),
+)
 
 /** 重置：清空筛选并回到第 1 页。 */
 function resetFilters(): void {
   filters.status = ''
   filters.keyword = ''
+  filters.enabled = ''
+  filters.templateVersionId = 0
+  filters.targetAssetCode = ''
+  filters.logicOperator = ''
   pager.resetToFirstPage()
   void load()
 }
 const loading = ref(false)
 // 分页状态统一由 usePagination 管理（默认 20、记忆、越界钳制）。
 const pager = usePagination('qc-rule-groups')
-const filters = reactive({ status: '', keyword: '' })
+const filters = reactive({
+  status: '',
+  keyword: '',
+  /** 启用状态：''=不限 / 'true' / 'false'（000019）。 */
+  enabled: '',
+  /** 所属模板（0=不限）。 */
+  templateVersionId: 0,
+  /** 目标资产（空=不限）。 */
+  targetAssetCode: '',
+  /** 组内逻辑：''=不限 / 'AND' / 'OR'。 */
+  logicOperator: '',
+})
+
+/** 筛选用的模板与资产下拉。 */
+const filterTemplateOptions = ref<Option[]>([])
+const filterAssetOptions = ref<Option[]>([])
+
+/** 载入筛选下拉（模板/资产）。 */
+async function loadFilterOptions(): Promise<void> {
+  if (filterTemplateOptions.value.length > 0) {
+    return
+  }
+  try {
+    const [templates, assets] = await Promise.all([loadTemplateOptions(), loadAssetOptions()])
+    filterTemplateOptions.value = templates
+    filterAssetOptions.value = assets
+  } catch {
+    filterTemplateOptions.value = []
+    filterAssetOptions.value = []
+  }
+}
 
 const drawer = reactive({ visible: false, group: null as RuleGroupVersion | null })
 const members = ref<RuleVersion[]>([])
@@ -82,6 +125,10 @@ async function load(resetPage = false): Promise<void> {
     const result = await listRuleGroups({
       status: filters.status || undefined,
       keyword: filters.keyword || undefined,
+      enabled: filters.enabled === '' ? undefined : filters.enabled === 'true',
+      template_version_id: filters.templateVersionId || undefined,
+      target_asset_code: filters.targetAssetCode || undefined,
+      logic_operator: filters.logicOperator || undefined,
       page: pager.page.value,
       page_size: pager.pageSize.value,
     })
@@ -291,6 +338,7 @@ async function toggleEnabled(row: RuleGroupVersion, next: boolean): Promise<void
 }
 
 onMounted(async () => {
+  await loadFilterOptions()
   await load()
   // 兼容旧的「带 create=1 跳转进入」入口（现改为就地弹窗）：
   // 弹出一次后立即抹掉该参数，避免刷新/再次进入时反复弹窗。
@@ -329,6 +377,55 @@ onMounted(async () => {
               :label="enumLabel(RULE_STATUS_LABELS, status)"
               :value="status"
             />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="启用状态">
+          <el-select v-model="filters.enabled" clearable placeholder="全部" style="width: 120px">
+            <el-option label="已启用" value="true" />
+            <el-option label="已停用" value="false" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="所属模板">
+          <el-select
+            v-model="filters.templateVersionId"
+            clearable
+            filterable
+            placeholder="全部"
+            style="width: 220px"
+          >
+            <el-option
+              v-for="item in filterTemplateOptions"
+              :key="item.value"
+              :label="item.label"
+              :value="item.value"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="目标资产">
+          <el-select
+            v-model="filters.targetAssetCode"
+            clearable
+            filterable
+            placeholder="全部"
+            style="width: 200px"
+          >
+            <el-option
+              v-for="item in filterAssetOptions"
+              :key="item.value"
+              :label="item.label"
+              :value="item.value"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="组内逻辑">
+          <el-select
+            v-model="filters.logicOperator"
+            clearable
+            placeholder="全部"
+            style="width: 120px"
+          >
+            <el-option label="且（AND）" value="AND" />
+            <el-option label="或（OR）" value="OR" />
           </el-select>
         </el-form-item>
         <el-form-item label="关键字">

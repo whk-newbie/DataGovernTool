@@ -261,8 +261,14 @@ type TemplateVersionFilter struct {
 	Status   string
 	Category string
 	Keyword  string
-	Page     int
-	PageSize int
+	// Enabled 启用状态（nil=不限，000019）。
+	Enabled *bool
+	// Locked 锁定状态（nil=不限，000016）。
+	Locked *bool
+	// AssetCode 绑定资产（空=不限；模板可绑定多个资产）。
+	AssetCode string
+	Page      int
+	PageSize  int
 }
 
 // ListTemplateVersions 分页查询模板版本（含绑定规则数与资产，按 id 倒序）。
@@ -271,11 +277,20 @@ func (r *QcConfigRepository) ListTemplateVersions(ctx context.Context, tx pgx.Tx
 		WHERE tenant_id = $1
 		  AND ($2 = '' OR status = $2)
 		  AND ($3 = '' OR category = $3)
-		  AND ($4 = '' OR template_code ILIKE '%' || $4 || '%' OR template_name ILIKE '%' || $4 || '%')`
+		  AND ($4 = '' OR template_code ILIKE '%' || $4 || '%' OR template_name ILIKE '%' || $4 || '%')
+		  AND ($5::bool IS NULL OR is_enabled = $5)
+		  AND ($6::bool IS NULL OR COALESCE(is_locked, FALSE) = $6)
+		  AND ($7 = '' OR EXISTS (
+		        SELECT 1 FROM qc_template_asset_bindings ab
+		        WHERE ab.template_version_id = t.id AND ab.asset_code = $7
+		  ))`
 
 	var total int64
-	if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM qc_template_versions`+where,
-		tenantID, filter.Status, filter.Category, filter.Keyword).Scan(&total); err != nil {
+	// 注意：where 里引用了表别名 t（资产绑定子查询），故 count 也必须带同一别名，
+	// 否则报 missing FROM-clause entry for table "t"（实测踩过）。
+	if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM qc_template_versions t`+where,
+		tenantID, filter.Status, filter.Category, filter.Keyword, filter.Enabled,
+		filter.Locked, filter.AssetCode).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("统计模板版本失败: %w", err)
 	}
 
@@ -293,8 +308,9 @@ func (r *QcConfigRepository) ListTemplateVersions(ctx context.Context, tx pgx.Tx
 		           WHERE ab.template_version_id = t.id
 		       ), ARRAY[]::varchar[])
 		FROM qc_template_versions t` + where + `
-		ORDER BY t.id DESC LIMIT $5 OFFSET $6`
+		ORDER BY t.id DESC LIMIT $8 OFFSET $9`
 	rows, err := tx.Query(ctx, query, tenantID, filter.Status, filter.Category, filter.Keyword,
+		filter.Enabled, filter.Locked, filter.AssetCode,
 		filter.PageSize, (filter.Page-1)*filter.PageSize)
 	if err != nil {
 		return nil, 0, fmt.Errorf("查询模板版本失败: %w", err)
@@ -368,10 +384,18 @@ type RuleGroupVersionView struct {
 
 // RuleGroupVersionFilter 是规则组列表过滤条件。
 type RuleGroupVersionFilter struct {
-	Status   string
-	Keyword  string
-	Page     int
-	PageSize int
+	Status  string
+	Keyword string
+	// Enabled 启用状态（nil=不限，000019）。
+	Enabled *bool
+	// TemplateVersionID 所属模板（0=不限；严格父子下组归属为单值）。
+	TemplateVersionID int64
+	// TargetAssetCode 目标资产（空=不限）。
+	TargetAssetCode string
+	// LogicOperator 组内逻辑（AND/OR，空=不限）。
+	LogicOperator string
+	Page          int
+	PageSize      int
 }
 
 // ListRuleGroupVersions 分页查询规则组版本（含成员数，按 id 倒序）。
@@ -379,11 +403,16 @@ func (r *QcConfigRepository) ListRuleGroupVersions(ctx context.Context, tx pgx.T
 	const where = `
 		WHERE tenant_id = $1
 		  AND ($2 = '' OR status = $2)
-		  AND ($3 = '' OR group_code ILIKE '%' || $3 || '%' OR group_name ILIKE '%' || $3 || '%')`
+		  AND ($3 = '' OR group_code ILIKE '%' || $3 || '%' OR group_name ILIKE '%' || $3 || '%')
+		  AND ($4::bool IS NULL OR is_enabled = $4)
+		  AND ($5 = 0 OR template_version_id = $5)
+		  AND ($6 = '' OR target_asset_code = $6)
+		  AND ($7 = '' OR logic_operator = $7)`
 
 	var total int64
 	if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM qc_rule_group_versions`+where,
-		tenantID, filter.Status, filter.Keyword).Scan(&total); err != nil {
+		tenantID, filter.Status, filter.Keyword, filter.Enabled, filter.TemplateVersionID,
+		filter.TargetAssetCode, filter.LogicOperator).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("统计规则组版本失败: %w", err)
 	}
 
@@ -391,7 +420,7 @@ func (r *QcConfigRepository) ListRuleGroupVersions(ctx context.Context, tx pgx.T
 		SELECT g.id, g.tenant_id, g.group_code, g.group_name, g.version,
 		       COALESCE(g.logic_operator, ''), COALESCE(g.target_field_code, ''),
 		       COALESCE(g.template_version_id, 0), COALESCE(g.target_asset_code, ''),
-		       COALESCE(g.group_score_deduction, 0), g.status,
+		       COALESCE(g.group_score_deduction, 0), g.is_enabled, g.status,
 		       COALESCE(g.needs_verify, FALSE), g.published_at, COALESCE(g.published_by, ''),
 		       g.deprecated_at, COALESCE(g.deprecated_by, ''), g.created_at, g.updated_at,
 		       COALESCE(g.updated_by, ''),
@@ -399,8 +428,9 @@ func (r *QcConfigRepository) ListRuleGroupVersions(ctx context.Context, tx pgx.T
 		       (SELECT COUNT(*) FROM qc_rule_group_rules gr
 		         WHERE gr.rule_group_version_id = g.id AND COALESCE(gr.is_enabled, TRUE))
 		FROM qc_rule_group_versions g` + where + `
-		ORDER BY g.id DESC LIMIT $4 OFFSET $5`
-	rows, err := tx.Query(ctx, query, tenantID, filter.Status, filter.Keyword,
+		ORDER BY g.id DESC LIMIT $8 OFFSET $9`
+	rows, err := tx.Query(ctx, query, tenantID, filter.Status, filter.Keyword, filter.Enabled,
+		filter.TemplateVersionID, filter.TargetAssetCode, filter.LogicOperator,
 		filter.PageSize, (filter.Page-1)*filter.PageSize)
 	if err != nil {
 		return nil, 0, fmt.Errorf("查询规则组版本失败: %w", err)
@@ -412,7 +442,7 @@ func (r *QcConfigRepository) ListRuleGroupVersions(ctx context.Context, tx pgx.T
 		var group RuleGroupVersionView
 		if err := rows.Scan(&group.ID, &group.TenantID, &group.GroupCode, &group.GroupName,
 			&group.Version, &group.LogicOperator, &group.TargetFieldCode, &group.TemplateVersionID,
-			&group.TargetAssetCode, &group.GroupScoreDeduction, &group.Status,
+			&group.TargetAssetCode, &group.GroupScoreDeduction, &group.IsEnabled, &group.Status,
 			&group.NeedsVerify, &group.PublishedAt, &group.PublishedBy, &group.DeprecatedAt,
 			&group.DeprecatedBy, &group.CreatedAt, &group.UpdatedAt, &group.UpdatedBy,
 			&group.RuleCount, &group.EnabledRuleCount); err != nil {

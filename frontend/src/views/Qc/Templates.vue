@@ -29,7 +29,7 @@ import { useAuthStore } from '@/stores/auth'
 import type { ApiError } from '@/types/api'
 import { formatDateTime } from '@/utils/format'
 import RuleGroupFormDialog from '@/views/Qc/RuleGroupFormDialog.vue'
-import { loadGroupOptions, type Option } from '@/views/Qc/parentOptions'
+import { loadAssetOptions, loadGroupOptions, type Option } from '@/views/Qc/parentOptions'
 import Rules from '@/views/Qc/Rules.vue'
 
 const authStore = useAuthStore()
@@ -38,19 +38,58 @@ const canEditTemplate = computed(() => authStore.hasPermission('qc_template:edit
 const templates = ref<TemplateVersion[]>([])
 const total = ref(0)
 /** 是否处于筛选状态（决定空态文案）。 */
-const hasFilter = computed(() => Boolean(filters.status || filters.keyword))
+const hasFilter = computed(() =>
+  Boolean(
+    filters.status ||
+    filters.keyword ||
+    filters.enabled !== '' ||
+    filters.locked !== '' ||
+    filters.assetCode ||
+    filters.category,
+  ),
+)
 
 /** 重置：清空筛选并回到第 1 页。 */
 function resetFilters(): void {
   filters.status = ''
   filters.keyword = ''
+  filters.enabled = ''
+  filters.locked = ''
+  filters.assetCode = ''
+  filters.category = ''
   pager.resetToFirstPage()
   void load()
 }
 const loading = ref(false)
 // 分页状态统一由 usePagination 管理（默认 20、记忆、越界钳制）。
 const pager = usePagination('qc-templates')
-const filters = reactive({ status: '', keyword: '' })
+const filters = reactive({
+  status: '',
+  keyword: '',
+  /** 启用状态：''=不限 / 'true' / 'false'（000019）。 */
+  enabled: '',
+  /** 锁定状态：''=不限 / 'true' / 'false'（000016）。 */
+  locked: '',
+  /** 绑定资产（空=不限）。 */
+  assetCode: '',
+  /** 类别（空=不限）。 */
+  category: '',
+})
+
+/** 筛选用的资产下拉。 */
+const filterAssetOptions = ref<Option[]>([])
+
+/** 载入筛选下拉（资产）。 */
+async function loadFilterOptions(): Promise<void> {
+  if (filterAssetOptions.value.length > 0) {
+    return
+  }
+  try {
+    filterAssetOptions.value = await loadAssetOptions()
+  } catch {
+    filterAssetOptions.value = []
+  }
+}
 
 /** 加载模板列表。 */
 async function load(resetPage = false): Promise<void> {
@@ -62,6 +101,10 @@ async function load(resetPage = false): Promise<void> {
     const result = await listTemplates({
       status: filters.status || undefined,
       keyword: filters.keyword || undefined,
+      enabled: filters.enabled === '' ? undefined : filters.enabled === 'true',
+      locked: filters.locked === '' ? undefined : filters.locked === 'true',
+      asset_code: filters.assetCode || undefined,
+      category: filters.category || undefined,
       page: pager.page.value,
       page_size: pager.pageSize.value,
     })
@@ -244,7 +287,10 @@ function openCreateGroup(row: TemplateVersion): void {
   groupDialogVisible.value = true
 }
 
-onMounted(() => load())
+onMounted(async () => {
+  await loadFilterOptions()
+  await load()
+})
 </script>
 
 <template>

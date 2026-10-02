@@ -122,6 +122,12 @@ export function listTemplates(
     status?: string
     category?: string
     keyword?: string
+    /** 启用状态：true/false/省略=不限（000019）。 */
+    enabled?: boolean
+    /** 锁定状态：true/false/省略=不限（000016）。 */
+    locked?: boolean
+    /** 绑定资产编码。 */
+    asset_code?: string
     page?: number
     page_size?: number
   } = {},
@@ -250,7 +256,20 @@ export interface RuleGroupVersion {
 
 /** GET /api/v1/qc/rule-groups（需 qc_rule_group:view）。 */
 export function listRuleGroups(
-  query: { status?: string; keyword?: string; page?: number; page_size?: number } = {},
+  query: {
+    status?: string
+    keyword?: string
+    /** 启用状态：true/false/省略=不限（000019）。 */
+    enabled?: boolean
+    /** 所属模板（严格父子下组归属为单值）。 */
+    template_version_id?: number
+    /** 目标资产。 */
+    target_asset_code?: string
+    /** 组内逻辑（AND/OR）。 */
+    logic_operator?: string
+    page?: number
+    page_size?: number
+  } = {},
 ): Promise<PageResult<RuleGroupVersion>> {
   return api.get<PageResult<RuleGroupVersion>>('/qc/rule-groups', { ...query })
 }

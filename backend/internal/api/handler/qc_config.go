@@ -93,7 +93,11 @@ func (h *QcHandler) ListTemplates(c *gin.Context) {
 	pageSize := parseIntDefault(c.Query("page_size"), 20)
 	versions, total, err := h.config.ListTemplates(c.Request.Context(), service.ListTemplatesInput{
 		TenantID: scope.TenantID, Status: c.Query("status"), Category: c.Query("category"),
-		Keyword: c.Query("keyword"), Page: page, PageSize: pageSize,
+		Keyword:   c.Query("keyword"),
+		Enabled:   parseBoolFilter(c.Query("enabled")),
+		Locked:    parseBoolFilter(c.Query("locked")),
+		AssetCode: c.Query("asset_code"),
+		Page:      page, PageSize: pageSize,
 	})
 	if err != nil {
 		dto.Fail(c, err)
@@ -209,7 +213,11 @@ func (h *QcHandler) ListRuleGroups(c *gin.Context) {
 	pageSize := parseIntDefault(c.Query("page_size"), 20)
 	groups, total, err := h.config.ListRuleGroups(c.Request.Context(), service.ListRuleGroupsInput{
 		TenantID: scope.TenantID, Status: c.Query("status"), Keyword: c.Query("keyword"),
-		Page: page, PageSize: pageSize,
+		Enabled:           parseBoolFilter(c.Query("enabled")),
+		TemplateVersionID: int64(parseIntDefault(c.Query("template_version_id"), 0)),
+		TargetAssetCode:   c.Query("target_asset_code"),
+		LogicOperator:     c.Query("logic_operator"),
+		Page:              page, PageSize: pageSize,
 	})
 	if err != nil {
 		dto.Fail(c, err)

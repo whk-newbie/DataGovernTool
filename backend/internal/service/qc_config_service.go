@@ -127,8 +127,12 @@ type ListTemplatesInput struct {
 	Status   string
 	Category string
 	Keyword  string
-	Page     int
-	PageSize int
+	// Enabled 启用状态（nil=不限）；Locked 锁定状态（nil=不限）；AssetCode 绑定资产。
+	Enabled   *bool
+	Locked    *bool
+	AssetCode string
+	Page      int
+	PageSize  int
 }
 
 // ListTemplates 分页查询模板版本（含绑定规则数与资产）。
@@ -142,6 +146,9 @@ func (s *QcConfigService) ListTemplates(ctx context.Context, input ListTemplates
 		list, count, err := s.config.ListTemplateVersions(ctx, tx, input.TenantID, repository.TemplateVersionFilter{
 			Status: input.Status, Category: input.Category, Keyword: input.Keyword,
 			Page: input.Page, PageSize: input.PageSize,
+			Enabled:   input.Enabled,
+			Locked:    input.Locked,
+			AssetCode: input.AssetCode,
 		})
 		if err != nil {
 			return err
@@ -270,8 +277,14 @@ type ListRuleGroupsInput struct {
 	TenantID int64
 	Status   string
 	Keyword  string
-	Page     int
-	PageSize int
+	// Enabled 启用状态（nil=不限）；TemplateVersionID 所属模板；TargetAssetCode 目标资产；
+	// LogicOperator 组内逻辑（AND/OR）。
+	Enabled           *bool
+	TemplateVersionID int64
+	TargetAssetCode   string
+	LogicOperator     string
+	Page              int
+	PageSize          int
 }
 
 // ListRuleGroups 分页查询规则组版本（含成员数）。
@@ -284,6 +297,10 @@ func (s *QcConfigService) ListRuleGroups(ctx context.Context, input ListRuleGrou
 	if err := database.WithTx(ctx, s.pool, database.TenantScope(input.TenantID), func(tx pgx.Tx) error {
 		list, count, err := s.config.ListRuleGroupVersions(ctx, tx, input.TenantID, repository.RuleGroupVersionFilter{
 			Status: input.Status, Keyword: input.Keyword, Page: input.Page, PageSize: input.PageSize,
+			Enabled:           input.Enabled,
+			TemplateVersionID: input.TemplateVersionID,
+			TargetAssetCode:   input.TargetAssetCode,
+			LogicOperator:     input.LogicOperator,
 		})
 		if err != nil {
 			return err
