@@ -99,6 +99,26 @@ onMounted(refresh)
       </div>
     </el-card>
 
+    <!-- 运行中：进行中的质控与采集任务（可点进监控页） -->
+    <el-card v-if="summary?.running" shadow="never" class="dash__card">
+      <template #header><span>运行中</span></template>
+      <div class="dash__stats">
+        <div class="dash__stat" @click="goTodo('/qc/runs?status=running')">
+          <div class="dash__stat-value">{{ summary.running.qc_runs_running }}</div>
+          <div class="dash__stat-label">质控运行中</div>
+        </div>
+        <div class="dash__stat" @click="goTodo('/task/monitor')">
+          <div class="dash__stat-value">{{ summary.running.tasks_running }}</div>
+          <div class="dash__stat-label">任务执行中（已领取）</div>
+        </div>
+        <div class="dash__stat" @click="goTodo('/task/monitor')">
+          <div class="dash__stat-value">{{ summary.running.tasks_pending }}</div>
+          <div class="dash__stat-label">任务排队中</div>
+        </div>
+      </div>
+      <div class="dash__muted">"执行中"以任务队列的领取状态为准（worker 已领取＝正在跑）。</div>
+    </el-card>
+
     <!-- 异常提示：只在真的有问题时出现，每条都点得进去处理 -->
     <el-card v-if="summary?.hints?.length" shadow="never" class="dash__card">
       <template #header><span>需要注意</span></template>
@@ -306,6 +326,16 @@ onMounted(refresh)
   color: var(--el-color-primary);
   font-size: 12px;
   margin-top: 4px;
+}
+
+.dash__stat {
+  cursor: pointer;
+}
+
+.dash__muted {
+  color: var(--el-text-color-placeholder);
+  font-size: 12px;
+  margin-top: 8px;
 }
 
 .dash__stats {

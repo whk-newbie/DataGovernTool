@@ -127,6 +127,13 @@ export interface DashboardHint {
   severity: string
 }
 
+/** 运行中概览（进行中的质控与采集任务）。 */
+export interface DashboardRunning {
+  qc_runs_running: number
+  tasks_running: number
+  tasks_pending: number
+}
+
 /** 工作台汇总响应（各块按权限可选返回）。 */
 export interface DashboardSummary {
   range_days: number
@@ -138,6 +145,8 @@ export interface DashboardSummary {
   trend?: DashboardTrendPoint[]
   /** 异常提示（只在真的有问题时返回）。 */
   hints?: DashboardHint[]
+  /** 运行中卡片。 */
+  running?: DashboardRunning
 }
 
 /**

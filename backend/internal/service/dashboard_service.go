@@ -63,6 +63,13 @@ type DashboardHint struct {
 	Severity string `json:"severity"` // warning | info
 }
 
+// DashboardRunning 是"运行中"概览（进行中的质控与采集任务）。
+type DashboardRunning struct {
+	QcRunsRunning int64 `json:"qc_runs_running"`
+	TasksRunning  int64 `json:"tasks_running"`
+	TasksPending  int64 `json:"tasks_pending"`
+}
+
 // DashboardSummary 是工作台响应（各块按权限可选）。
 type DashboardSummary struct {
 	RangeDays int              `json:"range_days"`
@@ -74,6 +81,8 @@ type DashboardSummary struct {
 	Trend []repository.DashboardTrendPoint `json:"trend,omitempty"`
 	// Hints 是异常提示：每条都可点击去处理。
 	Hints []DashboardHint `json:"hints,omitempty"`
+	// Running 是"运行中"卡片（进行中的质控运行与采集任务）。
+	Running *DashboardRunning `json:"running,omitempty"`
 }
 
 // DashboardSummary 汇总工作台数据；可访问的范围由 actor 权限决定。
@@ -140,6 +149,13 @@ func (s *QcConfigService) DashboardSummary(ctx context.Context, tenantID int64, 
 		})
 	}
 
+	// 运行中：有质控或任务查看权限即可见（含 pending：排队中也是"在跑"的一环）
+	if can("qc_run:view") || can("task:view") {
+		summary.Running = &DashboardRunning{
+			QcRunsRunning: counts.QcRunsRunning, TasksRunning: counts.TasksRunning,
+			TasksPending: counts.TasksPending,
+		}
+	}
 	if can("qc_run:view") || can("qc_issue:view") {
 		summary.Qc = &DashboardQc{
 			RunsInRange: counts.RunsInRange, IssuesInRange: counts.IssuesInRange,

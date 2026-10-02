@@ -38,6 +38,12 @@ type DashboardCounts struct {
 	CategoriesTotal int64
 	// TemplatesUnbound 已发布但未绑定资产的模板数（异常提示）。
 	TemplatesUnbound int64
+	// 运行中（工作台"运行中"卡片）：质控运行 pending/running；采集任务 leased/pending。
+	// 口径说明：任务以 **task_queue** 的领取状态为准（leased=worker 正在跑），
+	// 因为 task_runs 记录的是执行明细，同一任务可能有多条 attempt。
+	QcRunsRunning int64
+	TasksRunning  int64
+	TasksPending  int64
 }
 
 // DashboardSummary 汇总工作台计数。
@@ -84,6 +90,12 @@ func (r *QcConfigRepository) DashboardSummary(ctx context.Context, tx pgx.Tx, te
 		  (SELECT COUNT(*) FROM qc_rule_versions WHERE tenant_id = $1 AND NOT is_enabled),
 		  (SELECT COUNT(*) FROM qc_template_versions WHERE tenant_id = $1),
 		  (SELECT COUNT(*) FROM qc_template_categories WHERE tenant_id = $1),
+		  (SELECT COUNT(*) FROM qc_runs
+		    WHERE tenant_id = $1 AND status IN ('pending', 'running')),
+		  (SELECT COUNT(*) FROM task_queue
+		    WHERE tenant_id = $1 AND status = 'leased'),
+		  (SELECT COUNT(*) FROM task_queue
+		    WHERE tenant_id = $1 AND status = 'pending'),
 		  -- 异常提示用：未绑定任何资产的模板（这类模板发布后无法执行）
 		  (SELECT COUNT(*) FROM qc_template_versions t2
 		    WHERE t2.tenant_id = $1 AND t2.status = 'published'
@@ -96,7 +108,7 @@ func (r *QcConfigRepository) DashboardSummary(ctx context.Context, tx pgx.Tx, te
 		&counts.IssuesError, &counts.IssuesWarning, &counts.IssuesInfo, &counts.FailedRuns,
 		&counts.AssetsTotal, &counts.ContractsPublished, &counts.ContractsInReview,
 		&counts.RulesEnabled, &counts.RulesDisabled, &counts.TemplatesTotal, &counts.CategoriesTotal,
-		&counts.TemplatesUnbound)
+		&counts.QcRunsRunning, &counts.TasksRunning, &counts.TasksPending, &counts.TemplatesUnbound)
 	if err != nil {
 		return DashboardCounts{}, fmt.Errorf("查询工作台汇总失败: %w", err)
 	}
