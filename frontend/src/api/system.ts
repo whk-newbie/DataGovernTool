@@ -110,6 +110,23 @@ export interface DashboardConfig {
   categories_total: number
 }
 
+/** 合格率趋势点（一次运行）。 */
+export interface DashboardTrendPoint {
+  run_id: number
+  run_no: string
+  pass_rate: number
+}
+
+/** 异常提示（每条都有可点击的处理入口）。 */
+export interface DashboardHint {
+  key: string
+  label: string
+  count: number
+  route: string
+  /** warning=需要处理 / info=知悉即可 */
+  severity: string
+}
+
 /** 工作台汇总响应（各块按权限可选返回）。 */
 export interface DashboardSummary {
   range_days: number
@@ -117,6 +134,10 @@ export interface DashboardSummary {
   qc?: DashboardQc
   data?: DashboardData
   config?: DashboardConfig
+  /** 最近若干次运行的合格率（正序）。 */
+  trend?: DashboardTrendPoint[]
+  /** 异常提示（只在真的有问题时返回）。 */
+  hints?: DashboardHint[]
 }
 
 /**

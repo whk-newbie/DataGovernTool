@@ -99,6 +99,23 @@ onMounted(refresh)
       </div>
     </el-card>
 
+    <!-- 异常提示：只在真的有问题时出现，每条都点得进去处理 -->
+    <el-card v-if="summary?.hints?.length" shadow="never" class="dash__card">
+      <template #header><span>需要注意</span></template>
+      <div class="dash__hints">
+        <el-tag
+          v-for="hint in summary.hints"
+          :key="hint.key"
+          :type="hint.severity === 'warning' ? 'warning' : 'info'"
+          effect="plain"
+          class="dash__hint"
+          @click="goTodo(hint.route)"
+        >
+          {{ hint.label }}：{{ hint.count }}
+        </el-tag>
+      </div>
+    </el-card>
+
     <!-- 质控概览：数据质量怎么样 -->
     <el-card v-if="summary?.qc" shadow="never" class="dash__card">
       <template #header>
@@ -322,6 +339,54 @@ onMounted(refresh)
 .dash__severity-title {
   color: var(--el-text-color-secondary);
   font-size: 13px;
+}
+
+/* 异常提示：整块可点击，鼠标指针给出可交互反馈 */
+.dash__hints {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dash__hint {
+  cursor: pointer;
+}
+
+/* 合格率趋势：迷你条形图（高度百分比即合格率，100% 对应容器高度） */
+.dash__trend {
+  margin-top: 14px;
+}
+
+.dash__trend-title {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  margin-bottom: 6px;
+}
+
+.dash__trend-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  height: 72px;
+}
+
+.dash__trend-bar-wrap {
+  flex: 1;
+  height: 100%;
+  display: flex;
+  align-items: flex-end;
+  min-width: 8px;
+}
+
+.dash__trend-bar {
+  width: 100%;
+  background-color: var(--el-color-primary-light-3);
+  border-radius: 2px 2px 0 0;
+}
+
+/* 低于 60% 用警示色：一眼看出哪几次运行质量差 */
+.dash__trend-bar--low {
+  background-color: var(--el-color-danger-light-3);
 }
 
 .dash__grid {

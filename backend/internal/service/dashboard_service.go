@@ -54,6 +54,15 @@ type DashboardConfig struct {
 	CategoriesTotal int64 `json:"categories_total"`
 }
 
+// DashboardHint 是异常提示（有行动指向，不做无意义指标展示）。
+type DashboardHint struct {
+	Key      string `json:"key"`
+	Label    string `json:"label"`
+	Count    int64  `json:"count"`
+	Route    string `json:"route"`
+	Severity string `json:"severity"` // warning | info
+}
+
 // DashboardSummary 是工作台响应（各块按权限可选）。
 type DashboardSummary struct {
 	RangeDays int              `json:"range_days"`
@@ -61,6 +70,10 @@ type DashboardSummary struct {
 	Qc        *DashboardQc     `json:"qc,omitempty"`
 	Data      *DashboardData   `json:"data,omitempty"`
 	Config    *DashboardConfig `json:"config,omitempty"`
+	// Trend 是最近若干次运行的合格率（正序，供折线/迷你图使用）。
+	Trend []repository.DashboardTrendPoint `json:"trend,omitempty"`
+	// Hints 是异常提示：每条都可点击去处理。
+	Hints []DashboardHint `json:"hints,omitempty"`
 }
 
 // DashboardSummary 汇总工作台数据；可访问的范围由 actor 权限决定。
@@ -83,7 +96,24 @@ func (s *QcConfigService) DashboardSummary(ctx context.Context, tenantID int64, 
 		return nil, apperr.Wrap(apperr.CodeCommonInternal, "查询工作台汇总失败", err)
 	}
 
-	summary := &DashboardSummary{RangeDays: rangeDays, Todos: make([]DashboardTodo, 0, 4)}
+	// 合格率趋势：失败不阻断（工作台其余部分仍可用），仅少一条趋势线。
+	var trend []repository.DashboardTrendPoint
+	if err := database.WithTx(ctx, s.pool, database.TenantScope(tenantID), func(tx pgx.Tx) error {
+		points, trendErr := s.config.DashboardTrend(ctx, tx, tenantID, 10)
+		if trendErr != nil {
+			return trendErr
+		}
+		trend = points
+		return nil
+	}); err != nil {
+		// 趋势失败不影响其余区块：工作台仍可用，只是少一条趋势线（不向用户抛错）。
+		_ = err
+	}
+
+	summary := &DashboardSummary{
+		RangeDays: rangeDays, Todos: make([]DashboardTodo, 0, 4), Trend: trend,
+		Hints: make([]DashboardHint, 0, 3),
+	}
 	// 待办：按权限逐项加入（无权限的操作不该出现在"我要做什么"里）。
 	if can("export:approve") {
 		summary.Todos = append(summary.Todos, DashboardTodo{
@@ -123,6 +153,25 @@ func (s *QcConfigService) DashboardSummary(ctx context.Context, tenantID int64, 
 			AssetsTotal: counts.AssetsTotal, ContractsPublished: counts.ContractsPublished,
 			ContractsInReview: counts.ContractsInReview,
 		}
+	}
+	// 异常提示：只在真的有问题时出现，且每条都给出可点击的处理入口。
+	if can("qc_template:view") && counts.TemplatesUnbound > 0 {
+		summary.Hints = append(summary.Hints, DashboardHint{
+			Key: "templates_unbound", Label: "已发布但未绑定资产的模板（无法执行）",
+			Count: counts.TemplatesUnbound, Route: "/qc/templates", Severity: "warning",
+		})
+	}
+	if can("qc_rule:view") && counts.RulesDisabled > 0 {
+		summary.Hints = append(summary.Hints, DashboardHint{
+			Key: "rules_disabled", Label: "已停用的规则（不参与执行）",
+			Count: counts.RulesDisabled, Route: "/qc/rules?enabled=false", Severity: "info",
+		})
+	}
+	if can("qc_run:view") && counts.FailedRuns > 0 {
+		summary.Hints = append(summary.Hints, DashboardHint{
+			Key: "failed_runs", Label: "近段时间失败的质控运行",
+			Count: counts.FailedRuns, Route: "/qc/runs?status=failed", Severity: "warning",
+		})
 	}
 	if can("qc_rule:view") || can("qc_template:view") {
 		summary.Config = &DashboardConfig{

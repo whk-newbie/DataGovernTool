@@ -36,6 +36,8 @@ type DashboardCounts struct {
 	RulesDisabled   int64
 	TemplatesTotal  int64
 	CategoriesTotal int64
+	// TemplatesUnbound 已发布但未绑定资产的模板数（异常提示）。
+	TemplatesUnbound int64
 }
 
 // DashboardSummary 汇总工作台计数。
@@ -81,16 +83,69 @@ func (r *QcConfigRepository) DashboardSummary(ctx context.Context, tx pgx.Tx, te
 		  (SELECT COUNT(*) FROM qc_rule_versions WHERE tenant_id = $1 AND is_enabled),
 		  (SELECT COUNT(*) FROM qc_rule_versions WHERE tenant_id = $1 AND NOT is_enabled),
 		  (SELECT COUNT(*) FROM qc_template_versions WHERE tenant_id = $1),
-		  (SELECT COUNT(*) FROM qc_template_categories WHERE tenant_id = $1)`
+		  (SELECT COUNT(*) FROM qc_template_categories WHERE tenant_id = $1),
+		  -- 异常提示用：未绑定任何资产的模板（这类模板发布后无法执行）
+		  (SELECT COUNT(*) FROM qc_template_versions t2
+		    WHERE t2.tenant_id = $1 AND t2.status = 'published'
+		      AND NOT EXISTS (SELECT 1 FROM qc_template_asset_bindings ab
+		                       WHERE ab.template_version_id = t2.id))`
 	var counts DashboardCounts
 	err := tx.QueryRow(ctx, query, tenantID, rangeDays).Scan(
 		&counts.PendingApprovals, &counts.PendingContracts, &counts.DraftRules, &counts.OpenIssues,
 		&counts.RunsInRange, &counts.IssuesInRange, &counts.AvgPassRate,
 		&counts.IssuesError, &counts.IssuesWarning, &counts.IssuesInfo, &counts.FailedRuns,
 		&counts.AssetsTotal, &counts.ContractsPublished, &counts.ContractsInReview,
-		&counts.RulesEnabled, &counts.RulesDisabled, &counts.TemplatesTotal, &counts.CategoriesTotal)
+		&counts.RulesEnabled, &counts.RulesDisabled, &counts.TemplatesTotal, &counts.CategoriesTotal,
+		&counts.TemplatesUnbound)
 	if err != nil {
 		return DashboardCounts{}, fmt.Errorf("查询工作台汇总失败: %w", err)
 	}
 	return counts, nil
+}
+
+// DashboardTrendPoint 是合格率趋势上的一个点（一次运行）。
+type DashboardTrendPoint struct {
+	RunID    int64   `json:"run_id"`
+	RunNo    string  `json:"run_no"`
+	PassRate float64 `json:"pass_rate"`
+}
+
+// DashboardTrend 取最近 N 次运行的合格率（按时间**正序**返回，便于直接画折线）。
+//
+// 口径：一次运行可能有多条规则汇总，故按运行聚合平均合格率——
+// 与工作台"平均合格率"卡片保持一致，避免同一页面两个数字互相矛盾。
+func (r *QcConfigRepository) DashboardTrend(ctx context.Context, tx pgx.Tx, tenantID int64,
+	limit int) ([]DashboardTrendPoint, error) {
+	if limit <= 0 || limit > 50 {
+		limit = 10
+	}
+	const query = `
+		SELECT r.id, r.run_no, COALESCE(AVG(s.pass_rate), 0)
+		FROM qc_runs r
+		LEFT JOIN qc_summaries s ON s.qc_run_id = r.id
+		WHERE r.tenant_id = $1
+		GROUP BY r.id, r.run_no, r.created_at
+		ORDER BY r.created_at DESC, r.id DESC
+		LIMIT $2`
+	rows, err := tx.Query(ctx, query, tenantID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("查询合格率趋势失败: %w", err)
+	}
+	defer rows.Close()
+
+	points := make([]DashboardTrendPoint, 0, limit)
+	for rows.Next() {
+		var point DashboardTrendPoint
+		if err := rows.Scan(&point.RunID, &point.RunNo, &point.PassRate); err != nil {
+			return nil, fmt.Errorf("扫描合格率趋势失败: %w", err)
+		}
+		points = append(points, point)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i, j := 0, len(points)-1; i < j; i, j = i+1, j-1 {
+		points[i], points[j] = points[j], points[i]
+	}
+	return points, nil
 }
