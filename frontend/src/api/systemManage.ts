@@ -171,3 +171,32 @@ export function listDictionaryEntries(
 ): Promise<{ items: SystemDictionaryEntry[] | null; total: number }> {
   return api.get(`/system/dicts/${dictId}/entries`)
 }
+
+/** 新建/更新角色请求（19 §二；编码创建后不可改）。 */
+export interface SaveRoleInput {
+  code?: string
+  name: string
+  description?: string
+  /** 初始权限点（新建时可选；创建后另有"配置权限"入口）。 */
+  permission_codes?: string[]
+}
+
+/** POST /api/v1/system/roles（新建自定义角色，需 system:role.manage）。 */
+export function createRole(payload: SaveRoleInput): Promise<SystemRole> {
+  return api.post<SystemRole>('/system/roles', payload)
+}
+
+/** PUT /api/v1/system/roles/{id}（改名/说明；编码不可改，需 system:role.manage）。 */
+export function updateRole(roleId: number, payload: SaveRoleInput): Promise<SystemRole> {
+  return api.put<SystemRole>(`/system/roles/${roleId}`, payload)
+}
+
+/** DELETE /api/v1/system/roles/{id}（系统角色/被引用角色会被后端拒绝）。 */
+export function deleteRole(roleId: number): Promise<{ deleted: boolean }> {
+  return api.delete<{ deleted: boolean }>(`/system/roles/${roleId}`)
+}
+
+/** GET /api/v1/system/roles/{id}/permissions（回显勾选状态）。 */
+export function listRolePermissions(roleId: number): Promise<{ permission_codes: string[] }> {
+  return api.get<{ permission_codes: string[] }>(`/system/roles/${roleId}/permissions`)
+}

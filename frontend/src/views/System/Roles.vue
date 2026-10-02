@@ -5,12 +5,15 @@
  * 能力：角色列表（含权限点数与绑定用户数）、按分组的权限点勾选授权，
  * 保存前用 `diffPermissions` 预览新增/移除项；平台级角色仅平台管理员可改（后端强校验）。
  */
-import { Refresh } from '@element-plus/icons-vue'
+import { Delete, Edit, Plus, Refresh } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { computed, onMounted, reactive, ref } from 'vue'
 
 import {
+  createRole,
+  deleteRole,
   listPermissions,
+  updateRole,
   listRoles,
   updateRolePermissions,
   type SystemPermission,
@@ -122,6 +125,83 @@ async function saveGrant(): Promise<void> {
   }
 }
 
+/**
+ * 新建 / 编辑自定义角色（业务方需求：支持新增角色 + 自定义权限）。
+ *
+ * 内置角色（is_system）只允许"配置权限"，不允许改名或删除——它们是权限模型基线。
+ */
+const roleDialog = reactive({ visible: false, saving: false, editingID: 0 })
+const roleForm = reactive({ code: '', name: '', description: '' })
+
+/** 打开新建对话框（新建时可顺带勾选初始权限，也可建完再配）。 */
+function openCreateRole(): void {
+  Object.assign(roleForm, { code: '', name: '', description: '' })
+  roleDialog.editingID = 0
+  roleDialog.visible = true
+}
+
+/** 打开编辑对话框（仅自定义角色）。 */
+function openEditRole(row: SystemRole): void {
+  Object.assign(roleForm, { code: row.code, name: row.name, description: row.description ?? '' })
+  roleDialog.editingID = row.role_id
+  roleDialog.visible = true
+}
+
+/** 保存角色（新建 / 改名）。 */
+async function saveRole(): Promise<void> {
+  if (!roleForm.name.trim()) {
+    ElMessage.warning('角色名称必填')
+    return
+  }
+  if (!roleDialog.editingID && !roleForm.code.trim()) {
+    ElMessage.warning('角色编码必填（如 qc_data_reviewer；创建后不可修改）')
+    return
+  }
+  roleDialog.saving = true
+  try {
+    if (roleDialog.editingID) {
+      await updateRole(roleDialog.editingID, {
+        name: roleForm.name.trim(),
+        description: roleForm.description.trim(),
+      })
+      ElMessage.success('角色已更新')
+    } else {
+      const created = await createRole({
+        code: roleForm.code.trim(),
+        name: roleForm.name.trim(),
+        description: roleForm.description.trim() || undefined,
+      })
+      ElMessage.success(`角色已新建：${created.name}（可继续「配置权限」）`)
+    }
+    roleDialog.visible = false
+    await load()
+  } catch (error) {
+    ElMessage.error((error as ApiError).message)
+  } finally {
+    roleDialog.saving = false
+  }
+}
+
+/** 删除自定义角色（系统角色/被引用角色会被后端拒绝并说明原因）。 */
+async function removeRole(row: SystemRole): Promise<void> {
+  try {
+    await ElMessageBox.confirm(
+      `确认删除角色「${row.name}」？系统内置角色与仍被用户使用的角色不允许删除。`,
+      '删除确认',
+      { type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  try {
+    await deleteRole(row.role_id)
+    ElMessage.success('角色已删除')
+    await load()
+  } catch (error) {
+    ElMessage.error((error as ApiError).message)
+  }
+}
+
 onMounted(load)
 </script>
 
@@ -131,8 +211,52 @@ onMounted(load)
       <template #header>
         <div class="roles__header">
           <span>角色与权限（{{ roles.length }}）</span>
+          <el-button size="small" type="primary" plain :icon="Plus" @click="openCreateRole"
+            >新建角色</el-button
+          >
           <el-button size="small" :icon="Refresh" :loading="loading" @click="load">刷新</el-button>
         </div>
+
+        <!-- 新建 / 编辑角色 -->
+        <el-dialog
+          v-model="roleDialog.visible"
+          :title="roleDialog.editingID ? '编辑角色' : '新建角色'"
+          width="520px"
+        >
+          <el-form label-width="100px" size="small">
+            <el-form-item label="角色编码" required>
+              <el-input
+                v-model="roleForm.code"
+                :disabled="Boolean(roleDialog.editingID)"
+                placeholder="如 qc_data_reviewer"
+              />
+              <div class="roles__hint">
+                只能小写字母、数字与下划线，且以字母开头；<strong>创建后不可修改</strong>
+                （权限与审计都按编码关联）。
+              </div>
+            </el-form-item>
+            <el-form-item label="角色名称" required>
+              <el-input v-model="roleForm.name" placeholder="如 质控数据复核员" />
+            </el-form-item>
+            <el-form-item label="说明">
+              <el-input
+                v-model="roleForm.description"
+                type="textarea"
+                :rows="2"
+                placeholder="可选"
+              />
+            </el-form-item>
+          </el-form>
+          <div class="roles__hint">
+            权限在保存后通过列表行的「配置权限」勾选（也可新建后立刻配置）。
+          </div>
+          <template #footer>
+            <el-button size="small" @click="roleDialog.visible = false">取消</el-button>
+            <el-button size="small" type="primary" :loading="roleDialog.saving" @click="saveRole"
+              >保存</el-button
+            >
+          </template>
+        </el-dialog>
       </template>
 
       <el-table v-loading="loading" :data="roles" stripe>
@@ -157,6 +281,24 @@ onMounted(load)
         <el-table-column label="操作" width="110" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" size="small" @click="openGrant(row)">配置权限</el-button>
+            <el-button
+              v-if="!row.is_system"
+              link
+              type="primary"
+              size="small"
+              :icon="Edit"
+              @click="openEditRole(row)"
+              >改名</el-button
+            >
+            <el-button
+              v-if="!row.is_system"
+              link
+              type="danger"
+              size="small"
+              :icon="Delete"
+              @click="removeRole(row)"
+              >删除</el-button
+            >
           </template>
         </el-table-column>
       </el-table>
@@ -250,6 +392,12 @@ onMounted(load)
 </template>
 
 <style scoped>
+.roles__hint {
+  color: var(--el-text-color-placeholder);
+  font-size: 12px;
+  margin-top: 4px;
+}
+
 .roles__header {
   display: flex;
   align-items: center;
