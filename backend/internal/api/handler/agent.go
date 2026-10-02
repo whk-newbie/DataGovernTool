@@ -29,11 +29,14 @@ type AgentHandler struct {
 	auth    *service.AgentAuthService
 	tasks   *service.TaskService
 	monitor *service.AgentMonitorService
+	// scenes 处理 workflow 侧上报的场景菜单（25 §三）。
+	scenes *service.SceneMenuService
 }
 
 // NewAgentHandler 构造处理器。
-func NewAgentHandler(auth *service.AgentAuthService, tasks *service.TaskService, monitor *service.AgentMonitorService) *AgentHandler {
-	return &AgentHandler{auth: auth, tasks: tasks, monitor: monitor}
+func NewAgentHandler(auth *service.AgentAuthService, tasks *service.TaskService, monitor *service.AgentMonitorService,
+	scenes *service.SceneMenuService) *AgentHandler {
+	return &AgentHandler{auth: auth, tasks: tasks, monitor: monitor, scenes: scenes}
 }
 
 // Overview 处理 GET /api/v1/agents/monitor（09 §5.1：Agent 列表与当前告警）。
@@ -216,4 +219,45 @@ func (h *AgentHandler) Heartbeat(c *gin.Context) {
 		return
 	}
 	dto.OK(c, gin.H{"status": "ok"})
+}
+
+// ReportSceneMenus 处理 PUT /api/v1/agent/v1/scene-menus（16 §三 机器面）。
+//
+// 由 workflow（docker 侧）上报它负责的**场景菜单**（如"儿童采集/儿童质控结果"），
+// 平台按租户 + 权限动态展示给用户。
+//
+// 安全校验（缺一不可，否则菜单会成为攻击面）：
+//   - 租户取自 **Agent 身份**（不接受请求体指定租户），避免越权往别的租户塞菜单；
+//   - internal_route 必须在平台路由白名单内；
+//   - external_url 必须 https 且域名在白名单内（配置项 scene_menu.allowed_domains）；
+//   - permission_code 必须是平台已存在的权限点。
+func (h *AgentHandler) ReportSceneMenus(c *gin.Context) {
+	tenantID := middleware.AgentTenantID(c)
+	if tenantID <= 0 {
+		dto.FailWithCode(c, apperr.CodeAuthUnauthorized, "Agent 未绑定租户，无法上报场景菜单")
+		return
+	}
+	var req dto.SceneMenuReportRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		dto.FailWithCode(c, apperr.CodeCommonInvalidArgument, "请求体非法: "+err.Error())
+		return
+	}
+	menus := make([]service.SceneMenuInput, 0, len(req.Menus))
+	for _, item := range req.Menus {
+		menus = append(menus, service.SceneMenuInput{
+			SceneCode: item.SceneCode, Title: item.Title, GroupTitle: item.GroupTitle,
+			Icon: item.Icon, TargetKind: item.TargetKind, Target: item.Target,
+			PermissionCode: item.PermissionCode, SortOrder: item.SortOrder, IsEnabled: item.IsEnabled,
+		})
+	}
+	result, err := h.scenes.ReportSceneMenus(c.Request.Context(), service.SceneMenuReportInput{
+		TenantID: tenantID,
+		Source:   req.Source,
+		Menus:    menus,
+	})
+	if err != nil {
+		dto.Fail(c, err)
+		return
+	}
+	dto.OK(c, dto.SceneMenuReportResponse{Upserted: result.Upserted, SceneCodes: result.SceneCodes})
 }

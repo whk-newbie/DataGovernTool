@@ -309,3 +309,41 @@ type WorkflowVersionResponse struct {
 	ExecutionMode string     `json:"execution_mode,omitempty"`
 	PublishedAt   *time.Time `json:"published_at,omitempty"`
 }
+
+// SceneMenuReportRequest 是 workflow 侧上报场景菜单的请求（25 §三）。
+type SceneMenuReportRequest struct {
+	// Source 是上报方标识（如 workflow_code），用于追溯"这条菜单是谁报的"。
+	Source string `json:"source" binding:"max=100"`
+	Menus  []SceneMenuInput `json:"menus" binding:"required,min=1,dive"`
+}
+
+// SceneMenuInput 是单条场景菜单。
+type SceneMenuInput struct {
+	SceneCode      string `json:"scene_code" binding:"required,max=100"`
+	Title          string `json:"title" binding:"required,max=100"`
+	GroupTitle     string `json:"group_title" binding:"max=100"`
+	Icon           string `json:"icon" binding:"max=50"`
+	TargetKind     string `json:"target_kind" binding:"max=20"`
+	Target         string `json:"target" binding:"required,max=500"`
+	PermissionCode string `json:"permission_code" binding:"max=100"`
+	SortOrder      int    `json:"sort_order"`
+	IsEnabled      *bool  `json:"is_enabled"`
+}
+
+// SceneMenuReportResponse 是上报结果。
+type SceneMenuReportResponse struct {
+	Upserted   int      `json:"upserted"`
+	SceneCodes []string `json:"scene_codes"`
+}
+
+// SceneMenuResponse 是前端渲染菜单用的场景菜单项。
+type SceneMenuResponse struct {
+	SceneCode  string `json:"scene_code"`
+	Title      string `json:"title"`
+	GroupTitle string `json:"group_title,omitempty"`
+	Icon       string `json:"icon,omitempty"`
+	TargetKind string `json:"target_kind"`
+	Target     string `json:"target"`
+	SortOrder  int    `json:"sort_order"`
+	Source     string `json:"source,omitempty"`
+}

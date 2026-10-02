@@ -26,6 +26,13 @@ type QcHandler struct {
 	versions *service.QcVersionService
 	// qcEdit 提供"可新增"写路径（规则/规则组/模板的增删改与成员、复制）。
 	qcEdit *service.QcConfigEditService
+	// scenes 提供场景菜单查询（workflow 上报 → 按租户+权限展示，25 §三）。
+	scenes *service.SceneMenuService
+}
+
+// SetSceneMenuService 注入场景菜单服务（避免改动既有构造函数签名）。
+func (h *QcHandler) SetSceneMenuService(scenes *service.SceneMenuService) {
+	h.scenes = scenes
 }
 
 // NewQcHandler 构造处理器。

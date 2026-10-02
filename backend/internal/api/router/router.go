@@ -149,6 +149,8 @@ func New(opts Options) *gin.Engine {
 		qcGroup := apiV1.Group("", middleware.AuthMiddleware(opts.Auth))
 		// 工作台聚合（25 §三）：一次请求返回多块；内容按权限裁剪，故只要求登录。
 		qcGroup.GET("/dashboard/summary", opts.QcHandler.GetDashboardSummary)
+		// 场景菜单（用户侧）：登录即可，内容按权限过滤。
+		qcGroup.GET("/scene-menus", opts.QcHandler.ListSceneMenus)
 		qcGroup.POST("/qc/runs", middleware.RequirePermission("qc_run:execute"), opts.QcHandler.RunQc)
 		qcGroup.GET("/qc/runs", middleware.RequirePermission("qc_run:view"), opts.QcHandler.ListRuns)
 		qcGroup.GET("/qc/runs/:run_id", middleware.RequirePermission("qc_run:view"), opts.QcHandler.GetRun)
@@ -330,6 +332,9 @@ func New(opts Options) *gin.Engine {
 		active := agentSecured.Group("", middleware.RequireAgentNotRevoked(), middleware.RequireAgentActive())
 		active.POST("/tasks:claim", opts.AgentHandler.Claim)
 		active.POST("/capture-results", opts.AgentHandler.SubmitResult)
+		// 场景菜单上报（25 §三）：workflow 侧声明它负责的业务场景菜单，
+		// 平台校验（路由白名单/https/权限点存在性）后按租户+权限展示。
+		active.PUT("/scene-menus", opts.AgentHandler.ReportSceneMenus)
 		active.POST("/runs/:run_id/accept", opts.AgentHandler.HandleRunLifecycle(service.RunAccept))
 		active.POST("/runs/:run_id/reject", opts.AgentHandler.HandleRunLifecycle(service.RunReject))
 		active.POST("/runs/:run_id/complete", opts.AgentHandler.HandleRunLifecycle(service.RunComplete))

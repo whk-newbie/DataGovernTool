@@ -260,6 +260,7 @@ func buildQcHandler(qcService *service.QcRunService, configService *service.QcCo
 	qcHandler := handler.NewQcHandler(qcService, configService,
 		service.NewQcVersionService(postgres.Pool, repository.NewQcVersionRepository(),
 			repository.NewQcConfigRepository(), configService, log))
+	qcHandler.SetSceneMenuService(service.NewSceneMenuService(postgres.Pool, repository.NewQcConfigRepository()))
 	qcHandler.SetQcEdit(editService)
 	return qcHandler
 }
@@ -452,11 +453,14 @@ func buildAuthStack(
 		jobExecutor.Register(service.JobTypePkgImport, pkgImportHandler)
 	}
 
+	// M10：场景菜单服务（供 Agent 侧上报接口使用）。
+	// M10：场景菜单服务（workflow 侧上报 → 按租户+权限展示；无状态，薄封装 pool+仓储）。
+	sceneMenuService := service.NewSceneMenuService(postgres.Pool, repository.NewQcConfigRepository())
 	return handler.NewAuthHandler(authService, identityRepo, postgres),
 		handler.NewAuditHandler(auditService),
 		handler.NewAssetHandler(assetService),
 		handler.NewTaskHandler(taskService, agentAuthService),
-		handler.NewAgentHandler(agentAuthService, taskService, monitorService),
+		handler.NewAgentHandler(agentAuthService, taskService, monitorService, sceneMenuService),
 		buildQcHandler(qcService, qcConfigService, qcEditService, postgres, log),
 		handler.NewTaskLogHandler(taskLogService),
 		handler.NewQcPackageHandler(packageService, jobService),
