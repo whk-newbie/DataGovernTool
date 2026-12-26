@@ -10,8 +10,8 @@
  *
  * 只读说明：草稿编辑/试跑/发布/废弃属 21 号写路径，页面顶部以提示条说明当前为只读视图。
  */
-import { CircleClose, Edit, Promotion, Refresh } from '@element-plus/icons-vue'
-import { ElMessage } from 'element-plus'
+import { CircleClose, Edit, Promotion, Refresh, RefreshLeft, Stamp, Upload } from '@element-plus/icons-vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
@@ -29,6 +29,12 @@ import {
   type PublishRuleReport,
   type RuleVersion,
 } from '@/api/qcConfig'
+import {
+  latestRuleChangeRequests,
+  withdrawRuleChangeRequest,
+  type RuleChangeRequest,
+} from '@/api/qcRuleApproval'
+import { getPolicies, type Policies } from '@/api/settings'
 import DiffViewer from '@/components/DiffViewer.vue'
 import StatusTag from '@/components/StatusTag.vue'
 import {
@@ -44,12 +50,21 @@ import type { ApiError } from '@/types/api'
 import { formatDateTime } from '@/utils/format'
 import { hasMeaningfulChange, normalizeDiff } from '@/utils/diff'
 import { availableActions, describeGateItem, summarizeGate } from '@/views/Qc/gate'
+import {
+  canReviewRuleChange,
+  canSubmitRuleChange,
+  canWithdrawRuleChange,
+  ruleChangeStatusLabel,
+  ruleChangeStatusType,
+} from '@/views/Qc/ruleApproval'
+import RuleApprovalSubmitDialog from '@/views/Qc/RuleApprovalSubmitDialog.vue'
 
 const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
 
 const ruleCode = String(route.params.code ?? '')
+const username = computed(() => authStore.user?.username ?? '')
 const versions = ref<RuleVersion[]>([])
 const selected = ref<RuleVersion | null>(null)
 const loading = ref(false)
@@ -66,6 +81,102 @@ const changeLoading = ref(false)
 const canEdit = computed(() => authStore.hasPermission('qc_rule:edit'))
 const canPublish = computed(() => authStore.hasPermission('qc_rule:publish'))
 const canDeprecate = computed(() => authStore.hasPermission('qc_rule:deprecate'))
+const canViewApprovals = computed(() => authStore.hasPermission('qc_rule:view'))
+
+// ---- 规则变更审批（000026；approval.qc_rule_change.required） ----
+/** 平台策略快照（读取失败按关闭处理：与后端默认一致，由后端最终兜底拦截）。 */
+const policies = ref<Policies | null>(null)
+/** 是否开启规则变更审批：开启后隐藏直接发布，改为「提交审批 → 审批通过自动发布」。 */
+const approvalRequired = computed(
+  () => policies.value?.approval_qc_rule_change_required === true,
+)
+/** 当前选中版本最新的一条变更申请（没有则为 null）。 */
+const latestApproval = ref<RuleChangeRequest | null>(null)
+const approvalDialog = reactive({ visible: false })
+/** 是否存在待审的变更申请（待审期间禁止编辑草稿，保证审批内容与发布内容一致）。 */
+const isPendingApproval = computed(() => latestApproval.value?.status === 'pending')
+
+/** 是否显示「提交审批」：已开启策略 + 草稿 + qc_rule:edit + 当前没有待审申请。 */
+const canSubmitApproval = computed(() =>
+  canSubmitRuleChange({
+    approvalRequired: approvalRequired.value,
+    ruleStatus: selected.value?.status,
+    hasEditPermission: canEdit.value,
+    latest: latestApproval.value,
+  }),
+)
+/** 提交人可撤回自己的待审申请。 */
+const canWithdrawApproval = computed(() =>
+  canWithdrawRuleChange(latestApproval.value, username.value, canEdit.value),
+)
+/** 具备 qc_rule:publish 且非提交人可审批（职责分离在页面与后端双重约束）。 */
+const canReviewApproval = computed(() =>
+  canReviewRuleChange(latestApproval.value, username.value, canPublish.value),
+)
+
+/** 读取平台策略（规则变更审批是否开启）。 */
+async function loadPolicies(): Promise<void> {
+  try {
+    policies.value = await getPolicies()
+  } catch {
+    policies.value = null
+  }
+}
+
+/** 读取当前选中版本的最新申请状态。 */
+async function loadLatestApproval(): Promise<void> {
+  const version = selected.value
+  if (!approvalRequired.value || !version) {
+    latestApproval.value = null
+    return
+  }
+  try {
+    const result = await latestRuleChangeRequests([version.rule_version_id])
+    latestApproval.value = (result.items ?? [])[0] ?? null
+  } catch {
+    latestApproval.value = null
+  }
+}
+
+/** 打开发起审批对话框。 */
+function openSubmitApproval(): void {
+  approvalDialog.visible = true
+}
+
+/** 提交成功后刷新最新申请状态与变更历史。 */
+async function onApprovalSubmitted(request: RuleChangeRequest): Promise<void> {
+  latestApproval.value = request
+  await loadChanges()
+}
+
+/** 撤回自己的待审申请。 */
+async function withdrawApproval(): Promise<void> {
+  const request = latestApproval.value
+  if (!request) {
+    return
+  }
+  try {
+    await ElMessageBox.confirm(
+      `撤回申请 #${request.request_id}？撤回后规则保持草稿，可修改后重新提交审批。`,
+      '撤回规则变更申请',
+      { type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  try {
+    latestApproval.value = await withdrawRuleChangeRequest(request.request_id)
+    ElMessage.success('已撤回')
+    await loadChanges()
+  } catch (error) {
+    ElMessage.error((error as ApiError).message)
+  }
+}
+
+/** 跳转规则变更审批页（按当前规则编码预筛；审批人可直接在审批页通过/驳回）。 */
+function goRuleApprovals(): void {
+  void router.push({ path: '/qc/rule-approvals', query: { keyword: ruleCode } })
+}
 
 /** 当前版本允许的动作（与后端状态机一致）。 */
 const actions = computed(() => availableActions(selected.value?.status ?? ''))
@@ -100,6 +211,10 @@ const deprecateDialog = reactive({ visible: false, submitting: false, reason: ''
 function openEdit(): void {
   const version = selected.value
   if (!version) {
+    return
+  }
+  if (isPendingApproval.value) {
+    ElMessage.warning('该规则存在待审的变更申请：待审期间不可编辑，请先撤回申请后再修改')
     return
   }
   const config = (version.rule_config ?? {}) as Record<string, unknown>
@@ -174,6 +289,14 @@ async function submitPublish(): Promise<void> {
     await refreshAfterWrite()
   } catch (error) {
     const apiError = error as ApiError
+    // 策略已开启（页面策略快照可能过期）：后端明确拒绝直接发布，改为引导提交审批。
+    if (apiError.code === 'QC_RULE_APPROVAL_REQUIRED') {
+      ElMessage.warning(apiError.message)
+      publishDialog.visible = false
+      await loadPolicies()
+      await loadLatestApproval()
+      return
+    }
     const report = gateReportFromError(apiError.details)
     publishDialog.report = report
     publishDialog.errorMessage = report ? '' : apiError.message
@@ -224,6 +347,7 @@ async function refreshAfterWrite(): Promise<void> {
     const same = versions.value.find((item) => item.rule_version_id === currentID)
     selected.value = same ? await getRule(currentID) : selected.value
   }
+  await loadLatestApproval()
   changes.value = []
   await loadChanges()
 }
@@ -244,6 +368,7 @@ async function loadVersions(): Promise<void> {
       const detail = await getRule(selected.value.rule_version_id)
       selected.value = detail
     }
+    await loadLatestApproval()
   } catch (error) {
     const apiError = error as ApiError
     ElMessage.error(
@@ -258,6 +383,7 @@ async function loadVersions(): Promise<void> {
 async function selectVersion(version: RuleVersion): Promise<void> {
   try {
     selected.value = await getRule(version.rule_version_id)
+    await loadLatestApproval()
   } catch (error) {
     ElMessage.error((error as ApiError).message)
   }
@@ -292,8 +418,9 @@ function onTabChange(name: string): void {
   }
 }
 
-onMounted(() => {
-  void loadVersions()
+onMounted(async () => {
+  await loadPolicies()
+  await loadVersions()
   if (canViewChanges.value) {
     void loadChanges()
   }
@@ -312,6 +439,14 @@ onMounted(() => {
       title="写路径已接线：草稿编辑（qc_rule:edit）→ 发布闸口（qc_rule:publish）→ 废弃（qc_rule:deprecate）；
 每个动作都会写入变更历史。未实现：克隆新草稿、重新启用、沙盒试跑。"
     />
+    <el-alert
+      v-if="approvalRequired"
+      type="warning"
+      :closable="false"
+      show-icon
+      class="rule-detail__notice"
+      title="当前策略：质控规则变更需审批——草稿不能直接发布；请先提交变更申请，由具备 qc_rule:publish 权限的其他用户审批通过后自动发布（提交人不能审批自己的申请）。"
+    />
 
     <el-card v-if="selected" shadow="never" class="rule-detail__card">
       <template #header>
@@ -327,12 +462,47 @@ onMounted(() => {
               size="small"
               type="primary"
               :icon="Edit"
+              :disabled="isPendingApproval"
               @click="openEdit"
-            >
-              编辑草稿
+          >
+             编辑草稿
             </el-button>
             <el-button
-              v-if="canPublish && actions.canPublish"
+              v-if="canSubmitApproval"
+              size="small"
+              type="primary"
+              :icon="Upload"
+              @click="openSubmitApproval"
+            >
+              提交审批
+            </el-button>
+            <el-button
+              v-if="canWithdrawApproval"
+              size="small"
+              :icon="RefreshLeft"
+              @click="withdrawApproval"
+            >
+              撤回申请
+            </el-button>
+            <el-button
+              v-if="canReviewApproval"
+              size="small"
+              type="success"
+              :icon="Stamp"
+              @click="goRuleApprovals"
+            >
+              去审批
+            </el-button>
+            <el-button
+              v-if="approvalRequired && canViewApprovals && !canReviewApproval"
+              size="small"
+              :icon="Stamp"
+              @click="goRuleApprovals"
+            >
+              规则变更审批
+            </el-button>
+            <el-button
+              v-if="canPublish && actions.canPublish && !approvalRequired"
               size="small"
               type="success"
               :icon="Promotion"
@@ -360,6 +530,30 @@ onMounted(() => {
         <el-descriptions-item label="状态"
           ><StatusTag :status="selected.status"
         /></el-descriptions-item>
+        <el-descriptions-item v-if="approvalRequired" label="审批状态">
+          <template v-if="latestApproval">
+            <el-tag
+              :type="ruleChangeStatusType(latestApproval.status)"
+              size="small"
+              effect="plain"
+            >
+              {{ ruleChangeStatusLabel(latestApproval.status) }}
+            </el-tag>
+            <span class="rule-detail__change-meta">
+              申请人 {{ latestApproval.submitted_by }}
+              <template v-if="latestApproval.reviewed_by">
+                · 审批人 {{ latestApproval.reviewed_by }}
+                <template v-if="latestApproval.review_comment">
+                  （{{ latestApproval.review_comment }}）
+                </template>
+              </template>
+            </span>
+            <div v-if="isPendingApproval" class="rule-detail__pending-hint">
+              待审期间不可编辑/删除该草稿；如需修改请先撤回申请（或由审批人驳回后重新提交审批）。
+            </div>
+          </template>
+          <el-tag v-else type="info" size="small" effect="plain">未提交</el-tag>
+        </el-descriptions-item>
         <el-descriptions-item label="类型">{{
           enumLabel(RULE_TYPE_LABELS, selected.rule_type)
         }}</el-descriptions-item>
@@ -563,6 +757,12 @@ onMounted(() => {
       </template>
     </el-dialog>
 
+    <RuleApprovalSubmitDialog
+      v-model="approvalDialog.visible"
+      :rule="selected"
+      @submitted="onApprovalSubmitted"
+    />
+
     <el-dialog v-model="publishDialog.visible" title="发布规则版本" width="640px">
       <el-alert
         v-if="publishDialog.errorMessage"
@@ -694,6 +894,12 @@ onMounted(() => {
 .rule-detail__change-reason {
   margin: 0 0 8px;
   font-size: 13px;
+}
+
+.rule-detail__pending-hint {
+  margin-top: 4px;
+  color: var(--el-text-color-placeholder);
+  font-size: 12px;
 }
 
 .rule-detail__actions {

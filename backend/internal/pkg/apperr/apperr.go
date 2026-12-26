@@ -64,7 +64,10 @@ const (
 	CodeQCVersionVerifyPending     Code = "QC_VERSION_VERIFY_PENDING"
 	CodeQCVersionSandboxFailed     Code = "QC_VERSION_SANDBOX_FAILED"
 	CodeQCVersionClosureIncomplete Code = "QC_VERSION_CLOSURE_NOT_PUBLISHED"
-	CodeQCRunFailed                Code = "QC_RUN_FAILED"
+	// CodeQCRuleApprovalRequired 表示已开启 approval.qc_rule_change.required，
+	// 规则必须经"提交变更申请 → 审批通过"后由审批流程自动发布（21 §二/§三）。
+	CodeQCRuleApprovalRequired Code = "QC_RULE_APPROVAL_REQUIRED"
+	CodeQCRunFailed            Code = "QC_RUN_FAILED"
 )
 
 // 规则包导入导出错误码（12 §十五）。
@@ -202,7 +205,7 @@ func HTTPStatus(code Code) int {
 	case CodeCommonNotFound, CodeRunNotFound, CodeContractNotFound:
 		return http.StatusNotFound
 	case CodeCommonConflict, CodeTaskAlreadyFinal, CodeRunAlreadyTerminated,
-		CodePkgBatchConflict, CodeContractMajorConflict:
+		CodePkgBatchConflict, CodeContractMajorConflict, CodeQCRuleApprovalRequired:
 		return http.StatusConflict
 	case CodeTaskLeaseInvalid, CodeTaskLeaseExpired, CodeTaskAttemptExhausted,
 		CodeQCVersionVerifyPending, CodeQCVersionSandboxFailed,

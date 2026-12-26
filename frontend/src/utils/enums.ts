@@ -179,6 +179,7 @@ export const EXECUTION_MODE_LABELS: EnumLabels = {
 /** 审计对象类型（11 §4.5 变更历史的 obj_type）。 */
 export const OBJECT_TYPE_LABELS: EnumLabels = {
   qc_rule: '质控规则',
+  qc_rule_change_request: '规则变更申请',
   qc_rule_group: '规则组',
   qc_template: '质控模板',
   qc_package: '规则包',

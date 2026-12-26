@@ -126,6 +126,11 @@ func run(configPath string) error {
 	if postgres != nil && postgres.Pool != nil {
 		settingService = service.NewSettingService(postgres.Pool, repository.NewSettingRepository(), auditService, log)
 		settingHandler = handler.NewSettingHandler(settingService)
+		// 规则变更审批策略（approval.qc_rule_change.required）注入 QcHandler：
+		// 开启后直接发布被拒绝（QC_RULE_APPROVAL_REQUIRED），必须走"提交申请 → 审批通过 → 自动发布"。
+		if qcHandler != nil {
+			qcHandler.SetSettings(settingService)
+		}
 	}
 
 	// 导出审批（20 §4.2）：同上，依赖 Postgres。
@@ -251,17 +256,24 @@ func run(configPath string) error {
 	return nil
 }
 
-// buildQcHandler 构造质控处理器并注入"可新增"写路径服务（21 §二）。
+// buildQcHandler 构造质控处理器并注入"可新增"写路径服务（21 §二）与规则变更审批（000026）。
 //
 // 说明：写路径服务依赖 qcConfigService（写对象变更日志），两者都在 buildAuthStack 内构造，
 // 故在这里就地注入，而不是让 buildAuthStack 再多返回一个值（返回值元组已经很长）。
 func buildQcHandler(qcService *service.QcRunService, configService *service.QcConfigService,
-	editService *service.QcConfigEditService, postgres *database.Postgres, log *slog.Logger) *handler.QcHandler {
-	qcHandler := handler.NewQcHandler(qcService, configService,
-		service.NewQcVersionService(postgres.Pool, repository.NewQcVersionRepository(),
-			repository.NewQcConfigRepository(), configService, log))
+	editService *service.QcConfigEditService, audit *service.AuditService,
+	postgres *database.Postgres, log *slog.Logger) *handler.QcHandler {
+	versionService := service.NewQcVersionService(postgres.Pool, repository.NewQcVersionRepository(),
+		repository.NewQcConfigRepository(), configService, log)
+	qcHandler := handler.NewQcHandler(qcService, configService, versionService)
 	qcHandler.SetSceneMenuService(service.NewSceneMenuService(postgres.Pool, repository.NewQcConfigRepository()))
 	qcHandler.SetQcEdit(editService)
+	// 规则变更审批（000026；approval.qc_rule_change.required）：审批通过时复用同一个
+	// QcVersionService 的发布闸口与对象变更日志，保证"闸口失败申请保持待审"的原子语义。
+	// 平台配置服务在 main 中构造后经 qcHandler.SetSettings 注入（装配顺序解耦）。
+	qcHandler.SetRuleApprovals(service.NewQcRuleApprovalService(postgres.Pool,
+		repository.NewQcRuleChangeRequestRepository(), versionService,
+		repository.NewQcConfigRepository(), audit, log))
 	return qcHandler
 }
 
@@ -463,7 +475,7 @@ func buildAuthStack(
 		handler.NewAssetHandler(assetService),
 		handler.NewTaskHandler(taskService, agentAuthService),
 		handler.NewAgentHandler(agentAuthService, taskService, monitorService, sceneMenuService),
-		buildQcHandler(qcService, qcConfigService, qcEditService, postgres, log),
+		buildQcHandler(qcService, qcConfigService, qcEditService, auditService, postgres, log),
 		handler.NewTaskLogHandler(taskLogService),
 		handler.NewQcPackageHandler(packageService, jobService),
 		handler.NewStreamHandler(sseService, taskLogService),

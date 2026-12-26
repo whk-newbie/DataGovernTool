@@ -106,6 +106,9 @@ func TestNewRegistersRoutesWithoutPanic(t *testing.T) {
 	paths = append(paths, "/api/v1/dispatch-templates", "/api/v1/dispatch-templates/1")
 	// 导出审批（20 §4.2）
 	paths = append(paths, "/api/v1/export-approvals", "/api/v1/export-approvals/1")
+	// 规则变更审批（000026）：列表/最新状态/详情
+	paths = append(paths, "/api/v1/qc/rule-change-requests",
+		"/api/v1/qc/rule-change-requests/latest", "/api/v1/qc/rule-change-requests/1")
 	// 机器面证书绑定（16 §4.1）
 	paths = append(paths, "/api/v1/agents/1/certificate")
 	// 平台配置（19 §二）
@@ -202,6 +205,46 @@ func TestQcRuleWriteRoutesRegistered(t *testing.T) {
 	for key := range expected {
 		if !found[key] {
 			t.Fatalf("写路径路由未注册: %s", key)
+		}
+	}
+}
+
+// TestQcRuleApprovalRoutesRegistered 覆盖规则变更审批（000026）的路由注册与 HTTP 方法约束。
+//
+// 静态段 /latest 与参数段 /:request_id 同层注册：若 gin 版本行为变化导致冲突，
+// 本用例在单测阶段即会失败，而不是等到容器启动 panic。
+func TestQcRuleApprovalRoutesRegistered(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	cfg := &config.Config{}
+	cfg.Server.Mode = "release"
+	manager, err := token.NewManager(token.Config{
+		Issuer: "router-test", Secret: []byte("router-test-secret-key-0123456789abcd"),
+		AccessTTL: time.Minute, RefreshTTL: time.Hour,
+	})
+	if err != nil {
+		t.Fatalf("构造令牌管理器失败: %v", err)
+	}
+	engine := New(Options{
+		Config: cfg, Logger: testLogger(t), Auth: manager,
+		QcHandler: handler.NewQcHandler(nil, nil, nil),
+	})
+
+	expected := []string{
+		"GET /api/v1/qc/rule-change-requests",
+		"GET /api/v1/qc/rule-change-requests/latest",
+		"GET /api/v1/qc/rule-change-requests/:request_id",
+		"POST /api/v1/qc/rule-change-requests",
+		"POST /api/v1/qc/rule-change-requests/:request_id/approve",
+		"POST /api/v1/qc/rule-change-requests/:request_id/reject",
+		"POST /api/v1/qc/rule-change-requests/:request_id/withdraw",
+	}
+	found := make(map[string]bool, len(expected))
+	for _, route := range engine.Routes() {
+		found[route.Method+" "+route.Path] = true
+	}
+	for _, key := range expected {
+		if !found[key] {
+			t.Fatalf("规则变更审批路由未注册: %s", key)
 		}
 	}
 }

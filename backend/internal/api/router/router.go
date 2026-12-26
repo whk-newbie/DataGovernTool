@@ -195,6 +195,17 @@ func New(opts Options) *gin.Engine {
 		qcGroup.DELETE("/qc/templates/:template_version_id/members/:member_id", middleware.RequirePermission("qc_template:edit"), opts.QcHandler.RemoveTemplateMember)
 		qcGroup.POST("/qc/rules/:rule_version_id/publish", middleware.RequirePermission("qc_rule:publish"), opts.QcHandler.PublishRule)
 		qcGroup.POST("/qc/rules/:rule_version_id/deprecate", middleware.RequirePermission("qc_rule:deprecate"), opts.QcHandler.DeprecateRule)
+		// 规则变更审批（000026；approval.qc_rule_change.required）：
+		// 提交/撤回 = qc_rule:edit；审批/驳回 = qc_rule:publish；查询 = qc_rule:view。
+		// 注意：/latest 静态段与 /:request_id 参数段同层注册（gin 静态优先），
+		// 路由注册期 panic 由 router_test.go 守护。
+		qcGroup.GET("/qc/rule-change-requests", middleware.RequirePermission("qc_rule:view"), opts.QcHandler.ListRuleChangeRequests)
+		qcGroup.GET("/qc/rule-change-requests/latest", middleware.RequirePermission("qc_rule:view"), opts.QcHandler.LatestRuleChangeRequests)
+		qcGroup.GET("/qc/rule-change-requests/:request_id", middleware.RequirePermission("qc_rule:view"), opts.QcHandler.GetRuleChangeRequest)
+		qcGroup.POST("/qc/rule-change-requests", middleware.RequirePermission("qc_rule:edit"), opts.QcHandler.SubmitRuleChangeRequest)
+		qcGroup.POST("/qc/rule-change-requests/:request_id/approve", middleware.RequirePermission("qc_rule:publish"), opts.QcHandler.ApproveRuleChangeRequest)
+		qcGroup.POST("/qc/rule-change-requests/:request_id/reject", middleware.RequirePermission("qc_rule:publish"), opts.QcHandler.RejectRuleChangeRequest)
+		qcGroup.POST("/qc/rule-change-requests/:request_id/withdraw", middleware.RequirePermission("qc_rule:edit"), opts.QcHandler.WithdrawRuleChangeRequest)
 		qcGroup.POST("/qc/templates/:template_version_id/publish",
 			middleware.RequirePermission("qc_template:publish"), opts.QcHandler.PublishTemplate)
 	}
