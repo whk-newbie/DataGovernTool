@@ -6,6 +6,7 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .credentials import parse_credential_bindings, validate_credential_bindings
 from .external import (
     DEFAULT_EXTERNAL_MAX_OUTPUT_BYTES,
     DEFAULT_EXTERNAL_TIMEOUT_SECONDS,
@@ -44,6 +45,11 @@ def _env_float(name: str, default: float) -> float:
 def _env_external_workflows() -> dict[str, list[str]]:
     """解析外部工作流映射；非法配置在构造 `AgentConfig` 时即明确失败（不静默降级）。"""
     return parse_external_workflows(os.environ.get("DGP_AGENT_EXTERNAL_WORKFLOWS", ""))
+
+
+def _env_credential_bindings() -> dict[str, dict[str, str]]:
+    """解析运行时凭证绑定映射（只含映射标签，不含值）；非法配置构造时即明确失败。"""
+    return parse_credential_bindings(os.environ.get("DGP_AGENT_CREDENTIAL_BINDINGS", ""))
 
 
 def _env_external_timeout() -> float:
@@ -152,6 +158,9 @@ class AgentConfig:
     # 单次外部命令的超时（秒）与 stdout 字节上限。
     external_timeout_seconds: float = field(default_factory=_env_external_timeout)
     external_max_output_bytes: int = field(default_factory=_env_external_max_output_bytes)
+    # 运行时目标凭证绑定：workflow_code -> {credential_name: ENV_VAR_NAME}。
+    # 只保存映射标签（不保存/不读取凭证值）；仅对同时配置了外部 argv 的 workflow 生效。
+    credential_bindings: dict[str, dict[str, str]] = field(default_factory=_env_credential_bindings)
 
     http_timeout: float = field(default_factory=lambda: _env_float("DGP_HTTP_TIMEOUT", 15.0))
     # 单轮执行后退出（用于验收/冒烟，不进入常驻循环）。
@@ -181,6 +190,8 @@ class AgentConfig:
         self.external_workflows = validate_external_workflows(self.external_workflows)
         self.external_timeout_seconds = validate_external_timeout(self.external_timeout_seconds)
         self.external_max_output_bytes = validate_external_max_output_bytes(self.external_max_output_bytes)
+        # 直接构造时同样校验凭证绑定映射（非法结构/空名称/非法 env 名/同 workflow env 重名）。
+        self.credential_bindings = validate_credential_bindings(self.credential_bindings)
 
     def machine_base(self) -> str:
         """机器面基础地址（去掉尾部斜杠）。"""

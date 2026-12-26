@@ -7,6 +7,7 @@
     POST /agent/v1/capture-results
     POST /agent/v1/logs
     POST /agent/v1/workflows/register
+    POST /agent/v1/credentials:acquire
 """
 
 from __future__ import annotations
@@ -58,6 +59,24 @@ class FakeBackend:
             "binding_type": "produce",
             "is_required": True,
         }
+        # 运行时凭证获取编排（默认 200；按请求 names 顺序返回；缺失凭证名返回 404）。
+        #   - credentials：凭证名 -> {credential_id, target_system, version, value}
+        #   - credential_acquire_status/error：模拟开关关闭 503、鉴权 403、run 等错误
+        #   - credential_acquire_override：直接替换响应 data（用于模拟缺字段/类型错误等协议异常）
+        self.credentials: dict[str, dict[str, Any]] = {
+            "example_credential": {
+                "credential_id": 1,
+                "target_system": "example-system",
+                "version": 1,
+                "value": "example-value",
+            },
+        }
+        self.credential_acquire_status = 200
+        self.credential_acquire_error: dict[str, Any] = {
+            "code": "COMMON_UNAVAILABLE",
+            "message": "凭证获取功能未启用",
+        }
+        self.credential_acquire_override: dict[str, Any] | None = None
         # 注册码认证方式编排：token（默认）| mtls（模拟平台签发了 auth_type=mtls 的注册码）。
         #   - mtls 模式下 token register（不带 csr_pem）返回 auth_type=mtls 且无 api_key；
         #   - 带 csr_pem 的注册返回证书材料（除非 mtls_missing_cert=True 模拟后端缺证书响应）。
@@ -192,6 +211,28 @@ class FakeBackend:
                 "message": "success",
                 "data": dict(self.workflow_register_data),
             }
+        if path == "/agent/v1/credentials:acquire":
+            if self.credential_acquire_status != 200:
+                return self.credential_acquire_status, dict(self.credential_acquire_error)
+            if self.credential_acquire_override is not None:
+                return 200, {
+                    "code": "OK",
+                    "message": "success",
+                    "data": dict(self.credential_acquire_override),
+                }
+            items: list[dict[str, Any]] = []
+            for name in payload.get("names", []):
+                entry = self.credentials.get(name)
+                if entry is None:
+                    return 404, {"code": "COMMON_NOT_FOUND", "message": f"凭证不存在：{name}"}
+                items.append({
+                    "name": name,
+                    "credential_id": entry.get("credential_id", 1),
+                    "target_system": entry.get("target_system", "example-system"),
+                    "version": entry.get("version", 1),
+                    "value": entry.get("value", ""),
+                })
+            return 200, {"code": "OK", "message": "success", "data": {"credentials": items}}
         return 404, {"code": "COMMON_NOT_FOUND", "message": f"未知路径 {path}"}
 
     # ---------- 断言辅助 ----------

@@ -27,6 +27,7 @@ from typing import Any
 
 from .client import AgentAPIError, AgentAuthError, AgentClient, ClaimedTask
 from .config import AgentConfig
+from .credentials import CredentialAcquisitionError, resolve_credential_env
 from .external import run_external_workflow
 from .handlers import TaskOutcome, get_handler
 from .spool import LogSpool
@@ -80,20 +81,41 @@ def execute_task(config: AgentConfig, client: AgentClient, task: ClaimedTask) ->
 
     外部工作流映射来自 `config.external_workflows`（随 `AgentConfig` 传入 worker 子进程），
     因此单进程与多 worker 两条路径共用本函数即可同时生效。
+    若该 workflow 同时配置了凭证绑定（`config.credential_bindings`），执行外部命令前按当前
+    `config.run_id` 获取一次目标凭证（进程内缓存），并只把 `DGP_CRED_*` 注入外部子进程——
+    凭证值不进 payload/argv/日志/结果；获取失败转为受控失败结果（只含凭证名/错误码）。
     异常转失败结果，不让 worker 进程崩掉；外部路径的异常详情不外泄（可能含命令参数/路径）。
     """
     workflow_code = str(task.payload.get("workflow_code") or config.workflow_code)
     external_argv = config.external_workflows.get(workflow_code)
+    credential_bindings = getattr(config, "credential_bindings", None) or {}
+    bindings = credential_bindings.get(workflow_code) if external_argv is not None else None
     started = time.time()
     try:
         if external_argv is not None:
-            outcome = run_external_workflow(
-                workflow_code,
-                external_argv,
-                task.payload,
-                timeout_seconds=config.external_timeout_seconds,
-                max_output_bytes=config.external_max_output_bytes,
-            )
+            extra_env: dict[str, str] | None = None
+            credential_error: CredentialAcquisitionError | None = None
+            if bindings:
+                try:
+                    extra_env = resolve_credential_env(config, client, workflow_code)
+                except CredentialAcquisitionError as error:
+                    credential_error = error
+            if credential_error is not None:
+                # 受控失败：error_message 只含凭证名（映射标签）与错误码，不含值/run 名称/后端原文。
+                outcome = TaskOutcome(success=False, error_message=str(credential_error))
+                logger.error(
+                    "外部工作流凭证获取失败（workflow_code=%s, task_id=%s, error_code=%s）",
+                    workflow_code, task.task_id, credential_error.code,
+                )
+            else:
+                outcome = run_external_workflow(
+                    workflow_code,
+                    external_argv,
+                    task.payload,
+                    timeout_seconds=config.external_timeout_seconds,
+                    max_output_bytes=config.external_max_output_bytes,
+                    extra_env=extra_env,
+                )
         else:
             outcome = get_handler(workflow_code)(task.payload)
     except Exception as error:  # noqa: BLE001 —— 处理器异常必须转成失败结果并上报

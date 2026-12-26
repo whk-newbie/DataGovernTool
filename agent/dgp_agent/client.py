@@ -244,6 +244,44 @@ class AgentClient:
             raise AgentAPIError("AGENT_INVALID_PAYLOAD", "工作流注册请求体必须是 JSON 对象")
         return self._request("POST", "/workflows/register", payload)
 
+    def acquire_credentials(
+        self,
+        run_id: int,
+        workflow_code: str,
+        names: list[str] | tuple[str, ...],
+        purpose: str = "",
+    ) -> dict[str, str]:
+        """获取当前 run 的目标系统凭证（POST /agent/v1/credentials:acquire）。
+
+        请求体只含 `run_id`/`workflow_code`/`purpose`/`names`（不携带 agent_id/tenant_id，
+        身份与租户由 Agent 凭证解析）。响应 `data.credentials` 解析为 `name -> value`；
+        明文 value 只返回给调用方，本方法不打印、不记录、不写日志、不落盘、不做本地缓存。
+
+        异常沿用机器面语义：401/403 抛 `AgentAuthError`，其余业务错误（如开关关闭 503、
+        run 不存在/已终态、凭证不存在/已吊销）抛 `AgentAPIError`；响应结构不符合协议时抛
+        受控的 `AgentAPIError`（消息不回显任何响应内容）。
+        """
+        payload: dict[str, Any] = {
+            "run_id": int(run_id),
+            "workflow_code": str(workflow_code),
+            "purpose": str(purpose),
+            "names": [str(name) for name in names],
+        }
+        data = self._request("POST", "/credentials:acquire", payload)
+        raw_credentials = data.get("credentials")
+        if not isinstance(raw_credentials, list):
+            raise AgentAPIError("AGENT_INVALID_CREDENTIAL_RESPONSE", "凭证获取响应不符合协议")
+        result: dict[str, str] = {}
+        for item in raw_credentials:
+            if not isinstance(item, dict):
+                raise AgentAPIError("AGENT_INVALID_CREDENTIAL_RESPONSE", "凭证获取响应不符合协议")
+            name = item.get("name")
+            value = item.get("value")
+            if not isinstance(name, str) or not name or not isinstance(value, str):
+                raise AgentAPIError("AGENT_INVALID_CREDENTIAL_RESPONSE", "凭证获取响应不符合协议")
+            result[name] = value
+        return result
+
     def claim_task(self, run_id: int, capture_batch_id: int, workflow_code: str) -> ClaimedTask | None:
         """领取 1 条任务；队列为空时后端返回 `task=null`（14 §4.4）。"""
         data = self._request(

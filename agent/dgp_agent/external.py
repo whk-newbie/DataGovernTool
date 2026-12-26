@@ -17,8 +17,13 @@
         "logs": [{"level": str, "message": str, "metadata": object}]}`；
     - 非零退出、超时、非法 JSON、stdout 超限 → 任务失败（受控错误描述），绝不抛出到 worker。
 
+环境变量注入（可选，运行时目标凭证）：
+    - `run_external_workflow(..., extra_env=...)` 把额外环境变量与继承环境合并后只传给子进程；
+      桥自身不会把 `extra_env` 的值写入 argv、stdout、stderr、日志或错误消息，`shell=False` 保持不变。
+
 安全边界（平台日志/错误消息中**不得**出现）：
     - 任务 payload、子进程 stdout 原文、raw stderr、命令参数（可能含凭据/地址）；
+    - 注入子进程的环境变量值（凭证值）；`extra_env` 非法时只返回受控描述、不拼接/回显内容；
     - stderr 仅在本地被读取丢弃（不保存、不转发），日志只包含外部命令自己声明且通过基本结构
       校验的 `logs` 字段；
     - 任何失败路径都只返回受控错误描述，不拼接异常详情（异常详情可能带命令路径/参数）。
@@ -30,11 +35,12 @@ import json
 import logging
 import math
 import os
+import re
 import signal
 import subprocess
 import threading
 import time
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 from .handlers import TaskOutcome
 
@@ -51,12 +57,14 @@ ERROR_TIMEOUT = "外部工作流执行超时"
 ERROR_OUTPUT_LIMIT = "外部工作流输出超过大小上限"
 ERROR_INVALID_OUTPUT = "外部工作流输出不是合法的单个 JSON 对象"
 ERROR_INVALID_FIELD = "外部工作流输出字段不符合协议"
+ERROR_INVALID_ENV = "外部工作流环境变量配置非法"
 ERROR_UNEXPECTED = "外部工作流执行异常"
 
 # 单次读取块大小（stdout/stderr 都按块读取，避免一次性把大输出读进内存）。
 _CHUNK_SIZE = 64 * 1024
 # 主循环轮询间隔（秒）：同时等待"输出超限"事件，保证超限时能及时终止子进程。
 _POLL_INTERVAL = 0.05
+_ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 class ExternalWorkflowConfigError(ValueError):
@@ -151,6 +159,26 @@ def validate_external_max_output_bytes(value: Any) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         raise ExternalWorkflowConfigError("DGP_AGENT_EXTERNAL_MAX_OUTPUT_BYTES 必须是正整数（字节）")
     return value
+
+
+def _build_child_env(extra_env: Any) -> dict[str, str] | None:
+    """把 `extra_env` 与当前进程环境合并为子进程环境（`None` 表示沿用继承环境）。
+
+    只接受合法环境变量名与字符串值（不含 NUL）；非法配置抛 `ExternalWorkflowConfigError`，
+    错误消息不包含任何键/值（可能含凭证）。
+    """
+    if extra_env is None:
+        return None
+    if not isinstance(extra_env, Mapping):
+        raise ExternalWorkflowConfigError("外部工作流 extra_env 必须是字符串映射")
+    merged = dict(os.environ)
+    for key, value in extra_env.items():
+        if not isinstance(key, str) or not _ENV_KEY_RE.fullmatch(key):
+            raise ExternalWorkflowConfigError("外部工作流 extra_env 的环境变量名不合法")
+        if not isinstance(value, str) or "\x00" in value:
+            raise ExternalWorkflowConfigError("外部工作流 extra_env 的环境变量值不合法")
+        merged[key] = value
+    return merged
 
 
 # ---------- 子进程 I/O（有界读取；不转发原文） ----------
@@ -331,8 +359,12 @@ def run_external_workflow(
     *,
     timeout_seconds: float,
     max_output_bytes: int,
+    extra_env: Mapping[str, str] | None = None,
 ) -> TaskOutcome:
-    """执行一个外部工作流命令并返回 `TaskOutcome`；任何异常都转成受控失败结果，绝不外抛。"""
+    """执行一个外部工作流命令并返回 `TaskOutcome`；任何异常都转成受控失败结果，绝不外抛。
+
+    `extra_env`（可选）与继承环境合并后**只注入子进程**，不写入 argv/stdout/logs/错误消息。
+    """
     try:
         return _execute_external_workflow(
             workflow_code,
@@ -340,6 +372,7 @@ def run_external_workflow(
             payload,
             timeout_seconds=timeout_seconds,
             max_output_bytes=max_output_bytes,
+            extra_env=extra_env,
         )
     except Exception:  # noqa: BLE001 —— 外部路径绝不能让 worker 崩溃，也不能泄漏异常详情
         logger.error("外部工作流执行异常（workflow_code=%s）", workflow_code)
@@ -353,6 +386,7 @@ def _execute_external_workflow(
     *,
     timeout_seconds: float,
     max_output_bytes: int,
+    extra_env: Mapping[str, str] | None = None,
 ) -> TaskOutcome:
     # 防御性复核：即使配置被直接构造/篡改，也不以非绝对路径或非法参数启动子进程。
     argv_list = list(argv or [])
@@ -369,6 +403,13 @@ def _execute_external_workflow(
         return _failure(ERROR_CONFIG_INVALID)
 
     try:
+        child_env = _build_child_env(extra_env)
+    except ExternalWorkflowConfigError:
+        # 不回显 extra_env 的键值（可能含凭证）。
+        logger.error("外部工作流环境变量配置非法（workflow_code=%s）", workflow_code)
+        return _failure(ERROR_INVALID_ENV)
+
+    try:
         payload_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     except (TypeError, ValueError):
         # 序列化失败详情可能包含 payload 内容，禁止回显。
@@ -383,6 +424,7 @@ def _execute_external_workflow(
             shell=False,
             close_fds=True,
             start_new_session=(os.name == "posix"),
+            env=child_env,
         )
     except (OSError, ValueError):
         # 异常文本可能包含命令路径/参数，禁止回显。
