@@ -141,8 +141,17 @@ func run(configPath string) error {
 	// 依赖 Postgres；不可用时 handler 保持 nil，对应路由不注册（fail-closed）。
 	var credentialHandler *handler.CredentialHandler
 	if postgres != nil && postgres.Pool != nil {
+		credentialRepo := repository.NewCredentialRepository()
 		credentialHandler = handler.NewCredentialHandler(service.NewCredentialService(
-			postgres.Pool, repository.NewCredentialRepository(), auditService, log, resolver))
+			postgres.Pool, credentialRepo, auditService, log, resolver))
+		// Agent 运行时目标凭证取用（20 §七、task-12）：即使开关关闭也装配服务，
+		// 让端点明确返回 503（而不是因 handler 缺失变成 404）；开关默认 false。
+		// 与凭证管理共享同一个 Resolver（env:/file:///vault://）与同步审计服务。
+		if agentHandler != nil {
+			agentHandler.SetCredentialService(service.NewAgentCredentialService(
+				postgres.Pool, credentialRepo, repository.NewTaskRepository(), auditService, log,
+				resolver, cfg.Auth.Agent.AllowCredentialAcquisition))
+		}
 	}
 
 	// 导出审批（20 §4.2）：同上，依赖 Postgres。

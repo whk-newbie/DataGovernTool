@@ -44,6 +44,9 @@ func TestLoadExampleConfig(t *testing.T) {
 	if cfg.Vault.Timeout != 5*time.Second {
 		t.Errorf("vault.timeout 默认应为 5s，实际 %s", cfg.Vault.Timeout)
 	}
+	if cfg.Auth.Agent.AllowCredentialAcquisition {
+		t.Error("示例配置的 allow_credential_acquisition 默认必须为 false（敏感开关 fail-closed）")
+	}
 }
 
 // TestVaultDefaults 验证 Vault 缺省值：timeout=5s；仅配置地址时 token_ref 缺省 env:DGP_VAULT_TOKEN。
@@ -266,6 +269,34 @@ func TestAgentCAEnvOverrides(t *testing.T) {
 	}
 	if !cfg.Auth.Agent.MTLSEnabled {
 		t.Fatal("mtls_enabled 环境变量未生效")
+	}
+}
+
+// TestAgentCredentialAcquisitionConfig 校验目标凭证取用开关默认关闭且可由环境变量开启（task-12）。
+func TestAgentCredentialAcquisitionConfig(t *testing.T) {
+	// 未配置时默认 false（fail-closed）。
+	defaultCfg, err := Load(writeConfig(t))
+	if err != nil {
+		t.Fatalf("Load 失败: %v", err)
+	}
+	if defaultCfg.Auth.Agent.AllowCredentialAcquisition {
+		t.Fatal("auth.agent.allow_credential_acquisition 默认必须为 false")
+	}
+
+	// DGP_AUTH_AGENT_ALLOW_CREDENTIAL_ACQUISITION 自动映射到新字段。
+	t.Setenv("DGP_AUTH_AGENT_ALLOW_CREDENTIAL_ACQUISITION", "true")
+	enabledCfg, err := Load(writeConfig(t))
+	if err != nil {
+		t.Fatalf("Load 失败: %v", err)
+	}
+	if !enabledCfg.Auth.Agent.AllowCredentialAcquisition {
+		t.Fatal("DGP_AUTH_AGENT_ALLOW_CREDENTIAL_ACQUISITION=true 未生效")
+	}
+
+	// 非法布尔值启动即报错（避免误配时静默回退到默认值）。
+	t.Setenv("DGP_AUTH_AGENT_ALLOW_CREDENTIAL_ACQUISITION", "not-a-bool")
+	if _, err := Load(writeConfig(t)); err == nil {
+		t.Fatal("非法布尔值应导致配置加载失败")
 	}
 }
 

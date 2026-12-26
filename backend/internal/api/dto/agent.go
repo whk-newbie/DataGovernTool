@@ -59,6 +59,38 @@ type AgentRenewCertificateResponse struct {
 	CertNotAfter     time.Time `json:"cert_not_after"`
 }
 
+// AgentCredentialAcquireRequest 是 POST /agent/v1/credentials:acquire 请求体（20 §七）。
+//
+// 安全约定：
+//   - 不含 agent_id/tenant_id：身份与租户一律取自机器面凭证解析结果（16 §3.2 S-3），
+//     请求体自报的 agent_id/tenant_id 会被忽略；
+//   - 请求只携带凭证名（引用标签），不携带也不回显任何明文值；
+//   - 字段校验在服务层完成（错误信息不回显用户输入），这里不加绑定标签，
+//     避免底层 JSON 错误消息回显请求内容。
+type AgentCredentialAcquireRequest struct {
+	RunID        int64    `json:"run_id"`
+	WorkflowCode string   `json:"workflow_code"`
+	Purpose      string   `json:"purpose"`
+	Names        []string `json:"names"`
+}
+
+// AgentCredentialAcquireItem 是单个成功取用的凭证。
+//
+// 注意：Value 是解析后的明文，**只允许出现在本次 HTTP 响应中**，
+// 绝不写入日志、审计、错误消息或数据库。
+type AgentCredentialAcquireItem struct {
+	Name         string `json:"name"`
+	CredentialID int64  `json:"credential_id"`
+	TargetSystem string `json:"target_system"`
+	Version      int    `json:"version"`
+	Value        string `json:"value"`
+}
+
+// AgentCredentialAcquireResponse 是目标凭证取用响应（顺序与请求 names 一致）。
+type AgentCredentialAcquireResponse struct {
+	Credentials []AgentCredentialAcquireItem `json:"credentials"`
+}
+
 // ClaimTaskRequest 是 POST /agent/v1/tasks:claim 请求体（14 §4.4）。
 //
 // 注意：不含 agent_id —— 身份以凭证为准（16 §3.2 S-3）。

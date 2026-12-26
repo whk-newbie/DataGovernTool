@@ -6,11 +6,14 @@
 // 与 16 号机器身份的边界：16 号的 agent 证书/Token 是「Agent↔Backend」身份，由 AgentAuthService
 // 管理；本服务管理「Agent/平台↔目标系统」的凭证，两者独立存储、独立审计，不互相替代。
 //
-// 本任务边界：
-//   - **不把凭证注入 Agent 运行时**（需要另行设计/联调：由 Agent 侧按引用解析并注入运行环境）；
+// 边界与邻接能力：
+//   - 本服务只负责**登记与生命周期管理**（不把明文返回给任何调用方）；
+//     Agent 运行时取用由 AgentCredentialService 提供（POST /agent/v1/credentials:acquire），
+//     该服务校验 run 归属/租户/凭证状态后用同一 Resolver 取值，并同步写 credential.use 审计；
 //   - 引用解析支持 env: / file:// / vault://（Vault KV v2，由 main 统一构造的 Resolver 提供）；
-//     但**不实现 credential.use 取用审计**（缺少 Agent 消费协议，另行设计）；
-//   - 登记/修改/轮换只保存引用，解析后的值不进入 DB、响应、审计或日志。
+//     取用服务与凭证服务共享同一个 Resolver，且都强制 AllowLiteral=false；
+//   - 登记/修改/轮换只保存引用，解析后的值不进入 DB、响应、审计或日志（取用响应的 value 除外，
+//     仅通过机器面响应下发给已认证的当前 Agent，绝不落库/日志/审计）。
 //
 // 审计：登记/修改元数据/轮换/吊销都写 credential.* 审计（只含引用与元数据，绝不含解析后的值）。
 package service

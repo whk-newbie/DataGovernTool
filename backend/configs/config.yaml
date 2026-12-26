@@ -71,6 +71,13 @@ auth:
     # mTLS 启用后是否仍允许仅 token 认证：默认 false（fail-closed）；过渡期可临时开启。
     # 演示栈用 token，故这里允许回退；生产置 false（mTLS 主方案，无证书即拒）。
     allow_token_fallback: true
+    # ⚠️ 高危敏感开关：允许 Agent 运行时通过 POST /agent/v1/credentials:acquire 取用
+    # 目标系统凭证明文（20 §七）。默认 false（fail-closed：端点返回 503 且不解析任何凭证）。
+    # 开启后 Agent 可读取当前租户 active 凭证的解析值（明文只出现在响应 value 中，
+    # 不落库/日志/审计；每次成功取用同步写 credential.use 审计）。
+    # 生产环境开启本开关时必须同时启用 mTLS（mtls_enabled=true、allow_token_fallback=false），
+    # 并确保 /agent/v1/* 仅内网可达；不要与不受信网络/弱 token 一起暴露。
+    allow_credential_acquisition: false
     # 受信前置（nginx/ingress）终止 TLS 时透传 X-Agent-Cert-Fingerprint；进程内终止 TLS 时保持 false。
     trusted_proxy_header: false
     token_ttl: 2160h # 90 天（16 §4.2）

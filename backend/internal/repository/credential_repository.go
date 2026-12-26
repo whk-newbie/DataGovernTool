@@ -212,6 +212,17 @@ func (r *CredentialRepository) Find(ctx context.Context, tx pgx.Tx, tenantID, cr
 	return scanCredential(tx.QueryRow(ctx, query, credentialID, tenantID))
 }
 
+// FindByName 按名称精确查询当前租户的凭证（跨租户不可见 → ErrNotFound）。
+//
+// 用途：Agent 运行时按凭证名取用目标凭证（POST /agent/v1/credentials:acquire）。
+// 显式带 tenant_id 条件（与 RLS 双重保险）；调用方仍需校验 status=active。
+func (r *CredentialRepository) FindByName(ctx context.Context, tx pgx.Tx, tenantID int64, name string) (*Credential, error) {
+	const query = `SELECT ` + credentialColumns + `
+		FROM target_credentials
+		WHERE tenant_id = $1 AND name = $2`
+	return scanCredential(tx.QueryRow(ctx, query, tenantID, name))
+}
+
 // ListVersions 列出一个凭证的全部版本（新版本在前；含已退役版本，供审计追溯）。
 func (r *CredentialRepository) ListVersions(ctx context.Context, tx pgx.Tx, tenantID, credentialID int64) ([]CredentialVersion, error) {
 	const query = `SELECT ` + credentialVersionColumns + `

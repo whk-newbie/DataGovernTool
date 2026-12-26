@@ -153,9 +153,15 @@ type AgentAuthConfig struct {
 	// AllowTokenFallback：mTLS 启用后是否仍允许仅 token 认证（默认 false，fail-closed）。
 	AllowTokenFallback bool `yaml:"allow_token_fallback"`
 	// TrustedProxyHeader：允许受信前置透传 `X-Agent-Cert-Fingerprint`（前置终止 TLS 时使用）。
-	TrustedProxyHeader bool          `yaml:"trusted_proxy_header"`
-	TokenTTL           time.Duration `yaml:"token_ttl"`
-	EnrollmentTTL      time.Duration `yaml:"enrollment_ttl"`
+	TrustedProxyHeader bool `yaml:"trusted_proxy_header"`
+	// AllowCredentialAcquisition 是否允许 Agent 运行时通过
+	// POST /agent/v1/credentials:acquire 取用目标系统凭证明文（20 §七）。
+	// 默认 false（fail-closed，端点返回 503 且不解析任何凭证）；该开关高度敏感：
+	// 开启后 Agent 可读取当前租户 active 凭证的解析值；生产环境必须配合 mTLS
+	// （mtls_enabled=true 且 allow_token_fallback=false）并限制机器面仅内网可达。
+	AllowCredentialAcquisition bool          `yaml:"allow_credential_acquisition"`
+	TokenTTL                   time.Duration `yaml:"token_ttl"`
+	EnrollmentTTL              time.Duration `yaml:"enrollment_ttl"`
 }
 
 // MTLSConfig 组装机器面 TLS 监听配置（16 §4.1）。

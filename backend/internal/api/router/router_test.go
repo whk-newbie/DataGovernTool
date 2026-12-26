@@ -199,6 +199,8 @@ func TestAgentMachineRoutesRegistered(t *testing.T) {
 	}{
 		{http.MethodPost, "/agent/v1/register"},
 		{http.MethodPost, "/agent/v1/certificate/renew"},
+		// 目标凭证取用（20 §七、task-12）：位于 active 机器面路由组；默认开关关闭时也应已注册（503 而非 404）。
+		{http.MethodPost, "/agent/v1/credentials:acquire"},
 		// 工作流注册（06 §十六、16 §3.3）：位于 active 机器面路由组（已注册/非吊销/非 offline）。
 		{http.MethodPost, "/agent/v1/workflows/register"},
 	}

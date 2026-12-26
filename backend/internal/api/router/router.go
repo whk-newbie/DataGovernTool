@@ -373,6 +373,9 @@ func New(opts Options) *gin.Engine {
 		active := agentSecured.Group("", middleware.RequireAgentNotRevoked(), middleware.RequireAgentActive())
 		active.POST("/tasks:claim", opts.AgentHandler.Claim)
 		active.POST("/capture-results", opts.AgentHandler.SubmitResult)
+		// 目标凭证取用（20 §七、task-12）：Agent 已注册、非吊销、非 offline；身份/租户取自
+		// 机器面凭证；默认关闭（503），开启后每次成功取用同步写 credential.use 审计。
+		active.POST("/credentials:acquire", opts.AgentHandler.AcquireCredentials)
 		// 工作流注册与契约上报（06 §2.2-2.3/§十六、16 §3.3）：Agent 已注册、非吊销、
 		// 非 offline；身份取自凭证，契约走既有生命周期，工作流版本/绑定同事务落库。
 		active.POST("/workflows/register", opts.AgentHandler.RegisterWorkflow)
