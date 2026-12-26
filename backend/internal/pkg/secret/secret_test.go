@@ -72,3 +72,50 @@ func TestResolveErrorMessage(t *testing.T) {
 		t.Fatalf("错误信息应包含变量名，实际: %v", err)
 	}
 }
+
+// TestCheckNeverReturnsValue 验证可用性检查只返回布尔与原因，绝不回显密钥值。
+func TestCheckNeverReturnsValue(t *testing.T) {
+	const secretValue = "TOP-SECRET-VALUE-9f3a"
+	t.Setenv("DGP_CHECK_SECRET", secretValue)
+
+	ok, reason := (Resolver{}).Check("env:DGP_CHECK_SECRET")
+	if !ok || reason != "" {
+		t.Fatalf("已设置的 env 引用应可解析，实际 ok=%v reason=%q", ok, reason)
+	}
+	if strings.Contains(reason, secretValue) {
+		t.Fatalf("检查结果不得包含密钥值，实际 reason=%q", reason)
+	}
+
+	t.Setenv("DGP_EMPTY_SECRET", "")
+	ok, reason = (Resolver{}).Check("env:DGP_EMPTY_SECRET")
+	if ok {
+		t.Fatal("空环境变量不应视为可解析")
+	}
+	if !strings.Contains(reason, "DGP_EMPTY_SECRET") {
+		t.Fatalf("失败原因应指出引用名，实际 %q", reason)
+	}
+	if strings.Contains(reason, secretValue) {
+		t.Fatalf("失败原因不得包含密钥值，实际 %q", reason)
+	}
+}
+
+// TestCheckFileAndVault 验证 file:// 可用性与 vault:// 未接入时的诚实失败。
+func TestCheckFileAndVault(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "secret")
+	if err := os.WriteFile(path, []byte("file-secret-value\n"), 0o600); err != nil {
+		t.Fatalf("写入测试密钥失败: %v", err)
+	}
+	if ok, reason := (Resolver{}).Check("file://" + path); !ok || reason != "" {
+		t.Fatalf("已存在的 file:// 引用应可解析，实际 ok=%v reason=%q", ok, reason)
+	}
+	if ok, reason := (Resolver{}).Check("file:///not/exist/secret"); ok || reason == "" {
+		t.Fatalf("不存在的 file:// 引用应不可解析，实际 ok=%v reason=%q", ok, reason)
+	}
+	ok, reason := (Resolver{}).Check("vault://secret/target#password")
+	if ok {
+		t.Fatal("vault:// 尚未接入，不应报告可解析")
+	}
+	if !strings.Contains(reason, "Vault") || !strings.Contains(reason, "尚未接入") {
+		t.Fatalf("vault:// 失败原因应说明未接入，实际 %q", reason)
+	}
+}

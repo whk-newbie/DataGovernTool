@@ -57,7 +57,9 @@ func TestNewRegistersRoutesWithoutPanic(t *testing.T) {
 		TaskHandler:      handler.NewTaskHandler(nil, nil),
 		BatchHandler:     handler.NewBatchHandler(nil),
 		SystemHandler:    handler.NewSystemHandler(nil),
-		StreamHandler:    handler.NewStreamHandler(nil, nil),
+		// 目标系统凭证（20 §七、25 §3.6；迁移 000027）
+		CredentialHandler: handler.NewCredentialHandler(nil),
+		StreamHandler:     handler.NewStreamHandler(nil, nil),
 		// 资产与契约路由同样按"处理器非空才注册"fail-closed 装配，这里显式提供以覆盖注册断言。
 		AssetHandler: handler.NewAssetHandler(nil),
 		// 下发模板 CRUD（08 §六）
@@ -86,6 +88,12 @@ func TestNewRegistersRoutesWithoutPanic(t *testing.T) {
 		"/api/v1/system/orgs",
 		"/api/v1/system/dicts",
 		"/api/v1/system/dicts/1/entries",
+		// 目标系统凭证管理（20 §七、25 §3.6）：列表/详情/轮换/吊销/引用检查
+		"/api/v1/system/credentials",
+		"/api/v1/system/credentials/1",
+		"/api/v1/system/credentials/1/rotate",
+		"/api/v1/system/credentials/1/revoke",
+		"/api/v1/system/credential-refs/check",
 		"/api/v1/qc/templates",
 		"/api/v1/qc/runs",
 		// 资产与契约（19 §二）：资产列表/详情、跨资产契约列表（审批页待审清单）、单契约详情

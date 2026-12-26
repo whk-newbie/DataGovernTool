@@ -75,3 +75,15 @@ func (r Resolver) Resolve(ref string) (string, error) {
 		return "", fmt.Errorf("密钥引用 %q 未使用受支持的前缀（env: / file://），且当前环境不允许字面量密钥", ref)
 	}
 }
+
+// Check 仅判断引用当前是否可解析，返回（是否可解析, 失败原因）。
+//
+// 安全约定：**绝不返回密钥值**。凭证管理的「引用可用性检查」只需回答"能否解析"，
+// 调用方（凭证服务）据此给出提示；明文只在真正使用凭证时由 Resolve 交给调用方，
+// 不进入响应、日志或审计。失败原因来自 Resolve 的错误信息（只含引用名/路径，不含密钥值）。
+func (r Resolver) Check(ref string) (bool, string) {
+	if _, err := r.Resolve(ref); err != nil {
+		return false, err.Error()
+	}
+	return true, ""
+}

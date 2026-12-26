@@ -75,6 +75,18 @@ export const layoutChildren: RouteRecordRaw[] = [
     },
   },
   {
+    // 目标系统凭证（20 §七、25 §3.6）：只登记 secret 引用、不显示明文；权限 setting:manage。
+    path: '/system/credentials',
+    name: 'SystemCredentials',
+    component: () => import('@/views/System/Credentials.vue'),
+    meta: {
+      title: '凭证管理',
+      icon: 'Lock',
+      menuGroup: 'Agent 与系统',
+      permission: 'setting:manage',
+    },
+  },
+  {
     path: '/system/audit',
     name: 'SystemAudit',
     component: () => import('@/views/System/Audit.vue'),
