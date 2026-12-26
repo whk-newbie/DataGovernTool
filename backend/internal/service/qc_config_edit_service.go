@@ -48,12 +48,16 @@ type QcConfigEditService struct {
 	// changes 复用既有对象变更日志（11 §4.5）：谁把规则组从 1 条改成 3 条也要可追溯。
 	changes *QcConfigService
 	log     *slog.Logger
+	// pendingApprovals 检查待审的规则变更申请（待审期间禁止编辑/删除规则草稿，
+	// 保证审批人审的内容与最终发布的内容一致）。
+	pendingApprovals pendingRuleChangeLookup
 }
 
 // NewQcConfigEditService 构造服务。
 func NewQcConfigEditService(pool *pgxpool.Pool, configRepo *repository.QcConfigRepository,
 	changes *QcConfigService, log *slog.Logger) *QcConfigEditService {
-	return &QcConfigEditService{pool: pool, config: configRepo, changes: changes, log: log}
+	return &QcConfigEditService{pool: pool, config: configRepo, changes: changes, log: log,
+		pendingApprovals: repository.NewQcRuleChangeRequestRepository()}
 }
 
 // CreateRuleInput 是新建规则入参。
@@ -192,6 +196,10 @@ func (s *QcConfigEditService) UpdateRule(ctx context.Context, input UpdateRuleIn
 			return apperr.Newf(apperr.CodeCommonConflict,
 				"已发布/停用版本不可编辑（当前 %s）：请基于新版本修改（21 §二 C-1）", before.Status)
 		}
+		// 待审期间禁止编辑：保证审批内容与最终发布内容一致（审查发现的治理漏洞修复）。
+		if err := ensureNoPendingRuleChange(ctx, tx, s.pendingApprovals, input.TenantID, before.ID); err != nil {
+			return err
+		}
 		item, err := s.config.UpdateRuleDraft(ctx, tx, input.RuleVersionID, repository.QcRuleDraft{
 			TenantID: input.TenantID, RuleName: input.RuleName, RuleType: ruleType,
 			TargetFieldCode: input.TargetFieldCode, RuleConfig: input.RuleConfig,
@@ -217,6 +225,10 @@ func (s *QcConfigEditService) DeleteRule(ctx context.Context, tenantID, ruleVers
 		func(tx pgx.Tx) (string, string, error) {
 			view, err := s.config.FindRuleVersion(ctx, tx, tenantID, ruleVersionID)
 			if err != nil {
+				return "", "", err
+			}
+			// 待审期间禁止删除：申请单引用该规则版本，删除会让审批失去对象（治理约束）。
+			if err := ensureNoPendingRuleChange(ctx, tx, s.pendingApprovals, tenantID, ruleVersionID); err != nil {
 				return "", "", err
 			}
 			return view.RuleCode, view.RuleName, nil
@@ -807,6 +819,10 @@ func (s *QcConfigEditService) deleteDraft(ctx context.Context, tenantID, version
 	if err != nil {
 		if errors.Is(err, repository.ErrNotFound) {
 			return apperr.Newf(apperr.CodeCommonNotFound, "%s不存在或非草稿状态（仅草稿可删除）", label)
+		}
+		// 业务冲突（如"存在待审变更申请，不可删除"）原样返回，避免被包装成 500 内部错误。
+		if code := apperr.CodeOf(err); code != apperr.CodeCommonInternal && code != "" {
+			return err
 		}
 		return apperr.Wrap(apperr.CodeCommonInternal, "删除"+label+"失败", err)
 	}

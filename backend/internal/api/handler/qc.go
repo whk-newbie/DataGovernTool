@@ -28,6 +28,8 @@ type QcHandler struct {
 	qcEdit *service.QcConfigEditService
 	// scenes 提供场景菜单查询（workflow 上报 → 按租户+权限展示，25 §三）。
 	scenes *service.SceneMenuService
+	// ruleApprovals 提供规则变更审批（000026；approval.qc_rule_change.required）。
+	ruleApprovals *service.QcRuleApprovalService
 }
 
 // SetSceneMenuService 注入场景菜单服务（避免改动既有构造函数签名）。
@@ -43,6 +45,18 @@ func NewQcHandler(qc *service.QcRunService, config *service.QcConfigService,
 
 // SetQcEdit 注入质控配置写路径服务（装配顺序解耦：其构造依赖 config 服务）。
 func (h *QcHandler) SetQcEdit(edit *service.QcConfigEditService) { h.qcEdit = edit }
+
+// SetRuleApprovals 注入规则变更审批服务（000026；装配顺序解耦）。
+func (h *QcHandler) SetRuleApprovals(approvals *service.QcRuleApprovalService) {
+	h.ruleApprovals = approvals
+}
+
+// SetSettings 注入平台配置服务（规则变更审批策略的读取入口：QcVersionService.PublishRule 据此拦截直接发布）。
+func (h *QcHandler) SetSettings(settings *service.SettingService) {
+	if h.versions != nil {
+		h.versions.SetSettings(settings)
+	}
+}
 
 // RunQc 处理 POST /api/v1/qc/runs（正式运行或沙盒试跑）。
 func (h *QcHandler) RunQc(c *gin.Context) {

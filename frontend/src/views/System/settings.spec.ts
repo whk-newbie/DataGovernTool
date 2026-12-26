@@ -122,5 +122,14 @@ describe('策略摘要', () => {
     })
     expect(summary).toContain('契约变更免审批')
     expect(summary).toContain('导出可选脱敏')
+    expect(summary).toContain('规则变更免审批')
+    const ruleApprovalOn = policySummary({
+      approval_export_required: true,
+      approval_contract_change_required: false,
+      approval_qc_rule_change_required: true,
+      masking_export_enabled: true,
+      masking_export_default_policy: 'mask_confidential',
+    })
+    expect(ruleApprovalOn).toContain('规则变更需审批')
   })
 })

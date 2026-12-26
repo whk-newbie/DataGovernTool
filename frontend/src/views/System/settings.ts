@@ -110,7 +110,7 @@ export function riskHint(key: string, next: boolean | string): string {
     return '默认策略设为"不脱敏"：导出默认以明文生成（含机密/绝密字段），请确认合规授权。'
   }
   if (key === 'approval.qc_rule_change.required' && next === true) {
-    return '开启后：质控规则发布需先提交变更申请并获批（该审批链路随本项开启而生效）。'
+    return '开启后：质控规则发布需先提交变更申请，在「规则变更审批」页由其他具备 qc_rule:publish 权限的用户审批通过后自动发布；提交人不能审批自己的申请。'
   }
   return ''
 }
@@ -119,12 +119,17 @@ export function riskHint(key: string, next: boolean | string): string {
 export function policySummary(policies: {
   approval_export_required: boolean
   approval_contract_change_required: boolean
+  /** 规则变更是否需要审批（approval.qc_rule_change.required；旧调用方可省略）。 */
+  approval_qc_rule_change_required?: boolean
   masking_export_enabled: boolean
   masking_export_default_policy: string
 }): string {
   const parts = [
     policies.approval_export_required ? '数据导出需审批' : '数据导出免审批（提交即通过）',
     policies.approval_contract_change_required ? '契约变更需审批' : '契约变更免审批（自动通过）',
+    policies.approval_qc_rule_change_required
+      ? '规则变更需审批（提交申请，获批后自动发布）'
+      : '规则变更免审批（可直接发布）',
     policies.masking_export_enabled
       ? `导出可选脱敏（默认${maskPolicyLabel(policies.masking_export_default_policy)}）`
       : '导出不脱敏',
