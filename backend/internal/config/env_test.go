@@ -165,6 +165,8 @@ func TestEnvNames(t *testing.T) {
 		"DGP_VAULT_TIMEOUT",
 		"DGP_VAULT_CA_CERT_PATH",
 		"DGP_VAULT_INSECURE_SKIP_VERIFY",
+		// Agent 目标凭证取用开关（task-12）：默认关闭，环境变量自动映射。
+		"DGP_AUTH_AGENT_ALLOW_CREDENTIAL_ACQUISITION",
 	} {
 		if _, ok := index[want]; !ok {
 			t.Errorf("缺少环境变量名：%s", want)

@@ -4,6 +4,7 @@
 //
 //	POST /agent/v1/register                        引导接口（enrollment_token，无凭证）
 //	POST /agent/v1/certificate/renew               证书续期（当前客户端证书认证；提交新 CSR）
+//	POST /agent/v1/credentials:acquire             取用目标系统凭证（默认关闭；同步写 credential.use 审计）
 //	POST /agent/v1/tasks:claim                     领取任务（每次 1 条）
 //	POST /agent/v1/capture-results                 提交结果（租约校验 + 幂等）
 //	POST /agent/v1/runs/{run_id}/accept|reject     接受/拒绝 run
@@ -35,6 +36,8 @@ type AgentHandler struct {
 	scenes *service.SceneMenuService
 	// workflows 处理工作流注册与契约上报（06 §十六；SetWorkflowService 注入，未注入时返回 503）。
 	workflows *service.WorkflowService
+	// credentials 处理 Agent 运行时目标凭证取用（20 §七；SetCredentialService 注入，未注入/开关关闭时返回 503）。
+	credentials *service.AgentCredentialService
 }
 
 // NewAgentHandler 构造处理器。
@@ -46,6 +49,11 @@ func NewAgentHandler(auth *service.AgentAuthService, tasks *service.TaskService,
 // SetWorkflowService 注入工作流注册服务（可选依赖；保持构造函数签名向后兼容）。
 func (h *AgentHandler) SetWorkflowService(workflows *service.WorkflowService) {
 	h.workflows = workflows
+}
+
+// SetCredentialService 注入目标凭证取用服务（可选依赖；保持构造函数签名向后兼容）。
+func (h *AgentHandler) SetCredentialService(credentials *service.AgentCredentialService) {
+	h.credentials = credentials
 }
 
 // Overview 处理 GET /api/v1/agents/monitor（09 §5.1：Agent 列表与当前告警）。
@@ -159,6 +167,60 @@ func (h *AgentHandler) RenewCertificate(c *gin.Context) {
 		CertFingerprint:  result.CertFingerprint,
 		CertNotAfter:     result.CertNotAfter,
 	})
+}
+
+// invalidAgentCredentialBody 是取用请求体绑定失败的统一提示。
+//
+// 不拼接底层 JSON 错误，避免任何请求片段（哪怕只是字段名/类型）被回显到响应或日志。
+const invalidAgentCredentialBody = "请求体非法：请检查 run_id/workflow_code/purpose/names 字段类型"
+
+// AcquireCredentials 处理 POST /agent/v1/credentials:acquire（20 §七、task-12）。
+//
+// 安全约束：
+//   - 位于 active Agent 路由组（已注册、非吊销、非 offline）；
+//   - Agent 身份与租户只取 ctx，忽略请求体自报 agent_id/tenant_id；
+//   - 开关关闭（或服务未装配）时直接 503，不读取/校验 body、不解析任何凭证；
+//   - 成功响应中的 value 是解析后的明文，只出现在本次响应 data 中，绝不写日志/审计/错误；
+//   - run 归属/租户/终态、凭证状态、解析器与同步 credential.use 审计全部由服务层校验；
+//     任一失败都不返回任何 value。
+func (h *AgentHandler) AcquireCredentials(c *gin.Context) {
+	agent := middleware.AgentFrom(c)
+	if agent == nil {
+		dto.FailWithCode(c, apperr.CodeAgentUnauthorized, "缺少 Agent 身份")
+		return
+	}
+	if h.credentials == nil || !h.credentials.Enabled() {
+		dto.FailWithCode(c, apperr.CodeCommonUnavailable,
+			"目标凭证获取未启用：需由平台管理员开启 auth.agent.allow_credential_acquisition（生产环境应使用 mTLS）")
+		return
+	}
+	var req dto.AgentCredentialAcquireRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		dto.FailWithCode(c, apperr.CodeCommonInvalidArgument, invalidAgentCredentialBody)
+		return
+	}
+	values, err := h.credentials.Acquire(c.Request.Context(), service.AgentCredentialAcquireInput{
+		Agent:        agent,
+		RunID:        req.RunID,
+		WorkflowCode: req.WorkflowCode,
+		Purpose:      req.Purpose,
+		Names:        req.Names,
+		RequestIP:    c.ClientIP(),
+		UserAgent:    c.GetHeader("User-Agent"),
+		TraceID:      logger.TraceID(c.Request.Context()),
+	})
+	if err != nil {
+		dto.Fail(c, err)
+		return
+	}
+	items := make([]dto.AgentCredentialAcquireItem, 0, len(values))
+	for _, item := range values {
+		items = append(items, dto.AgentCredentialAcquireItem{
+			Name: item.Name, CredentialID: item.CredentialID, TargetSystem: item.TargetSystem,
+			Version: item.Version, Value: item.Value,
+		})
+	}
+	dto.OK(c, dto.AgentCredentialAcquireResponse{Credentials: items})
 }
 
 // Claim 处理 POST /agent/v1/tasks:claim。

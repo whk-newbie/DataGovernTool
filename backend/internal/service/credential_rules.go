@@ -5,7 +5,9 @@
 //     任何明文/字面量一律拒绝；
 //   - 错误信息**不回显用户输入**：用户可能误把真实口令粘进引用框，回显会把明文带进响应/日志；
 //   - 状态机：吊销是终态（不可恢复）；轮换推进版本并保留旧版本；
-//   - 审计载荷：只含引用（secret_ref）、名称、版本、原因，**绝不含解析后的密钥值**。
+//   - 审计载荷：只含引用（secret_ref）、名称、版本、原因，**绝不含解析后的密钥值**；
+//   - Agent 运行时取用校验与 credential.use 审计载荷（20 §七）：只含名称/引用/run 归属等
+//     审计标签，**绝不含解析后的密钥值**。
 package service
 
 import (
@@ -29,6 +31,10 @@ const (
 	maxCredentialDescriptionLength = 500
 	maxCredentialReasonLength      = 500
 	maxCredentialSecretRefLength   = 500
+	// Agent 运行时取用目标凭证的入参上限（task-12）。
+	maxCredentialAcquireWorkflowCodeLength = 100
+	maxCredentialAcquirePurposeLength      = 200
+	maxCredentialAcquireNames              = 20
 )
 
 // 当前支持的 secret 引用前缀（与 internal/pkg/secret、迁移 000028 的 CHECK 保持一致）。
@@ -54,6 +60,8 @@ const (
 	AuditActionCredentialUpdate = "credential.update"
 	AuditActionCredentialRotate = "credential.rotate"
 	AuditActionCredentialRevoke = "credential.revoke"
+	// AuditActionCredentialUse 是 Agent 运行时取用目标凭证的审计动作（同步写入、fail-closed）。
+	AuditActionCredentialUse = "credential.use"
 )
 
 // envVarNamePattern 是环境变量名格式：[A-Za-z_][A-Za-z0-9_]*（与迁移 CHECK 一致）。
@@ -360,5 +368,151 @@ func credentialRevokeAuditPayload(revoked repository.Credential, reason string) 
 		"version":       revoked.CurrentVersion,
 		"secret_ref":    revoked.SecretRef,
 		"reason":        reason,
+	}
+}
+
+// ---- Agent 运行时取用（POST /agent/v1/credentials:acquire，20 §七）----
+
+// credentialAcquireRequest 是归一化后的取用请求（只含标签与审计字段，不含明文）。
+type credentialAcquireRequest struct {
+	RunID        int64
+	WorkflowCode string
+	Purpose      string
+	Names        []string
+}
+
+// normalizeCredentialAcquireRequest 校验并归一化取用入参。
+//
+// 校验规则（task-12）：
+//   - run_id 必填正整数；
+//   - workflow_code 必填、≤100 字符（仅审计）、不含控制字符；
+//   - purpose 可选、≤200 字符、不含控制字符（允许换行/制表符）；
+//   - names 必填 1..20 个；每项 trim 后非空、≤150 字符、不含控制字符；重复项直接拒绝。
+//
+// 错误信息不回显任何密钥值；凭证名不是密钥，重复提示中可回显名称便于排查。
+func normalizeCredentialAcquireRequest(runID int64, workflowCode, purpose string, names []string) (credentialAcquireRequest, error) {
+	if runID <= 0 {
+		return credentialAcquireRequest{}, apperr.New(apperr.CodeCommonInvalidArgument,
+			"run_id 必填且必须为正整数")
+	}
+	workflow := strings.TrimSpace(workflowCode)
+	if workflow == "" {
+		return credentialAcquireRequest{}, apperr.New(apperr.CodeCommonInvalidArgument, "workflow_code 必填")
+	}
+	if utf8.RuneCountInString(workflow) > maxCredentialAcquireWorkflowCodeLength {
+		return credentialAcquireRequest{}, apperr.Newf(apperr.CodeCommonInvalidArgument,
+			"workflow_code 过长（最多 %d 个字符）", maxCredentialAcquireWorkflowCodeLength)
+	}
+	if hasDisallowedControl(workflow, false) {
+		return credentialAcquireRequest{}, apperr.New(apperr.CodeCommonInvalidArgument,
+			"workflow_code 不能包含换行或控制字符")
+	}
+	purposeValue := strings.TrimSpace(purpose)
+	if utf8.RuneCountInString(purposeValue) > maxCredentialAcquirePurposeLength {
+		return credentialAcquireRequest{}, apperr.Newf(apperr.CodeCommonInvalidArgument,
+			"purpose 过长（最多 %d 个字符）", maxCredentialAcquirePurposeLength)
+	}
+	if hasDisallowedControl(purposeValue, true) {
+		return credentialAcquireRequest{}, apperr.New(apperr.CodeCommonInvalidArgument,
+			"purpose 不能包含控制字符")
+	}
+	if len(names) == 0 {
+		return credentialAcquireRequest{}, apperr.Newf(apperr.CodeCommonInvalidArgument,
+			"names 必填：至少提供 1 个凭证名（最多 %d 个）", maxCredentialAcquireNames)
+	}
+	if len(names) > maxCredentialAcquireNames {
+		return credentialAcquireRequest{}, apperr.Newf(apperr.CodeCommonInvalidArgument,
+			"names 一次最多取用 %d 个凭证，实际 %d 个", maxCredentialAcquireNames, len(names))
+	}
+	normalized := make([]string, 0, len(names))
+	seen := make(map[string]struct{}, len(names))
+	for index, raw := range names {
+		name := strings.TrimSpace(raw)
+		if name == "" {
+			return credentialAcquireRequest{}, apperr.Newf(apperr.CodeCommonInvalidArgument,
+				"第 %d 个凭证名不能为空", index+1)
+		}
+		if utf8.RuneCountInString(name) > maxCredentialNameLength {
+			return credentialAcquireRequest{}, apperr.Newf(apperr.CodeCommonInvalidArgument,
+				"第 %d 个凭证名过长（最多 %d 个字符）", index+1, maxCredentialNameLength)
+		}
+		if hasDisallowedControl(name, false) {
+			return credentialAcquireRequest{}, apperr.Newf(apperr.CodeCommonInvalidArgument,
+				"第 %d 个凭证名不能包含换行或控制字符", index+1)
+		}
+		if _, duplicated := seen[name]; duplicated {
+			return credentialAcquireRequest{}, apperr.Newf(apperr.CodeCommonInvalidArgument,
+				"凭证名「%s」在 names 中重复，请去重后重试", name)
+		}
+		seen[name] = struct{}{}
+		normalized = append(normalized, name)
+	}
+	return credentialAcquireRequest{
+		RunID: runID, WorkflowCode: workflow, Purpose: purposeValue, Names: normalized,
+	}, nil
+}
+
+// credentialUseAuditInput 构造一条 credential.use 审计所需的上下文。
+//
+// 注意：刻意**不包含 Value 字段**——取用审计只记录引用与元数据，明文只在响应中出现。
+type credentialUseAuditInput struct {
+	TenantID     int64
+	AgentID      int64
+	AgentName    string
+	RunID        int64
+	WorkflowCode string
+	Purpose      string
+	CredentialID int64
+	Name         string
+	TargetSystem string
+	Version      int
+	SecretRef    string
+	RequestIP    string
+	UserAgent    string
+	TraceID      string
+}
+
+// credentialUseAuditPayload 是 credential.use 审计载荷（含引用，绝不含解析后的值）。
+func credentialUseAuditPayload(in credentialUseAuditInput) map[string]any {
+	return map[string]any{
+		"agent_id":      in.AgentID,
+		"run_id":        in.RunID,
+		"workflow_code": in.WorkflowCode,
+		"purpose":       in.Purpose,
+		"credential_id": in.CredentialID,
+		"name":          in.Name,
+		"target_system": in.TargetSystem,
+		"version":       in.Version,
+		"secret_ref":    in.SecretRef,
+	}
+}
+
+// buildCredentialUseAuditEntry 构造 credential.use 审计条目（11 §4.2）。
+//
+// TenantID=Agent 租户、Username=agent:<agent_name>、Action=credential.use、
+// ResourceType=target_credential；带 IP/UA/TraceID；RequestPayload 含引用与 run 上下文，
+// **绝不含解析后的密钥值**。由 AgentCredentialService 通过 AuditService.Record 同步写入。
+func buildCredentialUseAuditEntry(in credentialUseAuditInput) repository.AuditEntry {
+	encoded, err := json.Marshal(credentialUseAuditPayload(in))
+	if err != nil {
+		encoded = nil
+	}
+	tenantID := in.TenantID
+	resourceID := in.CredentialID
+	return repository.AuditEntry{
+		TenantID:         &tenantID,
+		Username:         "agent:" + in.AgentName,
+		Action:           AuditActionCredentialUse,
+		ResourceType:     "target_credential",
+		ResourceID:       &resourceID,
+		ResourceName:     in.Name,
+		ActionResult:     "success",
+		RequestMethod:    "POST",
+		RequestPath:      "/agent/v1/credentials:acquire",
+		RequestIP:        in.RequestIP,
+		RequestUserAgent: in.UserAgent,
+		RequestPayload:   encoded,
+		ResponseStatus:   200,
+		TraceID:          in.TraceID,
 	}
 }
