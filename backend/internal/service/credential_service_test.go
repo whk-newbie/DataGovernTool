@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"sort"
 	"strings"
 	"testing"
@@ -325,6 +327,12 @@ type credentialTestEnv struct {
 
 func newCredentialTestEnv(t *testing.T) *credentialTestEnv {
 	t.Helper()
+	return newCredentialTestEnvWithResolver(t, secret.Resolver{AllowLiteral: false})
+}
+
+// newCredentialTestEnvWithResolver 允许注入带 Vault 客户端的 Resolver（用于 vault:// 用例）。
+func newCredentialTestEnvWithResolver(t *testing.T, resolver secret.Resolver) *credentialTestEnv {
+	t.Helper()
 	repo := newFakeCredentialRepo()
 	auditor := &fakeCredentialAuditor{}
 	logs := &bytes.Buffer{}
@@ -332,7 +340,7 @@ func newCredentialTestEnv(t *testing.T) *credentialTestEnv {
 	svc := &CredentialService{
 		repo: repo, audit: auditor,
 		log:      slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
-		resolver: secret.Resolver{AllowLiteral: false},
+		resolver: resolver,
 	}
 	svc.runTx = func(ctx context.Context, scope database.Scope, fn func(tx pgx.Tx) error) error {
 		// 凭证服务只能以**租户范围**访问数据库：不得用平台范围绕过租户边界。
@@ -367,6 +375,9 @@ func TestValidateSecretRefAcceptsSupportedRefs(t *testing.T) {
 		{"env 去首尾空白", "  env:lower_case_var  ", "env:lower_case_var", CredentialRefKindEnv},
 		{"file", "file:///run/secrets/target", "file:///run/secrets/target", CredentialRefKindFile},
 		{"file 深路径", "file:///var/run/secrets/data.json", "file:///var/run/secrets/data.json", CredentialRefKindFile},
+		{"vault", "vault://secret/target#password", "vault://secret/target#password", CredentialRefKindVault},
+		{"vault 多段路径去空白", "  vault://kv/team/app/prod#api_key  ", "vault://kv/team/app/prod#api_key", CredentialRefKindVault},
+		{"vault 字段含点/短横线/@", "vault://secret/a.b_c-d#pass.word-1@x", "vault://secret/a.b_c-d#pass.word-1@x", CredentialRefKindVault},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -396,7 +407,19 @@ func TestValidateSecretRefRejectsInvalid(t *testing.T) {
 		"file 目录":         "file:///run/secrets/",
 		"file 上级路径段":      "file:///run/../etc/passwd",
 		"file 当前路径段":      "file:///run/./secret",
-		"vault 未接入":       "vault://secret/target#password",
+		"vault 缺字段":       "vault://mysecret/target",
+		"vault 缺路径":       "vault://mysecret#password",
+		"vault 空挂载":       "vault:///target#password",
+		"vault 空路径段":      "vault://mysecret//target#password",
+		"vault 结尾斜杠":      "vault://mysecret/target/#password",
+		"vault .. 路径段":    "vault://mysecret/../target#password",
+		"vault 空字段":       "vault://mysecret/target#",
+		"vault 多个 #":      "vault://mysecret/target#a#b",
+		"vault 字段含 /":     "vault://mysecret/target#a/b",
+		"vault 字段含 ?":     "vault://mysecret/target#a?b",
+		"vault 字段含 &":     "vault://mysecret/target#a&b",
+		"vault 挂载含非法字符":   "vault://se@cret/target#password",
+		"vault 含空白":       "vault://se cret/target#password",
 		"超长":              "env:" + strings.Repeat("A", maxCredentialSecretRefLength),
 	}
 	for name, input := range cases {
@@ -415,7 +438,9 @@ func TestValidateSecretRefNeverEchoesInput(t *testing.T) {
 	inputs := []string{
 		"plain-secret-value",
 		"P@ssw0rd-raw-password",
-		"vault://secret/target#password",
+		"vault://topsecret#value",
+		"vault://secret/target#bad field",
+		"vault://mysecret/../credential-xyz",
 		"file://relative/secret-xyz",
 		"env:bad-name-xyz",
 	}
@@ -997,13 +1022,17 @@ func TestCheckReferenceNeverReturnsValue(t *testing.T) {
 		t.Fatalf("检查结果不得回显明文输入: %s", string(encodedInvalid))
 	}
 
-	// vault:// 未接入：诚实报告不可解析，不回显整条引用。
+	// vault:// 格式合法，但未配置 Vault 时不可解析：给出可操作原因，不回显密钥值。
 	vault := env.service.CheckReference(ctx, "vault://secret/target#password")
-	if vault.FormatValid || vault.Resolvable || vault.SecretRef != "" || vault.Prefix != CredentialRefKindVault {
-		t.Fatalf("vault:// 应不可登记且不回显: %+v", vault)
+	if !vault.FormatValid || vault.Resolvable || vault.SecretRef != "vault://secret/target#password" ||
+		vault.Prefix != CredentialRefKindVault {
+		t.Fatalf("未配置 Vault 时 vault:// 应格式合法但不可解析: %+v", vault)
 	}
-	if !strings.Contains(vault.Reason, "尚未接入") {
-		t.Fatalf("vault:// 原因应说明未接入: %q", vault.Reason)
+	if !strings.Contains(vault.Reason, "Vault 未配置") || strings.Contains(vault.Reason, "尚未接入") {
+		t.Fatalf("vault:// 原因应说明未配置 Vault 且不再声称未接入: %q", vault.Reason)
+	}
+	if strings.Contains(vault.Reason, secretValue) {
+		t.Fatalf("vault:// 原因不得包含密钥值: %q", vault.Reason)
 	}
 }
 
@@ -1041,5 +1070,232 @@ func TestBuildCredentialAuditEntryFields(t *testing.T) {
 		credentialCreateAuditPayload(cred))
 	if anonymous.UserID != nil {
 		t.Fatalf("无 UserID 不应写 user_id: %+v", anonymous.UserID)
+	}
+}
+
+// ---- vault:// 引用（Vault KV v2，假 Vault 服务器） ----
+
+const (
+	credVaultToken = "hvs.cred-vault-token-7c1e"
+	credVaultValue = "cred-vault-secret-value-XYZ"
+)
+
+// writeCredKVv2 写 KV v2 响应。
+func writeCredKVv2(w http.ResponseWriter, fields map[string]any) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"data": map[string]any{"data": fields, "metadata": map[string]any{"version": 1}},
+	})
+}
+
+// newCredentialEnvWithVault 构造带假 Vault 的凭证测试环境（token 走 env 引用）。
+func newCredentialEnvWithVault(t *testing.T, server *httptest.Server) *credentialTestEnv {
+	t.Helper()
+	client, err := secret.NewVaultClient(secret.VaultConfig{
+		Address: server.URL, TokenRef: "env:DGP_TEST_CRED_VAULT_TOKEN", Timeout: 2 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("构造 Vault 客户端失败: %v", err)
+	}
+	return newCredentialTestEnvWithResolver(t, secret.Resolver{Vault: client})
+}
+
+// TestCheckReferenceVaultResolveAndNoLeak 验证 vault:// 可用性检查：成功/缺字段/非字符串/403/
+// 格式非法都只返回布尔与安全原因，绝不泄露解析值、token 或误贴输入。
+func TestCheckReferenceVaultResolveAndNoLeak(t *testing.T) {
+	t.Setenv("DGP_TEST_CRED_VAULT_TOKEN", credVaultToken)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/forbidden") {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"errors":["denied for token ` + credVaultToken + `"]}`))
+			return
+		}
+		writeCredKVv2(w, map[string]any{
+			"password": credVaultValue,
+			"nested":   map[string]any{"x": credVaultValue},
+			"num":      7,
+		})
+	}))
+	defer server.Close()
+	env := newCredentialEnvWithVault(t, server)
+	ctx := context.Background()
+
+	assertNoLeak := func(t *testing.T, check CredentialRefCheck) {
+		t.Helper()
+		encoded, _ := json.Marshal(check)
+		text := string(encoded)
+		if strings.Contains(text, credVaultValue) || strings.Contains(text, credVaultToken) {
+			t.Fatalf("可用性检查结果不得包含密钥值或 token: %s", text)
+		}
+	}
+
+	// 成功：只返回 bool 与引用，不返回值。
+	ok := env.service.CheckReference(ctx, "vault://secret/target#password")
+	if !ok.FormatValid || !ok.Resolvable || ok.Prefix != CredentialRefKindVault ||
+		ok.SecretRef != "vault://secret/target#password" || ok.Reason != "" {
+		t.Fatalf("vault:// 可解析检查结果不符: %+v", ok)
+	}
+	assertNoLeak(t, ok)
+
+	// 缺字段 / 非字符串：格式合法但不可解析；原因指出问题且不泄露值。
+	for _, tc := range []struct {
+		ref  string
+		want string
+	}{
+		{"vault://secret/target#missing", "不存在字段"},
+		{"vault://secret/target#nested", "不是字符串"},
+		{"vault://secret/target#num", "不是字符串"},
+	} {
+		check := env.service.CheckReference(ctx, tc.ref)
+		if !check.FormatValid || check.Resolvable || !strings.Contains(check.Reason, tc.want) {
+			t.Fatalf("引用 %s 检查结果不符: %+v", tc.ref, check)
+		}
+		assertNoLeak(t, check)
+	}
+
+	// 403：给出权限/namespace 提示，不泄露响应体中的 token。
+	forbidden := env.service.CheckReference(ctx, "vault://secret/forbidden#password")
+	if !forbidden.FormatValid || forbidden.Resolvable || !strings.Contains(forbidden.Reason, "403") {
+		t.Fatalf("403 检查结果不符: %+v", forbidden)
+	}
+	assertNoLeak(t, forbidden)
+
+	// 格式非法：FormatValid=false、不回显整条输入。
+	malformed := env.service.CheckReference(ctx, "vault://topsecret#value")
+	if malformed.FormatValid || malformed.Resolvable || malformed.SecretRef != "" ||
+		malformed.Prefix != CredentialRefKindVault || malformed.Reason == "" {
+		t.Fatalf("非法 vault:// 检查结果不符: %+v", malformed)
+	}
+	if strings.Contains(malformed.Reason, "vault://topsecret#value") {
+		t.Fatalf("格式错误不得回显输入: %q", malformed.Reason)
+	}
+	assertNoLeak(t, malformed)
+}
+
+// TestCredentialVaultRefLifecycleAndTenantIsolation 验证 vault:// 凭证的登记/轮换/租户隔离/审计，
+// 并断言解析值只存在于 Vault，不进入仓储、审计、日志或检查结果（登记只保存引用）。
+func TestCredentialVaultRefLifecycleAndTenantIsolation(t *testing.T) {
+	t.Setenv("DGP_TEST_CRED_VAULT_TOKEN", credVaultToken)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeCredKVv2(w, map[string]any{"password": credVaultValue, "api_key": credVaultValue})
+	}))
+	defer server.Close()
+	env := newCredentialEnvWithVault(t, server)
+	ctx := context.Background()
+	actor := testCredentialActor()
+	scope1, scope2 := tenantScope(1), tenantScope(2)
+
+	refV1 := "vault://secret/target#password"
+	refV2 := "vault://secret/target-v2#password"
+
+	// 1) 登记：只保存引用（版本 1）。
+	created, err := env.service.CreateCredential(ctx, CreateCredentialInput{
+		Scope: scope1, Actor: actor, Name: "vault 凭证", TargetSystem: "gz_jcws",
+		Description: "vault 引用", SecretRef: refV1,
+	})
+	if err != nil {
+		t.Fatalf("vault:// 凭证登记失败: %v", err)
+	}
+	if created.SecretRef != refV1 || created.CurrentVersion != 1 || created.Status != repository.CredentialStatusActive {
+		t.Fatalf("vault:// 凭证登记结果不符: %+v", created)
+	}
+	// 可用性检查会触发 Vault 读取，但结果只含布尔。
+	check := env.service.CheckReference(ctx, refV1)
+	if !check.FormatValid || !check.Resolvable || check.Reason != "" {
+		t.Fatalf("vault:// 凭证可用性检查不符: %+v", check)
+	}
+
+	// 2) 租户隔离：其他租户不可见、不可轮换/吊销。
+	if _, _, err := env.service.GetCredential(ctx, scope2, created.ID); apperr.CodeOf(err) != apperr.CodeCommonNotFound {
+		t.Fatalf("跨租户详情应 404，实际: %v", err)
+	}
+	if _, err := env.service.RotateCredential(ctx, RotateTargetCredentialInput{
+		Scope: scope2, Actor: actor, CredentialID: created.ID, SecretRef: refV2,
+	}); apperr.CodeOf(err) != apperr.CodeCommonNotFound {
+		t.Fatalf("跨租户轮换应 404，实际: %v", err)
+	}
+	if _, err := env.service.RevokeCredential(ctx, RevokeCredentialInput{
+		Scope: scope2, Actor: actor, CredentialID: created.ID, Reason: "越权",
+	}); apperr.CodeOf(err) != apperr.CodeCommonNotFound {
+		t.Fatalf("跨租户吊销应 404，实际: %v", err)
+	}
+
+	// 3) 轮换到新的 vault:// 引用：版本推进、旧版本退役保留。
+	rotated, err := env.service.RotateCredential(ctx, RotateTargetCredentialInput{
+		Scope: scope1, Actor: actor, CredentialID: created.ID, SecretRef: refV2, Reason: "vault 轮换",
+	})
+	if err != nil {
+		t.Fatalf("vault:// 轮换失败: %v", err)
+	}
+	if rotated.CurrentVersion != 2 || rotated.SecretRef != refV2 {
+		t.Fatalf("vault:// 轮换结果不符: %+v", rotated)
+	}
+	_, versions, err := env.service.GetCredential(ctx, scope1, created.ID)
+	if err != nil || len(versions) != 2 {
+		t.Fatalf("vault:// 轮换后版本不符: versions=%+v err=%v", versions, err)
+	}
+
+	// 4) 非法 vault:// 引用：参数错误且不回显输入。
+	if _, err := env.service.CreateCredential(ctx, CreateCredentialInput{
+		Scope: scope1, Actor: actor, Name: "bad vault", SecretRef: "vault://topsecret#value",
+	}); apperr.CodeOf(err) != apperr.CodeCommonInvalidArgument {
+		t.Fatalf("非法 vault:// 引用应被拒绝，实际: %v", err)
+	} else if strings.Contains(err.Error(), "vault://topsecret#value") {
+		t.Fatalf("vault:// 格式错误不得回显输入: %v", err)
+	}
+
+	// 5) 不泄露：仓储、审计载荷、日志缓冲、序列化响应都不得出现解析值或 token。
+	for _, cred := range env.repo.creds {
+		if cred.SecretRef != refV1 && cred.SecretRef != refV2 {
+			t.Fatalf("仓储只应保存引用，实际 secret_ref=%q", cred.SecretRef)
+		}
+		if strings.Contains(cred.SecretRef, credVaultValue) || strings.Contains(cred.SecretRef, credVaultToken) {
+			t.Fatalf("仓储泄露了密钥值或 token: %q", cred.SecretRef)
+		}
+	}
+	for _, list := range env.repo.versions {
+		for _, version := range list {
+			if version.SecretRef != refV1 && version.SecretRef != refV2 {
+				t.Fatalf("版本历史只应保存引用，实际 secret_ref=%q", version.SecretRef)
+			}
+		}
+	}
+	if len(env.audit.entries) == 0 {
+		t.Fatal("应产生 credential.* 审计")
+	}
+	for _, entry := range env.audit.entries {
+		payload := string(entry.RequestPayload)
+		if strings.Contains(payload, credVaultValue) || strings.Contains(payload, credVaultToken) {
+			t.Fatalf("审计载荷泄露了密钥值或 token: %s", payload)
+		}
+		if !strings.Contains(payload, refV1) && !strings.Contains(payload, refV2) {
+			t.Fatalf("审计载荷应记录 secret_ref 引用: %s", payload)
+		}
+	}
+	logs := env.logs.String()
+	if strings.Contains(logs, credVaultValue) || strings.Contains(logs, credVaultToken) {
+		t.Fatalf("日志泄露了密钥值或 token: %s", logs)
+	}
+	encoded, _ := json.Marshal(created)
+	if strings.Contains(string(encoded), credVaultValue) || strings.Contains(string(encoded), credVaultToken) {
+		t.Fatalf("凭证响应序列化泄露了密钥值或 token: %s", string(encoded))
+	}
+}
+
+// TestNewCredentialServiceForcesLiteralOff 验证凭证服务构造时强制关闭字面量（即使 debug 解析器允许）。
+func TestNewCredentialServiceForcesLiteralOff(t *testing.T) {
+	client, err := secret.NewVaultClient(secret.VaultConfig{
+		Address: "http://127.0.0.1:1", TokenRef: "env:DGP_TEST_CRED_VAULT_TOKEN", Timeout: time.Second,
+	})
+	if err != nil {
+		t.Fatalf("构造 Vault 客户端失败: %v", err)
+	}
+	svc := NewCredentialService(nil, repository.NewCredentialRepository(), nil, nil,
+		secret.Resolver{AllowLiteral: true, Vault: client})
+	if svc.resolver.AllowLiteral {
+		t.Fatal("凭证服务必须强制关闭 AllowLiteral（凭证引用永远不允许明文）")
+	}
+	if svc.resolver.Vault != client {
+		t.Fatal("凭证服务应共享 main 构造的 Vault 客户端")
 	}
 }

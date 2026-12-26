@@ -32,11 +32,15 @@ import {
 } from '@/views/System/credentials'
 
 describe('引用格式校验', () => {
-  it('接受 env:变量名 与 file:///绝对路径（去首尾空白）', () => {
+  it('接受 env:变量名、file:///绝对路径 与 vault://挂载名/路径#字段名（去首尾空白）', () => {
     expect(validateSecretRef('env:TARGET_PASSWORD')).toBe('')
     expect(validateSecretRef('  env:lower_case_2  ')).toBe('')
     expect(validateSecretRef('file:///run/secrets/target')).toBe('')
     expect(validateSecretRef('file:///var/run/secrets/data.json')).toBe('')
+    expect(validateSecretRef('vault://secret/target#password')).toBe('')
+    expect(validateSecretRef('vault://kv/team/app/prod#api_key')).toBe('')
+    expect(validateSecretRef('  vault://secret/a.b_c-d#pass.word  ')).toBe('')
+    expect(validateSecretRef('vault://secret/target#p@ss')).toBe('')
   })
 
   it('拒绝空值、明文与不支持的引用', () => {
@@ -54,7 +58,21 @@ describe('引用格式校验', () => {
       'file:///run/secrets/',
       'file:///run/../etc/passwd',
       'file:///run/./secret',
-      'vault://secret/target#password',
+      // vault:// 格式非法：缺字段/缺路径/空挂载/空段/.. 段/空字段/多个 #/非法字段字符
+      'vault://',
+      'vault://secret/target',
+      'vault://secret#password',
+      'vault:///target#password',
+      'vault://secret/#password',
+      'vault://secret//target#password',
+      'vault://secret/../target#password',
+      'vault://secret/./target#password',
+      'vault://secret/target#',
+      'vault://secret/target#a#b',
+      'vault://secret/target#a/b',
+      'vault://secret/target#a?b',
+      'vault://secret/target#a&b',
+      'vault://se cret/target#password',
       'a'.repeat(501),
     ]
     for (const input of invalid) {
@@ -66,7 +84,8 @@ describe('引用格式校验', () => {
     const inputs = [
       'plain-secret-value',
       'P@ssw0rd-raw-password',
-      'vault://secret/target#password',
+      'vault://topsecret#value',
+      'vault://secret/target#bad field',
       'file://relative/secret-xyz',
       'env:bad-name-xyz',
     ]
@@ -77,8 +96,12 @@ describe('引用格式校验', () => {
     }
   })
 
-  it('vault:// 提示未接入（不伪造 Vault 集成）', () => {
-    expect(validateSecretRef('vault://secret/target#password')).toContain('尚未接入')
+  it('vault:// 格式错误提示不含「尚未接入」，且说明正确形态', () => {
+    expect(validateSecretRef('vault://secret/target')).toContain('vault://挂载名/路径#字段名')
+    expect(validateSecretRef('vault://secret/target#a/b')).toContain('字段名非法')
+    expect(validateSecretRef('vault://secret/../target#password')).toContain('挂载名/路径非法')
+    expect(validateSecretRef('vault://secret/target#password')).toBe('')
+    expect(validateSecretRef('vault://secret/target')).not.toContain('尚未接入')
   })
 
   it('识别引用前缀', () => {
@@ -208,6 +231,7 @@ describe('固定提示文案', () => {
     expect(SECRET_REF_NOTICE).toContain('不显示明文')
     expect(SECRET_REF_FORMATS_TEXT).toContain('env:')
     expect(SECRET_REF_FORMATS_TEXT).toContain('file:///')
+    expect(SECRET_REF_FORMATS_TEXT).toContain('vault://')
   })
 })
 

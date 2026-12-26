@@ -8,7 +8,9 @@
 //
 // 本任务边界：
 //   - **不把凭证注入 Agent 运行时**（需要另行设计/联调：由 Agent 侧按引用解析并注入运行环境）；
-//   - **不伪造 Vault 集成**：vault:// 引用会明确拒绝登记，直到解析器真正接入。
+//   - 引用解析支持 env: / file:// / vault://（Vault KV v2，由 main 统一构造的 Resolver 提供）；
+//     但**不实现 credential.use 取用审计**（缺少 Agent 消费协议，另行设计）；
+//   - 登记/修改/轮换只保存引用，解析后的值不进入 DB、响应、审计或日志。
 //
 // 审计：登记/修改元数据/轮换/吊销都写 credential.* 审计（只含引用与元数据，绝不含解析后的值）。
 package service
@@ -67,14 +69,19 @@ type CredentialService struct {
 // NewCredentialService 构造凭证服务。
 //
 // audit 可为 nil（审计未装配时跳过审计，不阻断业务）；log 可为 nil。
+//
+// resolver 由 main 统一构造（与 JWT 共享同一份 Vault 配置），使 vault:// 引用可用；
+// 这里会强制关闭 AllowLiteral——凭证引用永远不允许是明文（即使 debug 模式）。
 func NewCredentialService(pool *pgxpool.Pool, repo *repository.CredentialRepository, audit *AuditService,
-	log *slog.Logger) *CredentialService {
+	log *slog.Logger, resolver secret.Resolver) *CredentialService {
 	service := &CredentialService{pool: pool, repo: repo, log: log}
 	if audit != nil {
 		service.audit = audit
 	}
-	// 拒绝字面量：凭证引用永远不允许是明文（AllowLiteral 保持 false）。
-	service.resolver = secret.Resolver{AllowLiteral: false}
+	// 拒绝字面量：凭证引用永远不允许是明文（AllowLiteral 强制 false）。
+	// Vault 客户端指针与 main 共享，但字面量开关必须关闭。
+	resolver.AllowLiteral = false
+	service.resolver = resolver
 	service.runTx = func(ctx context.Context, scope database.Scope, fn func(tx pgx.Tx) error) error {
 		return database.WithTx(ctx, pool, scope, fn)
 	}
@@ -445,7 +452,7 @@ func (s *CredentialService) RevokeCredential(ctx context.Context, input RevokeCr
 //
 // 这是无状态检查（不读写数据库、不落审计）：用于登记/轮换前提示"外部 secret 是否已就绪"；
 // 登记本身**不要求**引用立即可解析（可先登记、后由运维在外部 secret 存储补齐）。
-func (s *CredentialService) CheckReference(_ context.Context, rawRef string) CredentialRefCheck {
+func (s *CredentialService) CheckReference(ctx context.Context, rawRef string) CredentialRefCheck {
 	ref, err := ValidateSecretRef(rawRef)
 	if err != nil {
 		// 格式非法：不回显输入（用户可能误贴了明文）。
@@ -454,7 +461,7 @@ func (s *CredentialService) CheckReference(_ context.Context, rawRef string) Cre
 			Reason: apperr.MessageOf(err),
 		}
 	}
-	resolvable, reason := s.resolver.Check(ref.Value)
+	resolvable, reason := s.resolver.CheckContext(ctx, ref.Value)
 	return CredentialRefCheck{
 		SecretRef: ref.Value, Prefix: ref.Prefix, FormatValid: true,
 		Resolvable: resolvable, Reason: reason,

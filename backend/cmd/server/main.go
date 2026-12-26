@@ -104,9 +104,13 @@ func run(configPath string) error {
 		log.Warn("MongoDB 连接失败，服务以降级模式启动", slog.Any("error", mongoErr))
 	}
 
+	// 密钥解析器（env:/file:///vault://）只构造一次，JWT 与凭证服务共享同一配置，
+	// 避免凭证服务自建一个没有 Vault 的解析器（20 §七）。
+	resolver := buildSecretResolver(cfg, log)
+
 	// M1：认证与审计装配。依赖不可用时对应路由不注册（fail-closed，不降级为无鉴权）。
 	metricsInstance := metrics.New()
-	authHandler, auditHandler, assetHandler, taskHandler, agentHandler, qcHandler, taskLogHandler, packageHandler, streamHandler, jobHandler, batchHandler, systemHandler, monitorService, taskLogService, tokenManager, auditService, agentAuth, jobExecutor := buildAuthStack(cfg, log, postgres, pgErr, redisClient, mongoClient, metricsInstance, redisErr)
+	authHandler, auditHandler, assetHandler, taskHandler, agentHandler, qcHandler, taskLogHandler, packageHandler, streamHandler, jobHandler, batchHandler, systemHandler, monitorService, taskLogService, tokenManager, auditService, agentAuth, jobExecutor := buildAuthStack(cfg, log, resolver, postgres, pgErr, redisClient, mongoClient, metricsInstance, redisErr)
 
 	var auditRecorder middleware.AuditRecorder
 	if auditService != nil {
@@ -138,7 +142,7 @@ func run(configPath string) error {
 	var credentialHandler *handler.CredentialHandler
 	if postgres != nil && postgres.Pool != nil {
 		credentialHandler = handler.NewCredentialHandler(service.NewCredentialService(
-			postgres.Pool, repository.NewCredentialRepository(), auditService, log))
+			postgres.Pool, repository.NewCredentialRepository(), auditService, log, resolver))
 	}
 
 	// 导出审批（20 §4.2）：同上，依赖 Postgres。
@@ -367,6 +371,37 @@ func closeDependencies(ctx context.Context, log *slog.Logger, deps ...any) {
 	}
 }
 
+// buildSecretResolver 构造统一的 secret 解析器（env:/file:///vault://）。
+//
+// 约定：
+//   - AllowLiteral 仅在 debug 模式开启（JWT 可用字面量调试）；凭证服务在构造时会强制关闭它，
+//     凭证引用永远不允许明文；
+//   - Vault 未配置（vault.address 为空）时 Vault 客户端为 nil，vault:// 引用返回可操作错误，
+//     env:/file:// 行为不变；
+//   - Vault 客户端初始化失败（如 CA 证书不可读）时只记录错误（不含 token/密钥值）并继续启动，
+//     env:/file:// 仍可用，vault:// 会被解析器按"未配置或客户端不可用"拒绝。
+func buildSecretResolver(cfg *config.Config, log *slog.Logger) secret.Resolver {
+	resolved := secret.Resolver{AllowLiteral: cfg.Server.Mode == "debug"}
+	if !cfg.Vault.Configured() {
+		return resolved
+	}
+	client, err := secret.NewVaultClient(secret.VaultConfig{
+		Address:            cfg.Vault.Address,
+		TokenRef:           cfg.Vault.TokenRef,
+		Namespace:          cfg.Vault.Namespace,
+		Timeout:            cfg.Vault.Timeout,
+		CACertPath:         cfg.Vault.CACertPath,
+		InsecureSkipVerify: cfg.Vault.InsecureSkipVerify,
+	})
+	if err != nil {
+		log.Error("Vault 客户端初始化失败，vault:// 引用将不可用（env:/file:// 仍可用）",
+			slog.String("vault_address", cfg.Vault.Address), slog.Any("error", err))
+		return resolved
+	}
+	resolved.Vault = client
+	return resolved
+}
+
 // buildAuthStack 装配认证与审计依赖（M1）。
 //
 // 装配原则：任一必需依赖缺失时返回 nil，路由不注册 → 接口返回 404 而非“无鉴权放行”，
@@ -374,6 +409,7 @@ func closeDependencies(ctx context.Context, log *slog.Logger, deps ...any) {
 func buildAuthStack(
 	cfg *config.Config,
 	log *slog.Logger,
+	resolver secret.Resolver,
 	postgres *database.Postgres,
 	pgErr error,
 	redisClient *database.Redis,
@@ -386,7 +422,6 @@ func buildAuthStack(
 		return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
 	}
 
-	resolver := secret.Resolver{AllowLiteral: cfg.Server.Mode == "debug"}
 	rawSecret, err := resolver.Resolve(cfg.Auth.JWT.SecretRef)
 	if err != nil {
 		log.Error("JWT 密钥不可用，M1 认证路由未启用", slog.String("secret_ref", cfg.Auth.JWT.SecretRef), slog.Any("error", err))

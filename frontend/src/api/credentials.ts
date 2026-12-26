@@ -23,7 +23,7 @@ export interface Credential {
   name: string
   target_system?: string
   description?: string
-  /** 密钥引用（env:VAR / file:///abs/path），**不是**密钥本身。 */
+  /** 密钥引用（env:VAR / file:///abs/path / vault://mount/path#field），**不是**密钥本身。 */
   secret_ref: string
   /** active | revoked */
   status: string

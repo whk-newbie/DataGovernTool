@@ -1,7 +1,8 @@
 // Package service 的目标系统凭证纯逻辑（20 §七、25 §3.6；迁移 000027）。
 //
 // 本文件刻意只放**不依赖数据库**的校验、状态机与审计载荷构造，便于单测覆盖：
-//   - 引用格式校验：只接受 env:VAR 与 file:///abs/path；任何明文/字面量一律拒绝；
+//   - 引用格式校验：接受 env:VAR、file:///abs/path 与 vault://<mount>/<path>#<field>；
+//     任何明文/字面量一律拒绝；
 //   - 错误信息**不回显用户输入**：用户可能误把真实口令粘进引用框，回显会把明文带进响应/日志；
 //   - 状态机：吊销是终态（不可恢复）；轮换推进版本并保留旧版本；
 //   - 审计载荷：只含引用（secret_ref）、名称、版本、原因，**绝不含解析后的密钥值**。
@@ -17,6 +18,7 @@ import (
 
 	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/apperr"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/database"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/secret"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/repository"
 )
 
@@ -29,10 +31,10 @@ const (
 	maxCredentialSecretRefLength   = 500
 )
 
-// 当前支持的 secret 引用前缀（与 internal/pkg/secret、迁移 000027 的 CHECK 保持一致）。
+// 当前支持的 secret 引用前缀（与 internal/pkg/secret、迁移 000028 的 CHECK 保持一致）。
 //
-//	vault:// 语法已预留但解析器尚未接入（secret.Resolver 会明确报错），
-//	故本期**不允许登记**——不在凭证管理里伪造 Vault 集成；接入时再放开。
+//	vault:// 由 secret.Resolver 的 Vault KV v2 客户端解析；未配置 Vault 时仍可登记/检查，
+//	检查结果会返回可操作的失败原因（不返回密钥值）。
 const (
 	credentialRefPrefixEnv   = "env:"
 	credentialRefPrefixFile  = "file://"
@@ -67,18 +69,19 @@ type CredentialRef struct {
 
 // ValidateSecretRef 校验 secret 引用格式并归一化。
 //
-// 只接受两类当前已支持的引用：
+// 只接受三类已支持的引用：
 //
-//	env:VAR_NAME               环境变量（明文在运行环境/注入的 secret 中）
-//	file:///abs/path/to/secret 挂载的 secret 文件（绝对路径）
+//	env:VAR_NAME                        环境变量（明文在运行环境/注入的 secret 中）
+//	file:///abs/path/to/secret          挂载的 secret 文件（绝对路径）
+//	vault://<mount>/<path>#<field>      Vault KV v2 secret 字段（vault://secret/target#password）
 //
-// 明确拒绝：空值、裸字符串/明文（防止把口令或密钥误存进引用字段）、vault://（解析器尚未接入）、
+// 明确拒绝：空值、裸字符串/明文（防止把口令或密钥误存进引用字段）、格式非法的 vault://、
 // 含空白/控制字符的值。**所有错误信息都不回显输入**，避免用户误贴明文时经响应/日志泄漏。
 func ValidateSecretRef(raw string) (CredentialRef, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return CredentialRef{}, apperr.New(apperr.CodeCommonInvalidArgument,
-			"密钥引用不能为空：请登记引用（如 env:TARGET_PASSWORD、file:///run/secrets/target），不是密钥本身")
+			"密钥引用不能为空：请登记引用（如 env:TARGET_PASSWORD、file:///run/secrets/target、vault://secret/target#password），不是密钥本身")
 	}
 	if utf8.RuneCountInString(trimmed) > maxCredentialSecretRefLength {
 		return CredentialRef{}, apperr.Newf(apperr.CodeCommonInvalidArgument,
@@ -124,14 +127,19 @@ func ValidateSecretRef(raw string) (CredentialRef, error) {
 		return CredentialRef{Value: trimmed, Prefix: CredentialRefKindFile}, nil
 
 	case strings.HasPrefix(trimmed, credentialRefPrefixVault):
-		// 诚实拒绝：vault:// 的解析器尚未接入，不伪造「已接入 Vault」。
-		return CredentialRef{}, apperr.New(apperr.CodeCommonInvalidArgument,
-			"vault:// 引用尚未接入解析器，本平台暂不支持登记：请改用 env: 或 file:// 引用（明文仍放外部 secret 存储）")
+		// 与 secret.Resolver 的 KV v2 路径口径保持一致（挂载名/路径/字段名）。
+		// 校验错误不回显输入：用户可能把明文贴在 vault:// 后面。
+		if _, err := secret.ParseVaultRef(trimmed); err != nil {
+			return CredentialRef{}, apperr.New(apperr.CodeCommonInvalidArgument,
+				"vault:// 引用格式非法：应为 vault://挂载名/路径#字段名（如 vault://secret/target#password）；"+
+					"挂载名/路径只含字母、数字、点、下划线与短横线，字段名不能含空白、/、?、&、#")
+		}
+		return CredentialRef{Value: trimmed, Prefix: CredentialRefKindVault}, nil
 
 	default:
 		// 关键安全红线：裸字符串一律视为格式错误（很可能就是用户误贴的明文口令）。
 		return CredentialRef{}, apperr.New(apperr.CodeCommonInvalidArgument,
-			"密钥引用必须以 env: 或 file:// 开头（示例：env:TARGET_PASSWORD、file:///run/secrets/target）；"+
+			"密钥引用必须以 env:、file:// 或 vault:// 开头（示例：env:TARGET_PASSWORD、file:///run/secrets/target、vault://secret/target#password）；"+
 				"本平台不接受明文或其它格式，明文请放外部 secret 存储")
 	}
 }
