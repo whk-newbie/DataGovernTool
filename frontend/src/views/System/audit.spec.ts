@@ -50,6 +50,9 @@ describe('auditActionLabel', () => {
     expect(auditActionLabel('auth.login')).toBe('登录')
     expect(auditActionLabel('qc.run.execute')).toBe('执行质控')
     expect(auditActionLabel('artifact.download')).toBe('下载文件')
+    expect(auditActionLabel('credential.use')).toBe('Agent 取用目标系统凭证')
+    expect(auditActionLabel('credential.rotate')).toBe('轮换凭证引用')
+    expect(auditActionLabel('agent.workflow.register')).toBe('注册 Agent 工作流')
   })
 
   it('未登记动作按域前缀回退，且保留原文便于排障', () => {
