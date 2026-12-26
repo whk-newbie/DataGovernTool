@@ -12,7 +12,6 @@ import (
 	"os"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -64,10 +63,11 @@ func testActor() service.Actor {
 	return service.Actor{UserID: 2, Username: "admin", TenantID: 1, RequestIP: "10.0.0.1", UserAgent: "integration-test"}
 }
 
-// uniqueAssetCode 生成唯一资产码，避免用例间相互污染。
+// uniqueAssetCode 生成带测试标记（it_ 前缀）的唯一资产码，并在用例结束时自动回收。
+// 实现见 test_residue_helper.go：t.Cleanup 只清理本次生成的资产码，不触碰其它数据。
 func uniqueAssetCode(t *testing.T, prefix string) string {
 	t.Helper()
-	return fmt.Sprintf("%s_%d", prefix, time.Now().UnixNano()%1_000_000)
+	return uniqueTestAssetCode(t, prefix)
 }
 
 // field 构造测试字段。

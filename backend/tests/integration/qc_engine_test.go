@@ -170,7 +170,7 @@ func TestQcPublishGateAndRun(t *testing.T) {
 	env := newQcEnv(t)
 	ctx := context.Background()
 
-	unique := uniqueCode("qc_asset")
+	unique := uniqueTestAssetCode(t, "qc_asset")
 	captureBatchID := env.prepareBatch(t, assetEnv, env, unique, []map[string]any{
 		{"id_card": "QC-1", "person_name": "张三"},
 		{"id_card": "QC-2", "person_name": ""}, // 命中 not_null 规则
@@ -213,7 +213,7 @@ FROM {{asset:archive}} WHERE person_name IS NULL`
 	}
 
 	// 模板 C：资产无可用契约 → contract_unavailable。
-	otherAsset := uniqueCode("qc_no_contract")
+	otherAsset := uniqueTestAssetCode(t, "qc_no_contract")
 	templateC := env.seedTemplate(t, 1, unique+"_TPL_C", otherAsset, "archive", []int64{goodRuleID}, false)
 	reportC, err := env.svc.PublishTemplate(ctx, templateC, testActor())
 	if err != nil {
@@ -271,7 +271,7 @@ func TestQcRunRespectsOrgScope(t *testing.T) {
 	env := newQcEnv(t)
 	ctx := context.Background()
 
-	unique := uniqueCode("qc_scope_asset")
+	unique := uniqueTestAssetCode(t, "qc_scope_asset")
 	captureBatchID := env.prepareBatch(t, assetEnv, env, unique, []map[string]any{
 		{"id_card": "S-1", "person_name": ""},
 	})
@@ -335,7 +335,7 @@ func TestQcRunRejectsUnsafeSQL(t *testing.T) {
 	env := newQcEnv(t)
 	ctx := context.Background()
 
-	unique := uniqueCode("qc_unsafe_asset")
+	unique := uniqueTestAssetCode(t, "qc_unsafe_asset")
 	captureBatchID := env.prepareBatch(t, assetEnv, env, unique, []map[string]any{{"id_card": "U-1", "person_name": "x"}})
 
 	cases := map[string]string{
@@ -373,7 +373,7 @@ func TestQcRunRejectsUnsealedBatch(t *testing.T) {
 	env := newQcEnv(t)
 	ctx := context.Background()
 
-	unique := uniqueCode("qc_unsealed")
+	unique := uniqueTestAssetCode(t, "qc_unsealed")
 	captureBatchID := env.prepareBatch(t, assetEnv, env, unique, nil)
 	if _, err := env.pool.Exec(ctx, `UPDATE capture_batches SET status='in_progress' WHERE id=$1`, captureBatchID); err != nil {
 		t.Fatalf("更新批次状态失败: %v", err)

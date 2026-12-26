@@ -473,7 +473,7 @@ func TestCaptureResultPersistsRowWithDerivedKeys(t *testing.T) {
 	assetEnv := newAssetEnv(t, true)
 
 	// 1) 建资产 + 发布契约（首版自动发布，capture 表就绪）。
-	assetCode := uniqueCode("it_capture")
+	assetCode := uniqueTestAssetCode(t, "it_capture")
 	if _, err := assetEnv.service.SubmitContract(ctx, service.SubmitContractInput{
 		AssetCode: assetCode,
 		AssetName: "采集落库用例",
@@ -606,7 +606,7 @@ func TestCaptureResultWithoutBusinessFields(t *testing.T) {
 	ctx := context.Background()
 	assetEnv := newAssetEnv(t, true)
 
-	assetCode := uniqueCode("it_capture_gov")
+	assetCode := uniqueTestAssetCode(t, "it_capture_gov")
 	if _, err := assetEnv.service.SubmitContract(ctx, service.SubmitContractInput{
 		AssetCode: assetCode,
 		AssetName: "仅治理列采集用例",

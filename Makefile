@@ -65,6 +65,16 @@ migrate-down: ## 回滚一步（仅本地开发；生产用补偿迁移）
 migrate-version: ## 查看当前迁移版本
 	cd $(BACKEND_DIR) && $(GO) run ./cmd/migrate -config configs/config.yaml version
 
+# ---------- 开发库测试残留清理（30 号“开发库测试残留清理”条目） ----------
+# 默认 dry-run（只读）；仅当 APPLY=1 且 CONFIRM_DB=<当前库名> 时执行，且只允许本机开发库连接。
+# 自定义连接：DGP_TEST_DSN=... make cleanup-test-residue；其它参数用 CLEANUP_ARGS=... 传入。
+# 例：make cleanup-test-residue
+#     make cleanup-test-residue APPLY=1 CONFIRM_DB=rpa_governance
+CLEANUP_ARGS ?=
+.PHONY: cleanup-test-residue
+cleanup-test-residue: ## 清理开发库集成测试残留（默认 dry-run；APPLY=1 CONFIRM_DB=<库名> 才执行）
+	cd $(BACKEND_DIR) && $(GO) run ./cmd/cleanup-test-residue $(if $(filter 1,$(APPLY)),--apply --confirm-database=$(CONFIRM_DB),) $(CLEANUP_ARGS)
+
 # ---------- 质量门禁 ----------
 .PHONY: fmt
 fmt: ## 格式化 Go 代码
