@@ -158,6 +158,12 @@ func (e *credentialAcquireEnv) ensureSecondTenant(t *testing.T, ctx context.Cont
 	if err := e.pool.QueryRow(ctx, `SELECT id FROM tenants WHERE code = $1`, code).Scan(&tenantID); err != nil {
 		t.Fatalf("查询第二租户失败: %v", err)
 	}
+	// 只在本用例期间保留第二租户：测试结束即删除（凭证/版本随租户级联清理），
+	// 避免污染共享测试库或触发其它用例对"额外租户存在"的假设。
+	t.Cleanup(func() {
+		_, _ = e.pool.Exec(context.Background(),
+			`DELETE FROM tenants WHERE id = $1 AND code = $2`, tenantID, code)
+	})
 	return tenantID
 }
 
