@@ -147,6 +147,21 @@ compliance:
     task_logs: 180
     export_files: 90
 
+vault:
+  # 可选：Vault KV v2 连接（20 §七、24 §三/§十四）。address 留空 = 不启用 vault:// 引用，
+  # 此时 vault:// 引用会返回可操作错误；env:/file:// 引用不受影响。
+  # 引用语法：vault://<mount>/<path>#<field> → GET /v1/<mount>/data/<path> 取 data.data[field]。
+  address: ""
+  # token 只写 secret 引用（env:变量名 或 file:///绝对路径），禁止把 token 明文写进配置/仓库；
+  # 只配置 address 时缺省为 env:DGP_VAULT_TOKEN。
+  token_ref: ""
+  namespace: ""
+  timeout: 5s
+  # 可选自定义 CA 证书（PEM，绝对路径），用于校验 Vault 服务端证书。
+  ca_cert_path: ""
+  # 跳过服务端证书校验：默认 false；仅 debug 模式可显式开启（release 模式配置校验拒绝）。
+  insecure_skip_verify: false
+
 import_export:
   max_file_bytes: 104857600 # 100MB（12 §十三）
   max_objects: 20000

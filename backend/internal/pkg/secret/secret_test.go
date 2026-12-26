@@ -42,7 +42,7 @@ func TestResolveRejectsInvalid(t *testing.T) {
 		"未设置的环境变量":    "env:DGP_NOT_EXIST_VAR",
 		"缺少文件路径":      "file://",
 		"文件不存在":       "file:///not/exist/secret",
-		"vault 未接入":   "vault://secret/jwt#key",
+		"vault 未配置":   "vault://secret/jwt#key",
 		"未加前缀的明文(生产)": "plain-text-secret",
 	}
 	for name, ref := range cases {
@@ -99,7 +99,7 @@ func TestCheckNeverReturnsValue(t *testing.T) {
 	}
 }
 
-// TestCheckFileAndVault 验证 file:// 可用性与 vault:// 未接入时的诚实失败。
+// TestCheckFileAndVault 验证 file:// 可用性与 vault:// 未配置时的诚实失败。
 func TestCheckFileAndVault(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "secret")
 	if err := os.WriteFile(path, []byte("file-secret-value\n"), 0o600); err != nil {
@@ -113,9 +113,9 @@ func TestCheckFileAndVault(t *testing.T) {
 	}
 	ok, reason := (Resolver{}).Check("vault://secret/target#password")
 	if ok {
-		t.Fatal("vault:// 尚未接入，不应报告可解析")
+		t.Fatal("Vault 未配置时 vault:// 不应报告可解析")
 	}
-	if !strings.Contains(reason, "Vault") || !strings.Contains(reason, "尚未接入") {
-		t.Fatalf("vault:// 失败原因应说明未接入，实际 %q", reason)
+	if !strings.Contains(reason, "Vault 未配置") || !strings.Contains(reason, "DGP_VAULT_ADDRESS") {
+		t.Fatalf("vault:// 未配置时失败原因应给出可操作提示，实际 %q", reason)
 	}
 }

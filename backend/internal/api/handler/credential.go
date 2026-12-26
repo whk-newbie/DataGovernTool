@@ -1,4 +1,4 @@
-// Package handler 的目标系统凭证接口（20 §七、25 §3.6；迁移 000027）。
+// Package handler 的目标系统凭证接口（20 §七、25 §3.6；迁移 000027/000028）。
 //
 // 路由（全部要求 setting:manage）：
 //
@@ -10,7 +10,8 @@
 //	POST   /api/v1/system/credentials/{credential_id}/revoke   吊销（终态、不可恢复；原因必填）
 //	POST   /api/v1/system/credential-refs/check                引用可用性检查（只返回是否可解析，不返回值）
 //
-// 安全约定：请求只接收 secret 引用（`secret_ref`），响应/审计/日志都不包含解析后的密钥值；
+// 引用支持 env: / file:// / vault://（Vault KV v2）；安全约定：请求只接收 secret 引用（`secret_ref`），
+// 响应/审计/日志都不包含解析后的密钥值；
 // 参数校验失败的错误信息不回显用户输入（避免误贴明文时经响应/日志泄漏）。
 package handler
 

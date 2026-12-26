@@ -3,13 +3,14 @@
  * 目标系统凭证管理（25 §3.6 `/system/credentials`；20 §七；迁移 000027）。
  *
  * 定位：管理「平台/Agent↔目标业务系统」的凭证**引用**（secret 引用），不管理、不接收、不显示明文：
- *   - 登记：只填引用（env:变量名 / file:///绝对路径），明文放外部 secret 存储；
+ *   - 登记：只填引用（env:变量名 / file:///绝对路径 / vault://挂载名/路径#字段名），明文放外部 secret 存储；
  *   - 轮换：登记新引用并推进版本，旧版本退役保留（可追溯）；
  *   - 吊销：终态、不可恢复（原因必填写入审计；记录与版本历史保留）；
  *   - 可用性检查：只回答引用当前是否可解析，**不返回/不显示密钥值**。
  *
  * 权限：setting:manage（25 §3.6）；凭证按租户隔离，平台管理员需先在页面顶部选择目标租户。
- * 边界：本页不把凭证注入 Agent 运行时（另行设计/联调）；不伪造 Vault 集成（vault:// 暂不支持登记）。
+ * 边界：本页不把凭证注入 Agent 运行时（另行设计/联调），也不产生 credential.use 取用审计；
+ * 解析后的值不进入本页响应/日志/审计；引用可用性检查只回答"能否解析"。
  */
 import { Lock, Plus, Refresh, RefreshRight, Search, View } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -374,7 +375,8 @@ onMounted(load)
           <span class="credentials__muted">
             只登记 secret 引用（{{ SECRET_REF_FORMATS_TEXT }}），明文放外部 secret 存储 （Vault/KMS
             或挂载的密钥文件）。引用不是密钥本身，本页不接收、不显示解析后的值；
-            引用可用性检查只返回"能否解析"。vault:// 尚未接入解析器，暂不支持登记。
+            引用可用性检查只返回"能否解析"，不返回密钥值。vault:// 解析需要后端配置 Vault 连接
+            （DGP_VAULT_ADDRESS / DGP_VAULT_TOKEN_REF）；未配置时登记仍可保存，可用性检查会提示不可解析。
           </span>
         </template>
       </el-alert>
@@ -542,7 +544,7 @@ onMounted(load)
           <el-input
             v-model="createForm.secretRef"
             maxlength="500"
-            placeholder="env:TARGET_PASSWORD 或 file:///run/secrets/target"
+            placeholder="env:TARGET_PASSWORD、file:///run/secrets/target 或 vault://secret/target#password"
           />
           <div class="credentials__hint">
             只填引用，<strong>不要填密钥本身</strong>。支持 {{ SECRET_REF_FORMATS_TEXT }}。
@@ -658,7 +660,7 @@ onMounted(load)
           <el-input
             v-model="rotateForm.secretRef"
             maxlength="500"
-            placeholder="env:TARGET_PASSWORD_V2 或 file:///run/secrets/target-v2"
+            placeholder="env:TARGET_PASSWORD_V2、file:///run/secrets/target-v2 或 vault://secret/target-v2#password"
           />
           <div class="credentials__hint">
             只登记新引用；请先在外部 secret 存储准备对应值。旧版本会退役并保留在版本历史中。

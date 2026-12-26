@@ -4,8 +4,9 @@
  * 权威来源：20 §七（凭证管理：统一 secret 引用，前端永不收明文）、
  * 25 §3.6（`/system/credentials`，permission setting:manage，值不显示）。
  *
- * 与后端 `service.ValidateSecretRef` 同口径：只接受 `env:变量名` 与 `file:///绝对路径`；
- * 拒绝裸字符串/明文与 `vault://`（解析器尚未接入）。**校验提示不回显用户输入**——
+ * 与后端 `service.ValidateSecretRef`、`secret.ParseVaultRef` 同口径：接受 `env:变量名`、
+ * `file:///绝对路径` 与 `vault://<mount>/<path>#<field>`（Vault KV v2）。
+ * 拒绝裸字符串/明文与格式非法的引用。**校验提示不回显用户输入**——
  * 用户可能误把真实口令粘进引用框，回显会把明文带进界面提示/日志。
  */
 import type {
@@ -22,15 +23,21 @@ export const SECRET_REF_NOTICE = '只登记引用，值放外部 secret 存储�
 export const SECRET_REF_FORMATS = [
   { kind: 'env', label: '环境变量', example: 'env:TARGET_PASSWORD' },
   { kind: 'file', label: '挂载的密钥文件', example: 'file:///run/secrets/target' },
+  { kind: 'vault', label: 'Vault KV v2', example: 'vault://secret/target#password' },
 ] as const
 
 /** 支持格式的一句话说明（页面提示用）。 */
-export const SECRET_REF_FORMATS_TEXT = 'env:变量名（环境变量）、file:///绝对路径（挂载的密钥文件）'
+export const SECRET_REF_FORMATS_TEXT =
+  'env:变量名（环境变量）、file:///绝对路径（挂载的密钥文件）、vault://挂载名/路径#字段名（Vault KV v2）'
 
 /** 引用类型标签。 */
 export type SecretRefKind = 'env' | 'file' | 'vault' | ''
 
 const ENV_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/
+/** vault:// 挂载名/路径段：[A-Za-z0-9._-]+ 且不是 . / ..（必须含至少一个非点字符）。 */
+const VAULT_SEGMENT_PATTERN = /^[A-Za-z0-9._-]*[A-Za-z0-9_-][A-Za-z0-9._-]*$/
+/** vault:// 字段名：不含空白、控制字符、#、/、?、&。 */
+const VAULT_FIELD_PATTERN = /^[^\s#/?&\u0000-\u001f\u007f]+$/
 const MAX_REF_LENGTH = 500
 /** 空白或控制字符（含换行/制表符）：引用必须是单个 token。 */
 const WHITESPACE_OR_CONTROL = /[\s\u0000-\u001f\u007f]/
@@ -58,7 +65,7 @@ export function secretRefKind(raw: string): SecretRefKind {
 export function validateSecretRef(raw: string): string {
   const value = raw.trim()
   if (!value) {
-    return '请填写密钥引用（如 env:TARGET_PASSWORD、file:///run/secrets/target），不是密钥本身'
+    return '请填写密钥引用（如 env:TARGET_PASSWORD、file:///run/secrets/target、vault://secret/target#password），不是密钥本身'
   }
   if (value.length > MAX_REF_LENGTH) {
     return `密钥引用过长（最多 ${MAX_REF_LENGTH} 个字符）`
@@ -90,9 +97,23 @@ export function validateSecretRef(raw: string): string {
     return ''
   }
   if (value.startsWith('vault://')) {
-    return 'vault:// 引用尚未接入解析器，本平台暂不支持登记：请改用 env: 或 file:// 引用（明文仍放外部 secret 存储）'
+    const rest = value.slice('vault://'.length)
+    const hashIndex = rest.indexOf('#')
+    if (hashIndex <= 0) {
+      return 'vault:// 引用格式非法：应为 vault://挂载名/路径#字段名（如 vault://secret/target#password）'
+    }
+    const pathPart = rest.slice(0, hashIndex)
+    const field = rest.slice(hashIndex + 1)
+    if (!VAULT_FIELD_PATTERN.test(field)) {
+      return 'vault:// 字段名非法：不能为空，且不能包含空白、控制字符、#、/、?、&'
+    }
+    const segments = pathPart.split('/')
+    if (segments.length < 2 || segments.some((segment) => !VAULT_SEGMENT_PATTERN.test(segment))) {
+      return 'vault:// 挂载名/路径非法：应为 挂载名/路径（至少两段），每段只含字母、数字、点、下划线、短横线，且不能是 . 或 ..'
+    }
+    return ''
   }
-  return '密钥引用必须以 env: 或 file:// 开头（示例：env:TARGET_PASSWORD、file:///run/secrets/target）；本平台不接受明文或其它格式，明文请放外部 secret 存储'
+  return '密钥引用必须以 env:、file:// 或 vault:// 开头（示例：env:TARGET_PASSWORD、file:///run/secrets/target、vault://secret/target#password）；本平台不接受明文或其它格式，明文请放外部 secret 存储'
 }
 
 /** 凭证状态中文标签（界面不展示 active/revoked 内部值）。 */

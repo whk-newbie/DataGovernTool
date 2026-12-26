@@ -6,9 +6,12 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"time"
+	"unicode"
 
 	"gopkg.in/yaml.v3"
 
@@ -37,6 +40,7 @@ type Config struct {
 	Qc           QcConfig           `yaml:"qc"`
 	Log          LogConfig          `yaml:"log"`
 	ImportExport ImportExportConfig `yaml:"import_export"`
+	Vault        VaultConfig        `yaml:"vault"`
 }
 
 // ServerConfig 是 HTTP 服务参数。
@@ -259,6 +263,38 @@ type ImportExportConfig struct {
 	PreviewTokenTTL time.Duration `yaml:"preview_token_ttl"`
 }
 
+// VaultConfig 是 Vault KV v2 接入配置（20 §七、24 §三/§十四）。
+//
+// 约定：
+//   - address 留空表示**不启用** vault:// 引用（env:/file:// 不受影响）；
+//   - token 本身不写进配置：只写 token_ref（env:变量名 或 file:///绝对路径），
+//     由 secret.Resolver 在解析时读取；token 不进入日志/错误/配置；
+//   - ca_cert_path 与 insecure_skip_verify 互斥；insecure_skip_verify 默认 false，
+//     且仅允许在 debug 模式显式开启（release 模式配置校验拒绝）。
+type VaultConfig struct {
+	// Address 是 Vault 地址（如 https://vault.internal:8200）；为空表示未配置 Vault。
+	Address string `yaml:"address"`
+	// TokenRef 是 Vault token 的 secret 引用（env:变量名 或 file:///绝对路径）；
+	// 仅配置 address 时缺省为 env:DGP_VAULT_TOKEN。
+	TokenRef string `yaml:"token_ref"`
+	// Namespace 是可选的 Vault Enterprise namespace。
+	Namespace string `yaml:"namespace"`
+	// Timeout 是单次 Vault 请求超时（缺省 5s）。
+	Timeout time.Duration `yaml:"timeout"`
+	// CACertPath 是可选的自定义 CA 证书路径（PEM，绝对路径）。
+	CACertPath string `yaml:"ca_cert_path"`
+	// InsecureSkipVerify 跳过 Vault 服务端证书校验（默认 false；仅 debug 模式可开启）。
+	InsecureSkipVerify bool `yaml:"insecure_skip_verify"`
+}
+
+// Configured 返回是否启用了 Vault（以 address 是否为空判定）。
+func (v VaultConfig) Configured() bool {
+	return strings.TrimSpace(v.Address) != ""
+}
+
+// vaultEnvNamePattern 是 token_ref 中 env: 变量名的格式（与 secret 包一致）。
+var vaultEnvNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
 // Load 从指定路径读取并校验配置。
 func Load(path string) (*Config, error) {
 	raw, err := os.ReadFile(path)
@@ -364,6 +400,13 @@ func (c *Config) applyDefaults() {
 		// 缺省从环境变量读取：既是容器友好形态，也避免把密钥写进配置文件。
 		c.Auth.JWT.SecretRef = "env:DGP_JWT_SECRET"
 	}
+	if c.Vault.Timeout == 0 {
+		c.Vault.Timeout = 5 * time.Second
+	}
+	if c.Vault.Address != "" && strings.TrimSpace(c.Vault.TokenRef) == "" {
+		// 只配置了地址时给一个容器友好的缺省引用；token 本身仍由 env:/file:// 提供。
+		c.Vault.TokenRef = "env:DGP_VAULT_TOKEN"
+	}
 }
 
 // Validate 校验必填项与关键枚举。
@@ -400,9 +443,75 @@ func (c *Config) Validate() error {
 	if c.ImportExport.MaxFileBytes < 0 || c.ImportExport.MaxObjects < 0 {
 		problems = append(problems, "import_export 上限不能为负数")
 	}
+	problems = append(problems, c.validateVault()...)
 
 	if len(problems) > 0 {
 		return fmt.Errorf("配置校验失败: %s", strings.Join(problems, "; "))
 	}
 	return nil
+}
+
+// validateVault 校验 Vault 配置（未启用 Vault 时允许 address/token_ref 为空）。
+func (c *Config) validateVault() []string {
+	var problems []string
+	address := strings.TrimSpace(c.Vault.Address)
+	tokenRef := strings.TrimSpace(c.Vault.TokenRef)
+	namespace := strings.TrimSpace(c.Vault.Namespace)
+	caCertPath := strings.TrimSpace(c.Vault.CACertPath)
+
+	if address == "" {
+		if tokenRef != "" || namespace != "" || caCertPath != "" || c.Vault.InsecureSkipVerify {
+			problems = append(problems, "vault.address 不能为空（已设置 vault.token_ref/namespace/ca_cert_path/insecure_skip_verify）")
+		}
+		return problems
+	}
+
+	parsed, err := url.Parse(address)
+	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		problems = append(problems, "vault.address 必须是合法的 http(s) 地址（如 https://vault.internal:8200）")
+	} else {
+		if parsed.User != nil {
+			problems = append(problems, "vault.address 不能包含用户信息：Vault token 请通过 vault.token_ref 提供")
+		}
+		if parsed.RawQuery != "" || parsed.Fragment != "" {
+			problems = append(problems, "vault.address 不能包含查询参数或片段")
+		}
+	}
+
+	switch {
+	case strings.HasPrefix(tokenRef, "env:"):
+		name := strings.TrimSpace(strings.TrimPrefix(tokenRef, "env:"))
+		if !vaultEnvNamePattern.MatchString(name) {
+			problems = append(problems, "vault.token_ref 的 env: 变量名非法：应以字母或下划线开头，只含字母、数字、下划线")
+		}
+	case strings.HasPrefix(tokenRef, "file://"):
+		path := strings.TrimSpace(strings.TrimPrefix(tokenRef, "file://"))
+		if path == "" || !strings.HasPrefix(path, "/") {
+			problems = append(problems, "vault.token_ref 的 file:// 引用必须使用绝对路径（示例：file:///run/secrets/vault_token）")
+		}
+	default:
+		problems = append(problems, "vault.token_ref 必须是 env:变量名 或 file:///绝对路径 的 secret 引用（禁止写明文 token，也不支持 vault://）")
+	}
+
+	for _, r := range namespace {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			problems = append(problems, "vault.namespace 不能包含空白或控制字符")
+			break
+		}
+	}
+	if c.Vault.Timeout < 0 {
+		problems = append(problems, "vault.timeout 不能为负数")
+	}
+	if caCertPath != "" {
+		if !strings.HasPrefix(caCertPath, "/") {
+			problems = append(problems, "vault.ca_cert_path 必须是绝对路径")
+		}
+		if c.Vault.InsecureSkipVerify {
+			problems = append(problems, "vault.ca_cert_path 与 vault.insecure_skip_verify 不能同时设置")
+		}
+	}
+	if c.Vault.InsecureSkipVerify && c.Server.Mode == "release" {
+		problems = append(problems, "vault.insecure_skip_verify 仅允许在 debug 模式显式开启（release 模式请配置 vault.ca_cert_path 校验服务端证书）")
+	}
+	return problems
 }

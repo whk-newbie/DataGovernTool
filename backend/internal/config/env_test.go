@@ -159,6 +159,12 @@ func TestEnvNames(t *testing.T) {
 		"DGP_STORAGE_ENDPOINT",
 		"DGP_LOGGER_FORMAT",
 		"DGP_COMPLIANCE_SECRET_DENY_EXPORT",
+		"DGP_VAULT_ADDRESS",
+		"DGP_VAULT_TOKEN_REF",
+		"DGP_VAULT_NAMESPACE",
+		"DGP_VAULT_TIMEOUT",
+		"DGP_VAULT_CA_CERT_PATH",
+		"DGP_VAULT_INSECURE_SKIP_VERIFY",
 	} {
 		if _, ok := index[want]; !ok {
 			t.Errorf("缺少环境变量名：%s", want)

@@ -29,6 +29,164 @@ func TestLoadExampleConfig(t *testing.T) {
 	if !cfg.Compliance.SecretDenyExport {
 		t.Error("compliance.secret_deny_export 默认应为 true（20 §4.1）")
 	}
+	if cfg.Vault.Configured() {
+		t.Errorf("示例配置默认不应启用 Vault: %+v", cfg.Vault)
+	}
+	if cfg.Vault.Timeout != 5*time.Second {
+		t.Errorf("vault.timeout 默认应为 5s，实际 %s", cfg.Vault.Timeout)
+	}
+}
+
+// TestVaultDefaults 验证 Vault 缺省值：timeout=5s；仅配置地址时 token_ref 缺省 env:DGP_VAULT_TOKEN。
+func TestVaultDefaults(t *testing.T) {
+	cfg := &Config{}
+	cfg.applyDefaults()
+	if cfg.Vault.Timeout != 5*time.Second {
+		t.Errorf("vault.timeout 默认应为 5s，实际 %s", cfg.Vault.Timeout)
+	}
+	if cfg.Vault.TokenRef != "" {
+		t.Errorf("未配置地址时不应填充 token_ref，实际 %q", cfg.Vault.TokenRef)
+	}
+
+	cfg.Vault.Address = "https://vault.internal:8200"
+	cfg.applyDefaults()
+	if cfg.Vault.TokenRef != "env:DGP_VAULT_TOKEN" {
+		t.Errorf("配置地址后 token_ref 缺省应为 env:DGP_VAULT_TOKEN，实际 %q", cfg.Vault.TokenRef)
+	}
+}
+
+// TestLoadVaultEnvOverrides 验证 Vault 配置可用 DGP_VAULT_* 环境变量覆盖。
+func TestLoadVaultEnvOverrides(t *testing.T) {
+	t.Setenv("DGP_VAULT_ADDRESS", "https://vault.internal:8200")
+	t.Setenv("DGP_VAULT_TOKEN_REF", "file:///run/secrets/vault_token")
+	t.Setenv("DGP_VAULT_NAMESPACE", "ns-team-a")
+	t.Setenv("DGP_VAULT_TIMEOUT", "3s")
+	t.Setenv("DGP_VAULT_CA_CERT_PATH", "/etc/vault/ca.pem")
+	t.Setenv("DGP_VAULT_INSECURE_SKIP_VERIFY", "false")
+
+	cfg, err := Load(writeConfig(t))
+	if err != nil {
+		t.Fatalf("Load 失败: %v", err)
+	}
+	if !cfg.Vault.Configured() {
+		t.Fatal("vault 应视为已配置")
+	}
+	if cfg.Vault.Address != "https://vault.internal:8200" || cfg.Vault.TokenRef != "file:///run/secrets/vault_token" ||
+		cfg.Vault.Namespace != "ns-team-a" || cfg.Vault.Timeout != 3*time.Second ||
+		cfg.Vault.CACertPath != "/etc/vault/ca.pem" || cfg.Vault.InsecureSkipVerify {
+		t.Fatalf("vault 环境变量覆盖不符: %+v", cfg.Vault)
+	}
+}
+
+// TestLoadVaultOnlyAddressDefaultsTokenRef 验证只设置地址时 token_ref 缺省为 env:DGP_VAULT_TOKEN。
+func TestLoadVaultOnlyAddressDefaultsTokenRef(t *testing.T) {
+	t.Setenv("DGP_VAULT_ADDRESS", "http://vault:8200")
+	cfg, err := Load(writeConfig(t))
+	if err != nil {
+		t.Fatalf("Load 失败: %v", err)
+	}
+	if cfg.Vault.TokenRef != "env:DGP_VAULT_TOKEN" {
+		t.Fatalf("token_ref 缺省不符: %q", cfg.Vault.TokenRef)
+	}
+	if cfg.Vault.Timeout != 5*time.Second {
+		t.Fatalf("timeout 缺省不符: %s", cfg.Vault.Timeout)
+	}
+}
+
+// TestValidateVaultConfig 验证 Vault 配置校验（地址/token 引用/CA/TLS/模式）。
+func TestValidateVaultConfig(t *testing.T) {
+	cases := []struct {
+		name    string
+		mutate  func(*Config)
+		wantErr bool
+	}{
+		{"未配置 Vault 合法", func(c *Config) {}, false},
+		{"合法配置（env token + namespace + CA）", func(c *Config) {
+			c.Vault.Address = "https://vault.internal:8200"
+			c.Vault.TokenRef = "env:DGP_VAULT_TOKEN"
+			c.Vault.Namespace = "ns-team-a"
+			c.Vault.CACertPath = "/etc/vault/ca.pem"
+		}, false},
+		{"合法配置（file token）", func(c *Config) {
+			c.Vault.Address = "http://vault:8200"
+			c.Vault.TokenRef = "file:///run/secrets/vault_token"
+		}, false},
+		{"debug 模式显式跳过证书校验", func(c *Config) {
+			c.Vault.Address = "https://vault.internal:8200"
+			c.Vault.TokenRef = "env:DGP_VAULT_TOKEN"
+			c.Vault.InsecureSkipVerify = true
+		}, false},
+		{"仅设置 token_ref 无地址", func(c *Config) {
+			c.Vault.TokenRef = "env:DGP_VAULT_TOKEN"
+		}, true},
+		{"仅设置 namespace 无地址", func(c *Config) {
+			c.Vault.Namespace = "ns"
+		}, true},
+		{"地址非 http(s)", func(c *Config) {
+			c.Vault.Address = "vault.internal:8200"
+			c.Vault.TokenRef = "env:DGP_VAULT_TOKEN"
+		}, true},
+		{"地址含用户信息", func(c *Config) {
+			c.Vault.Address = "https://user:pass@vault.internal:8200"
+			c.Vault.TokenRef = "env:DGP_VAULT_TOKEN"
+		}, true},
+		{"token_ref 明文", func(c *Config) {
+			c.Vault.Address = "https://vault.internal:8200"
+			c.Vault.TokenRef = "hvs.plaintext-token"
+		}, true},
+		{"token_ref 为 vault:// 自引用", func(c *Config) {
+			c.Vault.Address = "https://vault.internal:8200"
+			c.Vault.TokenRef = "vault://secret/vault-token#value"
+		}, true},
+		{"token_ref env 变量名非法", func(c *Config) {
+			c.Vault.Address = "https://vault.internal:8200"
+			c.Vault.TokenRef = "env:1BAD"
+		}, true},
+		{"token_ref file 相对路径", func(c *Config) {
+			c.Vault.Address = "https://vault.internal:8200"
+			c.Vault.TokenRef = "file://relative/token"
+		}, true},
+		{"CA 与 insecure 同时设置", func(c *Config) {
+			c.Vault.Address = "https://vault.internal:8200"
+			c.Vault.TokenRef = "env:DGP_VAULT_TOKEN"
+			c.Vault.CACertPath = "/etc/vault/ca.pem"
+			c.Vault.InsecureSkipVerify = true
+		}, true},
+		{"CA 相对路径", func(c *Config) {
+			c.Vault.Address = "https://vault.internal:8200"
+			c.Vault.TokenRef = "env:DGP_VAULT_TOKEN"
+			c.Vault.CACertPath = "ca.pem"
+		}, true},
+		{"release 模式禁止跳过证书校验", func(c *Config) {
+			c.Server.Mode = "release"
+			c.Vault.Address = "https://vault.internal:8200"
+			c.Vault.TokenRef = "env:DGP_VAULT_TOKEN"
+			c.Vault.InsecureSkipVerify = true
+		}, true},
+		{"namespace 含空白", func(c *Config) {
+			c.Vault.Address = "https://vault.internal:8200"
+			c.Vault.TokenRef = "env:DGP_VAULT_TOKEN"
+			c.Vault.Namespace = "ns team"
+		}, true},
+		{"timeout 为负", func(c *Config) {
+			c.Vault.Address = "https://vault.internal:8200"
+			c.Vault.TokenRef = "env:DGP_VAULT_TOKEN"
+			c.Vault.Timeout = -time.Second
+		}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := validConfig()
+			tc.mutate(cfg)
+			err := cfg.Validate()
+			if tc.wantErr && err == nil {
+				t.Fatalf("期望配置校验失败，实际通过")
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("期望配置校验通过，实际: %v", err)
+			}
+		})
+	}
 }
 
 // TestApplyDefaults 校验缺省值填充逻辑。

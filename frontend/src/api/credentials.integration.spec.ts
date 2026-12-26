@@ -61,9 +61,20 @@ describe('目标系统凭证联调', () => {
     expect(invalid.resolvable).toBe(false)
     expect(JSON.stringify(invalid)).not.toContain(rawPlain)
 
+    // vault:// 已接入解析器：格式合法；是否可解析取决于后端是否配置了 Vault 连接，
+    // 未配置时 reason 应给出可操作提示（且不含密钥值/回显整条引用之外的内容）。
     const vault = await checkCredentialRef('vault://secret/target#password')
-    expect(vault.format_valid).toBe(false)
-    expect(vault.reason ?? '').toContain('尚未接入')
+    expect(vault.format_valid).toBe(true)
+    expect(vault.prefix).toBe('vault')
+    if (!vault.resolvable) {
+      expect(vault.reason ?? '').not.toBe('')
+      expect(vault.reason ?? '').not.toContain('尚未接入')
+    }
+
+    const malformedVault = await checkCredentialRef('vault://secret/target')
+    expect(malformedVault.format_valid).toBe(false)
+    expect(malformedVault.resolvable).toBe(false)
+    expect(JSON.stringify(malformedVault)).not.toContain('尚未接入')
 
     const env = await checkCredentialRef('env:DGP_NOT_CONFIGURED_FOR_TEST')
     expect(env.format_valid).toBe(true)

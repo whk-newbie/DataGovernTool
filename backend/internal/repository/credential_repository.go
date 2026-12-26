@@ -1,7 +1,7 @@
 // Package repository 的目标系统凭证仓储（20 §七、25 §3.6；迁移 000027）。
 //
 // 安全约定（20 §七）：
-//   - 本仓储只读写 **secret 引用**（env:VAR / file:///abs/path），**明文不落库**；
+//   - 本仓储只读写 **secret 引用**（env:VAR / file:///abs/path / vault://<mount>/<path>#<field>），**明文不落库**；
 //   - 所有查询都显式带 `tenant_id` 条件（与 RLS 双重保险，严格租户边界）；
 //   - 轮换：旧版本置 retired 保留、新版本置 active、主表推进 current_version；
 //   - 吊销：版本置 retired、主表置 revoked；记录保留，不可恢复（服务层拒绝后续变更）。
