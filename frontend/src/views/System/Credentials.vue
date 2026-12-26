@@ -9,8 +9,8 @@
  *   - 可用性检查：只回答引用当前是否可解析，**不返回/不显示密钥值**。
  *
  * 权限：setting:manage（25 §3.6）；凭证按租户隔离，平台管理员需先在页面顶部选择目标租户。
- * 边界：本页不把凭证注入 Agent 运行时（另行设计/联调），也不产生 credential.use 取用审计；
- * 解析后的值不进入本页响应/日志/审计；引用可用性检查只回答"能否解析"。
+ * 边界：本页只管理引用，不显示解析值；Agent 运行时在服务端启用凭证获取后可按名称取用凭证，
+ * 每次取用写 credential.use 审计（不含值）；引用可用性检查只回答"能否解析"。
  */
 import { Lock, Plus, Refresh, RefreshRight, Search, View } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -377,6 +377,8 @@ onMounted(load)
             或挂载的密钥文件）。引用不是密钥本身，本页不接收、不显示解析后的值；
             引用可用性检查只返回"能否解析"，不返回密钥值。vault:// 解析需要后端配置 Vault 连接
             （DGP_VAULT_ADDRESS / DGP_VAULT_TOKEN_REF）；未配置时登记仍可保存，可用性检查会提示不可解析。
+            Agent 运行时在服务端启用凭证获取后可按名称取用凭证，每次取用写 credential.use 审计，审计只含引用/用途；
+            本页仍不显示任何解析后的值。
           </span>
         </template>
       </el-alert>
