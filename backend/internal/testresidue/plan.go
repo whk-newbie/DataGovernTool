@@ -839,6 +839,8 @@ SELECT
     (SELECT count(*) FROM public.data_contract_versions WHERE data_asset_id = ANY($1::bigint[])),
     (SELECT count(*) FROM public.capture_record_refs WHERE asset_code = ANY($2::text[])),
     (SELECT count(*) FROM public.qc_template_asset_bindings WHERE asset_code = ANY($2::text[])),
+    (SELECT count(*) FROM public.fill_execution_logs
+      WHERE remediation_item_id IN (SELECT id FROM public.remediation_items WHERE asset_code = ANY($2::text[]))),
     (SELECT count(*) FROM public.remediation_items WHERE asset_code = ANY($2::text[])),
     (SELECT count(*) FROM public.qc_issues WHERE asset_code = ANY($2::text[])),
     (SELECT count(*) FROM public.data_assets WHERE id = ANY($1::bigint[]))`
@@ -855,6 +857,7 @@ var metadataCountTables = []string{
 	"data_contract_versions",
 	"capture_record_refs",
 	"qc_template_asset_bindings",
+	"fill_execution_logs",
 	"remediation_items",
 	"qc_issues",
 	"data_assets",
@@ -883,6 +886,7 @@ func countMetadata(ctx context.Context, q querier, assetIDs []int64, assetCodes 
 var codeMetadataTables = []string{
 	"capture_record_refs",
 	"qc_template_asset_bindings",
+	"fill_execution_logs",
 	"remediation_items",
 	"qc_issues",
 }
@@ -891,6 +895,8 @@ const codeMetadataCountSQL = `
 SELECT
     (SELECT count(*) FROM public.capture_record_refs WHERE asset_code = ANY($1::text[])),
     (SELECT count(*) FROM public.qc_template_asset_bindings WHERE asset_code = ANY($1::text[])),
+    (SELECT count(*) FROM public.fill_execution_logs
+      WHERE remediation_item_id IN (SELECT id FROM public.remediation_items WHERE asset_code = ANY($1::text[]))),
     (SELECT count(*) FROM public.remediation_items WHERE asset_code = ANY($1::text[])),
     (SELECT count(*) FROM public.qc_issues WHERE asset_code = ANY($1::text[]))`
 

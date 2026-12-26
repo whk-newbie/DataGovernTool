@@ -94,8 +94,10 @@ type metadataDelete struct {
 //     qc_issues（先删引用它的 remediation_items，避免 FK 阻塞）。
 //
 // 有意不清理（见 README / 命令帮助）：capture_batches/business_batches、capture_batch_assets 之外
-// 的批次数据、qc_runs/qc_summaries、QC 规则/模板本体、fill_* / remediation_batches 历史归档表、
-// 审计日志。它们无法仅凭资产码安全归属，或属于审计/配置共享对象，留给人工处理。
+// 的批次数据、qc_runs/qc_summaries、QC 规则/模板本体、fill_template_definitions /
+// remediation_batches / recheck_runs 历史归档表本体、审计日志。它们无法仅凭资产码安全归属，
+// 或属于审计/配置共享对象，留给人工处理。测试资产自己的 remediation_items 及其关联
+// fill_execution_logs 行仍会先于 qc_issues 清理（避免 FK 阻塞）。
 var linkedMetadataDeletes = []metadataDelete{
 	{
 		Table: "workflow_asset_bindings",
@@ -156,6 +158,15 @@ WHERE contract_version_id IN (
 		CodeKeyed: true,
 	},
 	{
+		Table: "fill_execution_logs",
+		SQL: `DELETE FROM public.fill_execution_logs
+WHERE remediation_item_id IN (
+    SELECT id FROM public.remediation_items WHERE asset_code = $1
+)`,
+		Args:      func(_ int64, assetCode string) []any { return []any{assetCode} },
+		CodeKeyed: true,
+	},
+	{
 		Table:     "remediation_items",
 		SQL:       "DELETE FROM public.remediation_items WHERE asset_code = $1",
 		Args:      func(_ int64, assetCode string) []any { return []any{assetCode} },
@@ -187,7 +198,7 @@ func MetadataTableNames() []string {
 
 // CodeMetadataTableNames 返回仅以 asset_code 关联资产的元数据表（按删除顺序）。
 func CodeMetadataTableNames() []string {
-	out := make([]string, 0, 4)
+	out := make([]string, 0, 5)
 	for _, item := range linkedMetadataDeletes {
 		if item.CodeKeyed {
 			out = append(out, item.Table)

@@ -106,8 +106,8 @@ DSN 优先级：`-dsn` > `DGP_TEST_DSN` > 本地开发库默认值
 - `capture_batches`、`business_batches`、`execution_batches`、`task_queue`、`task_results` 等批次/任务数据；
 - `qc_runs`、`qc_summaries`、`qc_snapshots`、`qc_rule_versions`、`qc_template_versions` 等 QC 运行与配置本体
   （仅清理按 `asset_code` 直接关联测试资产的 `qc_issues`、`qc_template_asset_bindings` 行）；
-- `fill_template_definitions`、`remediation_batches`、`recheck_runs`、`fill_execution_logs` 等历史归档表
-  （仅 `remediation_items` 中按 `asset_code` 关联测试资产的行会随 `qc_issues` 一起清理）；
+- `fill_template_definitions`、`remediation_batches`、`recheck_runs` 等历史归档表
+  （仅删除测试资产的 `remediation_items` 及其关联的 `fill_execution_logs` 行，归档表本体不删）；
 - `audit_logs`、`object_change_logs`（审计留痕，不回收）；
 - 名称不命中测试前缀的孤立 capture 表/视图，以及结构/依赖校验不通过的表：dry-run 会列出并保留，
   人工确认后可用 `-prefix` / `-allow-any-suffix` 重新纳入，或手工处理。

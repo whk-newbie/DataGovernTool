@@ -71,7 +71,7 @@ func TestBuildStatementsOrderAndSQL(t *testing.T) {
 		t.Errorf("资产删除参数不符: %#v", last.Args)
 	}
 
-	issueIndex, remediationIndex := -1, -1
+	issueIndex, remediationIndex, fillLogIndex := -1, -1, -1
 	for i, statement := range statements {
 		if statement.MetadataTable == "qc_issues" {
 			issueIndex = i
@@ -79,9 +79,15 @@ func TestBuildStatementsOrderAndSQL(t *testing.T) {
 		if statement.MetadataTable == "remediation_items" {
 			remediationIndex = i
 		}
+		if statement.MetadataTable == "fill_execution_logs" {
+			fillLogIndex = i
+		}
 	}
 	if remediationIndex < 0 || issueIndex < 0 || remediationIndex > issueIndex {
 		t.Errorf("remediation_items(%d) 必须在 qc_issues(%d) 之前删除", remediationIndex, issueIndex)
+	}
+	if fillLogIndex < 0 || remediationIndex < 0 || fillLogIndex > remediationIndex {
+		t.Errorf("fill_execution_logs(%d) 必须在 remediation_items(%d) 之前删除", fillLogIndex, remediationIndex)
 	}
 
 	// 安全断言：不允许 CASCADE / TRUNCATE；所有元数据都在 public schema 上显式限定。
