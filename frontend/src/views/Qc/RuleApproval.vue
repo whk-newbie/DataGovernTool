@@ -262,7 +262,7 @@ onMounted(() => {
         type="info"
         :closable="false"
         show-icon
-        title="规则变更审批已开启：规则发布必须由具备 qc_rule:edit 的用户提交申请，再由其他具备 qc_rule:publish 权限的用户审批通过后自动发布；提交人不能审批自己的申请；待审期间该草稿不可编辑/删除（保证审批内容与发布内容一致）。"
+        title="规则变更审批流程：当平台配置开启「质控规则修改是否需要审批」时，规则发布必须先由具备 qc_rule:edit 权限的用户提交申请，再由其他具备 qc_rule:publish 权限的用户审批通过后自动发布；提交人不能审批自己的申请；待审期间该草稿不可编辑/删除（保证审批内容与发布内容一致）。"
       />
 
       <el-radio-group :model-value="view" size="small" @change="switchView($event as 'all' | 'mine')">
