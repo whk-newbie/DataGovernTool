@@ -27,6 +27,7 @@ from typing import Any
 
 from .client import AgentAPIError, AgentAuthError, AgentClient, ClaimedTask
 from .config import AgentConfig
+from .external import run_external_workflow
 from .handlers import TaskOutcome, get_handler
 from .spool import LogSpool
 
@@ -75,14 +76,34 @@ class WorkerStats:
 
 
 def execute_task(config: AgentConfig, client: AgentClient, task: ClaimedTask) -> TaskOutcome:
-    """执行任务（处理器按 workflow_code 分派）。异常转失败结果，不让 worker 进程崩掉。"""
-    handler = get_handler(str(task.payload.get("workflow_code") or config.workflow_code))
+    """执行任务（按 workflow_code 分派：外部映射优先，否则走本地 handler）。
+
+    外部工作流映射来自 `config.external_workflows`（随 `AgentConfig` 传入 worker 子进程），
+    因此单进程与多 worker 两条路径共用本函数即可同时生效。
+    异常转失败结果，不让 worker 进程崩掉；外部路径的异常详情不外泄（可能含命令参数/路径）。
+    """
+    workflow_code = str(task.payload.get("workflow_code") or config.workflow_code)
+    external_argv = config.external_workflows.get(workflow_code)
     started = time.time()
     try:
-        outcome = handler(task.payload)
+        if external_argv is not None:
+            outcome = run_external_workflow(
+                workflow_code,
+                external_argv,
+                task.payload,
+                timeout_seconds=config.external_timeout_seconds,
+                max_output_bytes=config.external_max_output_bytes,
+            )
+        else:
+            outcome = get_handler(workflow_code)(task.payload)
     except Exception as error:  # noqa: BLE001 —— 处理器异常必须转成失败结果并上报
-        outcome = TaskOutcome(success=False, error_message=f"处理器异常：{error}")
-        logger.exception("任务处理器异常（task_id=%s）", task.task_id)
+        if external_argv is not None:
+            # 外部命令路径：异常详情可能包含 argv/路径/输出，只给受控描述。
+            outcome = TaskOutcome(success=False, error_message="外部工作流执行异常")
+            logger.error("外部工作流执行异常（workflow_code=%s, task_id=%s）", workflow_code, task.task_id)
+        else:
+            outcome = TaskOutcome(success=False, error_message=f"处理器异常：{error}")
+            logger.exception("任务处理器异常（task_id=%s）", task.task_id)
     outcome.source_data = outcome.source_data or {}
     outcome.source_data.setdefault("execution_seconds", round(time.time() - started, 3))
     return outcome

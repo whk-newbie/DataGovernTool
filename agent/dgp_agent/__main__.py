@@ -10,6 +10,7 @@ import sys
 
 from .client import AgentAPIError, AgentAuthError
 from .config import AgentConfig
+from .external import ExternalWorkflowConfigError
 from .handlers import registered_codes
 from .mtls import OpenSSLUnavailable, mtls_env_exports, register_mtls
 from .runtime import AgentRuntime
@@ -78,6 +79,13 @@ def cmd_doctor(config: AgentConfig) -> int:
             "openssl_available": bool(shutil.which("openssl")),
         },
         "handlers": registered_codes(),
+        # 外部工作流只打印受控摘要（workflow_code 与限额），**不打印 argv**（参数可能含凭据/地址）。
+        "external_workflows": {
+            "enabled": bool(config.external_workflows),
+            "workflow_codes": sorted(config.external_workflows),
+            "timeout_seconds": config.external_timeout_seconds,
+            "max_output_bytes": config.external_max_output_bytes,
+        },
         "spool": runtime.spool.stats().__dict__,
         # spool 配额（11 §十二）：运维一眼看出"能用多少磁盘、已经丢了多少"。
         "spool_limits": {
@@ -129,7 +137,12 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--mtls 仅用于 register 子命令")
 
     _configure_logging(args.verbose)
-    config = AgentConfig()
+    try:
+        config = AgentConfig()
+    except ExternalWorkflowConfigError as error:
+        # 外部工作流配置非法必须明确失败，不静默降级为"全部走本地 handler"。
+        print(f"Agent 配置错误：{error}", file=sys.stderr)
+        return 2
     if args.command == "register":
         return cmd_register(config, mtls=args.mtls)
     if args.command == "doctor":

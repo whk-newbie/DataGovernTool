@@ -16,6 +16,7 @@ agent/
     client.py     # 机器面 HTTP 客户端（统一包络解包 / 错误分类）
     mtls.py       # mTLS 入网：openssl 生成私钥+CSR、证书安全落盘（register --mtls）
     handlers.py   # 任务处理器注册表（默认 echo，用于链路自检）
+    external.py   # 通用外部工作流执行桥（配置解析、协议校验、安全边界）
     runtime.py    # 主循环：心跳 → 补报 spool → 领取 → 执行 → 提交 → 上报日志
     spool.py      # 日志本地 spool（后端不可用时缓冲，恢复后补报）
     __main__.py   # CLI：run | register [--mtls] | doctor
@@ -61,6 +62,94 @@ DGP_WORKFLOW_CODE=<wf_code> python3 -m dgp_agent run
 | `DGP_HEARTBEAT_INTERVAL` / `DGP_POLL_INTERVAL` | 10s / 2s | 心跳与轮询节奏 |
 | `DGP_SPOOL_DIR` | `~/.dgp-agent/spool` | 日志本地缓冲目录（不可写时自动降级为不落盘） |
 | `DGP_ONCE` | `false` | `true` 时只跑一轮后退出（验收/CI 用） |
+| `DGP_AGENT_EXTERNAL_WORKFLOWS` / `DGP_AGENT_EXTERNAL_TIMEOUT_SECONDS` / `DGP_AGENT_EXTERNAL_MAX_OUTPUT_BYTES` | 未设置 / `300` / 8 MiB | 通用外部工作流执行桥（详见下节「通用外部工作流执行桥」） |
+
+## 通用外部工作流执行桥（公开桥 + 仓外私有实现）
+
+真实业务工作流往往需要目标系统的代码、地址、凭据与样例，这些**不应进入公开仓库**。Agent 提供
+一个通用的外部工作流执行桥：公开代码只负责「按 `workflow_code` 找到并安全调用配置好的外部命令、
+按协议收集结果」，具体实现由部署方以私有命令/脚本的形式在仓外提供（本仓库不包含任何具体目标系统信息）。
+
+### 配置（环境变量）
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `DGP_AGENT_EXTERNAL_WORKFLOWS` | 未设置（关闭） | JSON object：`workflow_code -> argv 数组`。`argv[0]` 必须是绝对路径；直接 `exec`，**不经过 shell、不查 PATH** |
+| `DGP_AGENT_EXTERNAL_TIMEOUT_SECONDS` | `300` | 单次外部命令超时（正数，秒） |
+| `DGP_AGENT_EXTERNAL_MAX_OUTPUT_BYTES` | `8388608`（8 MiB） | 子进程 stdout 字节上限（正整数） |
+
+示例（占位路径，仅示意格式）：
+
+```bash
+export DGP_AGENT_EXTERNAL_WORKFLOWS='{
+  "example_workflow": [
+    "/opt/example/venv/bin/python",
+    "/opt/example/private/run_workflow.py",
+    "--config",
+    "/etc/example/private/config.yaml"
+  ]
+}'
+export DGP_AGENT_EXTERNAL_TIMEOUT_SECONDS=300
+export DGP_AGENT_EXTERNAL_MAX_OUTPUT_BYTES=8388608
+```
+
+配置校验**严格且显式失败**：非法 JSON、顶层不是对象、`argv` 为空/非字符串数组/含 NUL、`argv[0]` 非绝对路径、
+`workflow_code` 为空或含首尾空白、重复 `workflow_code`、超时非正数、上限非正整数，都会在构造
+`AgentConfig` 时抛出 `ExternalWorkflowConfigError`；CLI 启动时打印配置错误并以退出码 2 退出，
+**不会静默降级**成「全部走本地 handler」。错误消息不回显 argv 元素（避免把参数里的地址/凭据打进日志）。
+
+### 分派规则与生效范围
+
+- 领取任务后沿用现有 `workflow_code` 解析语义：**任务 payload 中的 `workflow_code` 优先，缺省用 `DGP_WORKFLOW_CODE`**；
+- 该 `workflow_code` 在 `DGP_AGENT_EXTERNAL_WORKFLOWS` 映射中 → 执行对应外部命令；
+- 不在映射中 → 继续走现有本地 handler（注册表未注册时回退 `echo`），行为不变；
+- 分派接在共用执行路径 `worker.execute_task` 上，配置随 `AgentConfig` 传入 worker 子进程，
+  因此**单进程（`DGP_ONCE`/`run_once`）与多 worker 池（`worker_main`）都生效**，无需额外开关；
+- `python3 -m dgp_agent doctor` 的 `external_workflows` 字段只展示启用状态、workflow_code 列表与限额，不展示 argv。
+
+### 执行协议
+
+stdin 写入任务 payload 的 JSON（UTF-8）；子进程必须把**单个 JSON object** 写到 stdout：
+
+```json
+{
+  "success": true,
+  "source_data": {"record_id": "R-1"},
+  "source_system": "external-source",
+  "source_record_id": "R-1",
+  "error_message": "",
+  "logs": [
+    {"level": "info", "message": "采集完成", "metadata": {"record_id": "R-1"}}
+  ]
+}
+```
+
+- `success` 必填且必须是布尔值；`source_data` 必须是对象；`source_system`/`source_record_id`/`error_message`
+  必须是字符串；`logs` 必须是数组；
+- `logs` 逐条做基本结构校验（`level`/`message` 为字符串、`metadata` 为对象，缺省 `{}`）：只有通过校验的条目
+  会被转发，额外字段不透传，未通过校验的条目被丢弃并只记录丢弃条数（不记录内容）；
+- 最小输出 `{"success": true}` 合法（其余字段取空默认值）；`success=false` 且未给 `error_message` 时由桥补受控兜底描述；
+- 失败映射（全部返回失败的 `TaskOutcome`，**不会让 worker 崩溃**）：
+  - 非零退出 → `外部工作流执行失败（退出码 N）`（即使 stdout 输出了合法成功 JSON 也以退出码为准）；
+  - 超时 → `外部工作流执行超时`；
+  - 非法 JSON / 不是单个 JSON object / 字段类型不符 → 受控协议错误描述；
+  - stdout 超过 `DGP_AGENT_EXTERNAL_MAX_OUTPUT_BYTES` → `外部工作流输出超过大小上限`
+    （读取过程中即判定并终止子进程，不是读完再截断；恰好等于上限允许）；
+  - 无法启动（路径不存在、无执行权限等）→ `外部工作流启动失败`；
+- 超时与 stdout 上限在读取过程中生效；子进程以独立进程组启动（POSIX），超时/超限会 `SIGKILL` 整个进程组
+  并回收，避免遗留孤儿进程或卡死 worker。
+
+### 安全边界
+
+1. **不经过 shell**：argv 直接 `exec`，不拼接命令字符串；shell 元字符/引号按字面传入，不会被执行；
+2. **平台日志与错误消息只含受控信息**：任务 payload、子进程 stdout 原文、raw stderr、argv（可能含地址/凭据）
+   都不会写入平台日志或任务 `error_message`；错误消息只使用固定受控描述（必要时仅含退出码）；
+3. **stderr 不转发**：子进程 stderr 只在本地被排空丢弃（防止管道写满阻塞），不保存、不上报；
+4. **logs 白名单**：平台日志只包含外部命令自己返回且通过基本结构校验的 `logs` 字段；
+5. **凭据建议**：不要把长期凭据直接写进 argv（进程列表对其他用户可见）；推荐私有脚本自行从只读挂载、
+   环境变量或密钥管理读取。桥本身不读取、不记录外部命令的配置内容；
+6. **部署隔离**：外部命令以 Agent 进程同一用户运行，应限制其可执行文件与配置目录权限（例如仅 Agent 用户可读），
+   并把私有实现放在公开仓库与镜像之外（通过只读卷挂载）。
 
 ## 多进程 worker 池（07 §二/§三）
 
@@ -259,6 +348,7 @@ docker run --rm dgp-agent:dev doctor               # 探针自检（镜像 HEALT
 
 ```bash
 python3 -m unittest discover -s tests -v          # 离线单测（假后端；mTLS 入网用例需本机 openssl，缺失自动跳过）
+python3 -m unittest discover -s tests -p 'test_external.py' -v  # 仅外部工作流桥用例（占位命令为本机 Python 脚本）
 python3 scripts/e2e_smoke.py http://127.0.0.1:8080  # 真实后端冒烟（13 项断言；/agent/v1 需可达）
 ```
 
