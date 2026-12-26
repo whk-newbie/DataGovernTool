@@ -121,6 +121,7 @@ export DGP_JWT_SECRET='<上面的值>'        # 本地：make run 已内置开�
 | 方法 | 路径 | 鉴权 | 说明 |
 | --- | --- | --- | --- |
 | POST | `/agent/v1/register` | enrollment_token | 注册并换取 API Key（`agentak_`，仅返回一次） |
+| POST | `/agent/v1/workflows/register` | Agent 凭证 | 注册/上报工作流版本与 `output_schema`（产/复用资产契约与 produce 绑定；HTTP 200 可能是 draft，待契约发布后重注册升版） |
 | POST | `/agent/v1/tasks:claim` | Agent 凭证 | 领取 1 条任务（run 隔离 + attempt 自增 + SKIP LOCKED，空队列 `task=null`） |
 | POST | `/agent/v1/capture-results` | Agent 凭证 | 提交结果（重复提交短路 + 租约校验 + 幂等 upsert） |
 | POST | `/agent/v1/runs/{id}/accept\|reject\|complete\|failed\|progress` | Agent 凭证 | run 生命周期（幂等、归属校验、排空校验） |
@@ -322,6 +323,10 @@ SIGTERM/SIGINT 排空退出（退出前补报 + run 收尾回调）。
 ```bash
 DGP_BACKEND_URL=http://127.0.0.1:8080 DGP_AGENT_NAME=browser-pool-01 \
 DGP_ENROLLMENT_TOKEN=<注册码> python3 -m dgp_agent register   # 打印 API Key（仅一次）
+
+# 注册工作流（元数据 + output_schema；契约待审时返回 draft，发布后重跑同一命令升版）
+DGP_BACKEND_URL=http://127.0.0.1:8080 DGP_API_KEY=<api_key> \
+python3 -m dgp_agent register-workflow --file workflow_manifest.json
 ```
 
 ## 前端基座（M7，25-frontend-page-map.md §二/§三）
