@@ -22,6 +22,7 @@ import (
 	"github.com/whk-newbie/data-governance-platform/backend/internal/api/dto"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/api/middleware"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/apperr"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/logger"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/service"
 )
 
@@ -32,12 +33,19 @@ type AgentHandler struct {
 	monitor *service.AgentMonitorService
 	// scenes 处理 workflow 侧上报的场景菜单（25 §三）。
 	scenes *service.SceneMenuService
+	// workflows 处理工作流注册与契约上报（06 §十六；SetWorkflowService 注入，未注入时返回 503）。
+	workflows *service.WorkflowService
 }
 
 // NewAgentHandler 构造处理器。
 func NewAgentHandler(auth *service.AgentAuthService, tasks *service.TaskService, monitor *service.AgentMonitorService,
 	scenes *service.SceneMenuService) *AgentHandler {
 	return &AgentHandler{auth: auth, tasks: tasks, monitor: monitor, scenes: scenes}
+}
+
+// SetWorkflowService 注入工作流注册服务（可选依赖；保持构造函数签名向后兼容）。
+func (h *AgentHandler) SetWorkflowService(workflows *service.WorkflowService) {
+	h.workflows = workflows
 }
 
 // Overview 处理 GET /api/v1/agents/monitor（09 §5.1：Agent 列表与当前告警）。
@@ -313,4 +321,83 @@ func (h *AgentHandler) ReportSceneMenus(c *gin.Context) {
 		return
 	}
 	dto.OK(c, dto.SceneMenuReportResponse{Upserted: result.Upserted, SceneCodes: result.SceneCodes})
+}
+
+// RegisterWorkflow 处理 POST /agent/v1/workflows/register（06 §2.2-2.3/§十六、16 §3.3）。
+//
+// 安全约束：
+//   - Agent 身份与租户一律取自 ctx（机器面凭证解析结果），忽略请求体自报 agent_id/tenant_id；
+//   - 契约生命周期复用 AssetService（不直接 DDL），工作流版本/资产绑定与之同事务落库；
+//   - 已发布工作流版本改 output_schema 在契约提交前预检并 409（无副作用）。
+func (h *AgentHandler) RegisterWorkflow(c *gin.Context) {
+	agent := middleware.AgentFrom(c)
+	if agent == nil {
+		dto.FailWithCode(c, apperr.CodeAgentUnauthorized, "缺少 Agent 身份")
+		return
+	}
+	var req dto.WorkflowRegisterRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		dto.FailWithCode(c, apperr.CodeCommonInvalidArgument, "请求体非法: "+err.Error())
+		return
+	}
+	if h.workflows == nil {
+		dto.FailWithCode(c, apperr.CodeCommonUnavailable, "工作流注册服务未启用")
+		return
+	}
+	output := req.OutputSchema
+	if output == nil {
+		dto.FailWithCode(c, apperr.CodeCommonInvalidArgument, "output_schema 不能为空")
+		return
+	}
+	result, err := h.workflows.RegisterAgentWorkflow(c.Request.Context(), service.WorkflowRegisterInput{
+		Agent:           agent,
+		WorkflowCode:    req.WorkflowCode,
+		WorkflowVersion: req.WorkflowVersion,
+		Name:            req.Name,
+		Description:     req.Description,
+		Category:        req.Category,
+		TaskKind:        req.TaskKind,
+		ExecutionMode:   req.ExecutionMode,
+		BrowserEngine:   req.BrowserEngine,
+		SessionScope:    req.SessionScope,
+		InputSchema:     req.InputSchema,
+		AgentCapability: req.AgentCapability,
+		RetryPolicy:     req.RetryPolicy,
+		TimeoutPolicy:   req.TimeoutPolicy,
+		OutputSchema: service.WorkflowOutputSchema{
+			AssetCode:      output.AssetCode,
+			AssetName:      output.AssetName,
+			AssetCategory:  output.AssetCategory,
+			BusinessDomain: output.BusinessDomain,
+			ChangeSummary:  output.ChangeSummary,
+			Fields:         dto.ToContractFields(output.Fields),
+		},
+		RequestIP: c.ClientIP(),
+		UserAgent: c.GetHeader("User-Agent"),
+		TraceID:   logger.TraceID(c.Request.Context()),
+	})
+	if err != nil {
+		dto.Fail(c, err)
+		return
+	}
+	dto.OK(c, dto.WorkflowRegisterResponse{
+		WorkflowCode:          result.WorkflowCode,
+		WorkflowName:          result.WorkflowName,
+		WorkflowDefinitionID:  result.WorkflowDefinitionID,
+		WorkflowVersionID:     result.WorkflowVersionID,
+		WorkflowVersion:       result.WorkflowVersion,
+		WorkflowVersionStatus: result.WorkflowVersionStatus,
+		ExecutionMode:         result.ExecutionMode,
+		BrowserEngine:         result.BrowserEngine,
+		AssetID:               result.AssetID,
+		AssetCode:             result.AssetCode,
+		ContractVersionID:     result.ContractVersionID,
+		ContractVersion:       result.ContractVersion,
+		ContractStatus:        result.ContractStatus,
+		AutoPublished:         result.AutoPublished,
+		RequiresReview:        result.RequiresReview,
+		BindingID:             result.BindingID,
+		BindingType:           result.BindingType,
+		IsRequired:            result.IsRequired,
+	})
 }
