@@ -12,6 +12,7 @@ from typing import Any
 
 from .client import AgentAPIError, AgentAuthError, AgentClient
 from .config import AgentConfig
+from .credentials import CredentialBindingConfigError
 from .external import ExternalWorkflowConfigError
 from .handlers import registered_codes
 from .mtls import OpenSSLUnavailable, mtls_env_exports, register_mtls
@@ -188,6 +189,15 @@ def cmd_doctor(config: AgentConfig) -> int:
             "timeout_seconds": config.external_timeout_seconds,
             "max_output_bytes": config.external_max_output_bytes,
         },
+        # 运行时凭证绑定只展示映射标签（启用状态 / workflow 列表 / 环境变量名），**不展示凭证值**。
+        "credential_bindings": {
+            "enabled": bool(config.credential_bindings),
+            "workflow_codes": sorted(config.credential_bindings),
+            "env_vars": {
+                workflow_code: sorted(bindings.values())
+                for workflow_code, bindings in config.credential_bindings.items()
+            },
+        },
         "spool": runtime.spool.stats().__dict__,
         # spool 配额（11 §十二）：运维一眼看出"能用多少磁盘、已经丢了多少"。
         "spool_limits": {
@@ -255,8 +265,8 @@ def main(argv: list[str] | None = None) -> int:
     _configure_logging(args.verbose)
     try:
         config = AgentConfig()
-    except ExternalWorkflowConfigError as error:
-        # 外部工作流配置非法必须明确失败，不静默降级为"全部走本地 handler"。
+    except (ExternalWorkflowConfigError, CredentialBindingConfigError) as error:
+        # 外部工作流/凭证绑定配置非法必须明确失败，不静默降级（错误消息不回显配置内容）。
         print(f"Agent 配置错误：{error}", file=sys.stderr)
         return 2
     if args.command == "register":

@@ -14,6 +14,7 @@ agent/
   dgp_agent/
     config.py     # 环境变量配置（DGP_*）
     client.py     # 机器面 HTTP 客户端（统一包络解包 / 错误分类）
+    credentials.py # 运行时目标凭证：绑定映射解析、按 run 获取与进程内缓存、env 构建
     mtls.py       # mTLS 入网：openssl 生成私钥+CSR、证书安全落盘（register --mtls）
     handlers.py   # 任务处理器注册表（默认 echo，用于链路自检）
     external.py   # 通用外部工作流执行桥（配置解析、协议校验、安全边界）
@@ -66,6 +67,7 @@ DGP_API_KEY=<api_key> python3 -m dgp_agent register-workflow --file workflow_man
 | `DGP_SPOOL_DIR` | `~/.dgp-agent/spool` | 日志本地缓冲目录（不可写时自动降级为不落盘） |
 | `DGP_ONCE` | `false` | `true` 时只跑一轮后退出（验收/CI 用） |
 | `DGP_AGENT_EXTERNAL_WORKFLOWS` / `DGP_AGENT_EXTERNAL_TIMEOUT_SECONDS` / `DGP_AGENT_EXTERNAL_MAX_OUTPUT_BYTES` | 未设置 / `300` / 8 MiB | 通用外部工作流执行桥（详见下节「通用外部工作流执行桥」） |
+| `DGP_AGENT_CREDENTIAL_BINDINGS` | 未设置（关闭） | 运行时目标凭证绑定：JSON object，`workflow_code -> {凭证名 -> DGP_CRED_* 环境变量名}`；仅注入外部工作流（详见「运行时目标凭证注入」） |
 
 ## 通用外部工作流执行桥（公开桥 + 仓外私有实现）
 
@@ -149,10 +151,111 @@ stdin 写入任务 payload 的 JSON（UTF-8）；子进程必须把**单个 JSON
    都不会写入平台日志或任务 `error_message`；错误消息只使用固定受控描述（必要时仅含退出码）；
 3. **stderr 不转发**：子进程 stderr 只在本地被排空丢弃（防止管道写满阻塞），不保存、不上报；
 4. **logs 白名单**：平台日志只包含外部命令自己返回且通过基本结构校验的 `logs` 字段；
-5. **凭据建议**：不要把长期凭据直接写进 argv（进程列表对其他用户可见）；推荐私有脚本自行从只读挂载、
-   环境变量或密钥管理读取。桥本身不读取、不记录外部命令的配置内容；
+5. **凭据建议**：不要把长期凭据直接写进 argv（进程列表对其他用户可见），也不要写进公开仓库/镜像；
+   需要目标系统凭证时，使用下节「运行时目标凭证注入」把后端托管的凭证按绑定注入外部子进程
+   `DGP_CRED_*` 环境变量（或由私有脚本自行从只读挂载/密钥管理读取）。桥本身不读取、不记录外部命令的配置内容；
 6. **部署隔离**：外部命令以 Agent 进程同一用户运行，应限制其可执行文件与配置目录权限（例如仅 Agent 用户可读），
    并把私有实现放在公开仓库与镜像之外（通过只读卷挂载）。
+
+## 运行时目标凭证注入（仅外部工作流）
+
+部分外部工作流在运行时需要目标系统凭证。公开 Agent 只保存**映射标签**（哪个 workflow 的哪个凭证名
+对应哪个环境变量名），不保存、不读取、不打印凭证值；真实值在任务执行时向平台后端获取，并且**只注入
+外部工作流子进程的环境变量**。该能力默认关闭：需要后端启用凭证获取端点（见本节末尾「服务端开关与审计」）。
+
+### 配置（环境变量）
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `DGP_AGENT_CREDENTIAL_BINDINGS` | 未设置（关闭） | JSON object：`workflow_code -> {credential_name: ENV_VAR_NAME}`。`ENV_VAR_NAME` 必须匹配 `^DGP_CRED_[A-Z0-9_]+$` |
+
+示例（占位 workflow / 占位凭证名 / 占位环境变量，仅示意格式）：
+
+```bash
+export DGP_AGENT_CREDENTIAL_BINDINGS='{
+  "example_workflow": {
+    "example_credential_a": "DGP_CRED_EXAMPLE_A",
+    "example_credential_b": "DGP_CRED_EXAMPLE_B"
+  }
+}'
+```
+
+配置校验**严格且显式失败**：非法 JSON、顶层不是对象、workflow 的绑定不是对象/为空对象、`workflow_code`
+为空或含首尾空白/控制字符、凭证名为空或含首尾空白/控制字符、环境变量名不匹配 `^DGP_CRED_[A-Z0-9_]+$`、
+同一 workflow 内环境变量名重复、同一对象内 workflow_code/凭证名重复，都会在构造 `AgentConfig` 时抛出
+`CredentialBindingConfigError`；CLI 启动时打印配置错误并以退出码 2 退出，**不会静默降级**为「不注入」。
+错误消息只给规则与序号，**不回显配置内容**。`DGP_AGENT_CREDENTIAL_BINDINGS` 只应填写映射标签，
+**不要把任何凭证值写进这个环境变量**。
+
+### 生效范围与分派
+
+- 只对**同时配置了外部 argv**（`DGP_AGENT_EXTERNAL_WORKFLOWS`）且配置了凭证绑定的 workflow 生效；
+- 未配置外部 argv 的 workflow、未配置绑定的 workflow：行为与之前完全一致（不获取、不注入，继续走本地
+  handler 或普通外部桥）；
+- workflow_code 解析沿用外部桥语义：任务 payload 中的 `workflow_code` 优先，缺省用 `DGP_WORKFLOW_CODE`；
+- 分派接在共用执行路径 `worker.execute_task` 上，配置随 `AgentConfig` 传入 worker 子进程，因此
+  **单进程（`DGP_ONCE`/`run_once`）与多 worker 池（`worker_main`）都生效**。
+
+### 获取协议与 run 绑定
+
+如有绑定：要求当前 `config.run_id`（即 `DGP_RUN_ID`）**大于 0**（否则任务受控失败，不启动外部命令），
+然后调用机器面 `POST /agent/v1/credentials:acquire`（Agent 认证/mTLS 沿用现有机器面配置）：
+
+```json
+{
+  "run_id": 123,
+  "workflow_code": "example_workflow",
+  "purpose": "external_workflow",
+  "names": ["example_credential_a", "example_credential_b"]
+}
+```
+
+- `purpose` 由 Agent 固定为受控值 `external_workflow`（仅说明用途，不含任何值/查询数据），供后端
+  `credential.use` 审计使用；
+- 请求体不携带 `agent_id`/`tenant_id`（身份与租户由 Agent 凭证解析）；
+- 响应沿用统一包络，`data.credentials` 为 `[{"name","credential_id","target_system","version","value"}]`，
+  顺序与请求 `names` 一致；`value` 是解析后的明文，**只存在于该响应**，Agent 不打印、不写日志、不落盘；
+- 后端会校验 run 属于当前 Agent 且非终态、凭证存在且 active、引用可解析等；任一失败整单失败；
+- Agent 侧要求响应包含全部已绑定凭证（缺项/值类型不符视为协议失败并受控失败，不会用不完整的环境执行命令）；
+- 客户端方法 `AgentClient.acquire_credentials(...)` 本身不做本地缓存（缓存只在任务执行路径，见下）。
+
+**缓存与运行（每进程）**：同一 Agent 进程内，按「进程 + 后端地址 + run_id + workflow_code + 映射快照」
+分区，**最多获取一次**（成功与失败都缓存于内存，不落盘、不跨 run 复用）。单进程模式下同一 run 的多个
+任务只获取一次；多 worker 模式下每个 worker 子进程各自最多获取一次。run_id 在每次执行时从当前
+`config.run_id` 读取（直接执行路径可能在构造/分发后才设置它，不会被永久缓存）。新 run 会重新获取，
+因此能拿到后端轮换后的新版本。
+
+### 注入与安全边界
+
+1. **只进外部子进程 env**：按映射把返回的凭证写成 `DGP_CRED_*` 环境变量，与继承环境合并后只传给
+   外部工作流子进程（`shell=False` 不变）；Agent 自身不会把凭证值写入任务 payload、argv、stdout
+   或错误输出、平台日志、本地 spool 或 `TaskOutcome`（外部命令主动打印 env 的风险见下条）。Agent
+   进程自身的环境变量不会被修改；
+2. **凭证值不落日志/错误**：本地日志与任务 `error_message` 只包含受控错误码（以及映射中的凭证名），
+   不含凭证值、run 名称或后端原始 `message`；凭证获取失败时任务失败（`outcome=failed`），外部命令不会启动；
+3. **`doctor` 摘要**：`python3 -m dgp_agent doctor` 的 `credential_bindings` 字段只展示启用状态、
+   workflow_code 列表与环境变量名（`env_vars`），**绝不展示凭证值**，也不会读取进程环境里的 `DGP_CRED_*` 值；
+4. **外部命令必须可信**：外部命令能读取注入的 `DGP_CRED_*` 环境变量，因此它自己必须**不把凭证值写进
+   stdout/stderr/日志/source_data**；桥只转发通过结构校验的 `logs`、不转发 raw stderr，但无法阻止
+   一个恶意/有缺陷的外部命令主动输出环境变量。请把外部实现放在仓外并限制可执行文件/配置目录权限
+   （与上节「安全边界」一致）；
+5. **审计**：后端为每个成功取用的凭证写 `credential.use` 审计（run/workflow/purpose/凭证元数据，不含值）；
+   Agent 不记录任何凭证明文。
+
+### 服务端开关与审计（需后端启用）
+
+凭证获取端点**默认关闭**，需要后端启用后方可使用（由后端配置/部署开启；开关关闭时端点返回
+`503 COMMON_UNAVAILABLE` 且不解析任何凭证，Agent 侧任务受控失败并只给出受控错误码及映射中的凭证名）。后端当前对应的配置项为
+`auth.agent.allow_credential_acquisition`（环境变量 `DGP_AUTH_AGENT_ALLOW_CREDENTIAL_ACQUISITION`，默认 `false`），
+最终名称与部署方式以后端配置/部署文档为准。常见错误语义（Agent 会把 `code` 写入受控错误信息）：
+
+- 开关关闭 / 引用不可解析 / 审计失败：`503`（`COMMON_UNAVAILABLE` 等）；
+- run 不存在/不属于当前 Agent/已终态、凭证不存在/已吊销等：分别由后端返回明确错误码（如 `404`/`403`/`409`）；
+- 凭证获取失败不影响其它 workflow 或其它 run；新 run 会重新尝试获取。
+
+Agent 本地受控错误码：`AGENT_RUN_ID_INVALID`（`run_id` 未配置/不是正整数）、
+`AGENT_CREDENTIAL_RESPONSE_INCOMPLETE`（响应缺少已绑定凭证）、`AGENT_CREDENTIAL_ACQUIRE_FAILED`
+（获取过程异常）；其余错误码沿用后端返回的 `code`。
 
 ## 工作流注册（register-workflow）
 
@@ -431,6 +534,9 @@ docker run --rm dgp-agent:dev doctor               # 探针自检（镜像 HEALT
 - **结果提交**：`outcome` 只能是 `succeeded` / `failed`；携带 `queue_item_id + attempt_no + lease_token`
   做租约校验，重复提交由后端幂等处理（14 §4.5）。
 - **日志上报失败不丢**：落本地 spool（JSONL），下一轮先补报再领任务；spool 目录不可写时降级为不落盘并告警。
+- **运行时目标凭证**：仅对同时配置了外部 argv 与 `DGP_AGENT_CREDENTIAL_BINDINGS` 的 workflow，在
+  `DGP_RUN_ID>0` 时按 run/workflow/映射每进程最多获取一次，只注入外部子进程 `DGP_CRED_*` 环境变量；
+  凭证值不落日志/spool/argv/结果；需后端启用凭证获取开关（默认关闭）。
 - **排空与收敛**：收到 SIGTERM/SIGINT 后不再领取新任务，退出前尽力补报 spool 并回调 `runs/{id}/complete`。
 - **机器面不暴露公网**：容器栈的 Nginx 对 `/agent/v1/*` 返回 404（16 §五），Agent 必须与后端同网络部署。
 
@@ -439,6 +545,7 @@ docker run --rm dgp-agent:dev doctor               # 探针自检（镜像 HEALT
 ```bash
 python3 -m unittest discover -s tests -v          # 离线单测（假后端；mTLS 入网用例需本机 openssl，缺失自动跳过）
 python3 -m unittest discover -s tests -p 'test_external.py' -v  # 仅外部工作流桥用例（占位命令为本机 Python 脚本）
+python3 -m unittest discover -s tests -p 'test_credentials.py' -v  # 仅运行时目标凭证注入用例（假后端 + 探针脚本）
 python3 -m unittest discover -s tests -p 'test_workflow_register.py' -v  # 仅工作流注册客户端/CLI 用例
 python3 scripts/e2e_smoke.py http://127.0.0.1:8080  # 真实后端冒烟（13 项断言；/agent/v1 需可达）
 ```
