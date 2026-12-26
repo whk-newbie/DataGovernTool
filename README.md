@@ -122,6 +122,7 @@ export DGP_JWT_SECRET='<上面的值>'        # 本地：make run 已内置开�
 | --- | --- | --- | --- |
 | POST | `/agent/v1/register` | enrollment_token | 注册并换取 API Key（`agentak_`，仅返回一次） |
 | POST | `/agent/v1/workflows/register` | Agent 凭证 | 注册/上报工作流版本与 `output_schema`（产/复用资产契约与 produce 绑定；HTTP 200 可能是 draft，待契约发布后重注册升版） |
+| POST | `/agent/v1/credentials:acquire` | Agent 凭证 | 按名称取用当前租户的 active 目标系统凭证（默认关闭：`auth.agent.allow_credential_acquisition`；校验 run 归属/租户/非终态；每次成功取用同步写 `credential.use` 审计，只含引用与用途、不含值；值仅出现在本次响应） |
 | POST | `/agent/v1/tasks:claim` | Agent 凭证 | 领取 1 条任务（run 隔离 + attempt 自增 + SKIP LOCKED，空队列 `task=null`） |
 | POST | `/agent/v1/capture-results` | Agent 凭证 | 提交结果（重复提交短路 + 租约校验 + 幂等 upsert） |
 | POST | `/agent/v1/runs/{id}/accept\|reject\|complete\|failed\|progress` | Agent 凭证 | run 生命周期（幂等、归属校验、排空校验） |
@@ -309,7 +310,7 @@ Agent 心跳超时置 offline。消息**先落库再发 MQ**，MQ 不可用时�
 标准库实现（无 pip 依赖），跑通「注册 → 心跳 → 领取 → 执行 → 回传结果 → 上报日志」闭环：
 
 ```bash
-make agent-test                     # 离线单测（假后端，20 用例）
+make agent-test                     # 离线单测（假后端，139 用例）
 make agent-doctor                   # 自检：配置/凭证/心跳体/处理器/spool
 AGENT_BASE=http://127.0.0.1:8080 make agent-smoke   # 真实后端冒烟（13 项断言）
 ```
@@ -317,7 +318,8 @@ AGENT_BASE=http://127.0.0.1:8080 make agent-smoke   # 真实后端冒烟（13 �
 能力：一次性注册码换取 per-agent API Key（身份以凭证为准）、心跳（含 CPU/内存/磁盘资源）、
 按 `run_id + capture_batch_id + workflow_code` 领取任务（租约 + attempt）、处理器按工作流分派（默认 echo）、
 结果回传（`succeeded`/`failed`，租约校验 + 后端幂等）、日志上报失败**落本地 spool** 并在恢复后补报、
-SIGTERM/SIGINT 排空退出（退出前补报 + run 收尾回调）。
+SIGTERM/SIGINT 排空退出（退出前补报 + run 收尾回调）、外部工作流桥与运行时目标凭证注入
+（`DGP_AGENT_CREDENTIAL_BINDINGS` 映射到 `DGP_CRED_*` 环境变量，值只注入外部子进程；服务端默认关闭，需显式启用）。
 注意：`/agent/v1/*` 由 Nginx 显式 404（16 §五），Agent 必须与后端**同网络**部署；详见 `agent/README.md`。
 
 ```bash

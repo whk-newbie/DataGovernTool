@@ -146,7 +146,7 @@ agent-image: ## 构建 Agent 运行镜像（离线可用 AGENT_BASE_IMAGE 指定
 	@echo "镜像：$(AGENT_IMAGE)（探针：docker run --rm $(AGENT_IMAGE) doctor）"
 
 .PHONY: agent-test
-agent-test: ## Agent 运行时离线单测（假后端，38 用例：多进程 worker 池、spool 配额与限速）
+agent-test: ## Agent 运行时离线单测（假后端，139 用例：多进程 worker 池、spool 配额与限速、外部桥与凭证注入）
 	cd $(AGENT_DIR) && python3 -m unittest discover -s tests
 
 .PHONY: agent-doctor
@@ -161,4 +161,3 @@ agent-smoke: ## Agent 冒烟验收（打真实后端；AGENT_BASE 可指定，�
 .PHONY: backup
 backup: ## PostgreSQL 逻辑全量备份（24 §十五）
 	scripts/backup-pg.sh
-

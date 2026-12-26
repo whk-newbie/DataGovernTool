@@ -247,7 +247,7 @@ export DGP_AGENT_CREDENTIAL_BINDINGS='{
 凭证获取端点**默认关闭**，需要后端启用后方可使用（由后端配置/部署开启；开关关闭时端点返回
 `503 COMMON_UNAVAILABLE` 且不解析任何凭证，Agent 侧任务受控失败并只给出受控错误码及映射中的凭证名）。后端当前对应的配置项为
 `auth.agent.allow_credential_acquisition`（环境变量 `DGP_AUTH_AGENT_ALLOW_CREDENTIAL_ACQUISITION`，默认 `false`），
-最终名称与部署方式以后端配置/部署文档为准。常见错误语义（Agent 会把 `code` 写入受控错误信息）：
+部署时通过环境变量显式开启。常见错误语义（Agent 会把 `code` 写入受控错误信息）：
 
 - 开关关闭 / 引用不可解析 / 审计失败：`503`（`COMMON_UNAVAILABLE` 等）；
 - run 不存在/不属于当前 Agent/已终态、凭证不存在/已吊销等：分别由后端返回明确错误码（如 `404`/`403`/`409`）；
