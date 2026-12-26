@@ -60,6 +60,8 @@ type Options struct {
 	BatchHandler *handler.BatchHandler
 	// SystemHandler 提供系统管理（用户/角色/权限点/租户/组织/字典，25 §3.6）。
 	SystemHandler *handler.SystemHandler
+	// CredentialHandler 提供目标系统凭证登记/轮换/吊销（20 §七、25 §3.6；迁移 000027）。
+	CredentialHandler *handler.CredentialHandler
 	// Audit 为写操作记录 HTTP 级审计（11 §4.2）。
 	Audit middleware.AuditRecorder
 }
@@ -273,6 +275,27 @@ func New(opts Options) *gin.Engine {
 		systemGroup.GET("/orgs", middleware.RequirePermission("org:view"), opts.SystemHandler.ListOrgUnits)
 		systemGroup.GET("/dicts", middleware.RequirePermission("dictionary:view"), opts.SystemHandler.ListDictionaries)
 		systemGroup.GET("/dicts/:dict_id/entries", middleware.RequirePermission("dictionary:view"), opts.SystemHandler.ListDictionaryEntries)
+	}
+
+	// 20 §七、25 §3.6：目标系统凭证管理（只登记 secret 引用，不接收/不显示明文）。
+	// 权限按页面口径统一为 setting:manage（平台配置）；凭证按租户隔离，平台管理员需先选目标租户。
+	if opts.CredentialHandler != nil && opts.Auth != nil {
+		credentialGroup := apiV1.Group("/system", middleware.AuthMiddleware(opts.Auth))
+		credentialGroup.GET("/credentials",
+			middleware.RequirePermission("setting:manage"), opts.CredentialHandler.List)
+		credentialGroup.POST("/credentials",
+			middleware.RequirePermission("setting:manage"), opts.CredentialHandler.Create)
+		credentialGroup.GET("/credentials/:credential_id",
+			middleware.RequirePermission("setting:manage"), opts.CredentialHandler.Get)
+		credentialGroup.PUT("/credentials/:credential_id",
+			middleware.RequirePermission("setting:manage"), opts.CredentialHandler.Update)
+		credentialGroup.POST("/credentials/:credential_id/rotate",
+			middleware.RequirePermission("setting:manage"), opts.CredentialHandler.Rotate)
+		credentialGroup.POST("/credentials/:credential_id/revoke",
+			middleware.RequirePermission("setting:manage"), opts.CredentialHandler.Revoke)
+		// 引用可用性检查：独立资源前缀（避免与 /credentials/:credential_id 的通配符冲突）。
+		credentialGroup.POST("/credential-refs/check",
+			middleware.RequirePermission("setting:manage"), opts.CredentialHandler.CheckRef)
 	}
 
 	// M3：用户面任务编排与 Agent 管理

@@ -28,6 +28,10 @@ var sensitiveKeys = map[string]struct{}{
 	"access_token":  {},
 	"refresh_token": {},
 	"secret":        {},
+	// secret_ref 是「密钥引用」字段（凭证登记/轮换接口）：引用本身不是明文，但用户可能误把
+	// 真实口令粘进这个字段。HTTP 级审计统一脱敏它，避免误贴的明文落进 audit_logs；
+	// 领域级凭证审计（credential.*）会记录**校验通过**的引用，供追溯。
+	"secret_ref":    {},
 	"api_key":       {},
 	"authorization": {},
 	"private_key":   {},

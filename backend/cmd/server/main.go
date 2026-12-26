@@ -133,6 +133,14 @@ func run(configPath string) error {
 		}
 	}
 
+	// 目标系统凭证（20 §七、25 §3.6；迁移 000027）：只登记 secret 引用，不存明文。
+	// 依赖 Postgres；不可用时 handler 保持 nil，对应路由不注册（fail-closed）。
+	var credentialHandler *handler.CredentialHandler
+	if postgres != nil && postgres.Pool != nil {
+		credentialHandler = handler.NewCredentialHandler(service.NewCredentialService(
+			postgres.Pool, repository.NewCredentialRepository(), auditService, log))
+	}
+
 	// 导出审批（20 §4.2）：同上，依赖 Postgres。
 	var exportApprovalHandler *handler.ExportApprovalHandler
 	if postgres != nil && postgres.Pool != nil {
@@ -159,6 +167,7 @@ func run(configPath string) error {
 		DispatchTemplateHandler: dispatchTemplateHandler,
 		ExportApprovalHandler:   exportApprovalHandler,
 		SettingHandler:          settingHandler,
+		CredentialHandler:       credentialHandler,
 		AgentHandler:            agentHandler,
 		AgentAuth:               agentAuth,
 		QcHandler:               qcHandler,

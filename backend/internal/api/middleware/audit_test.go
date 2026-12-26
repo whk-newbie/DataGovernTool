@@ -92,6 +92,36 @@ func TestAuditSkipsReadAndAuthRoutes(t *testing.T) {
 	}
 }
 
+// TestAuditRedactsSecretRefPayload 验证凭证接口请求体里的 secret_ref 被脱敏。
+//
+// 引用本身不是明文，但用户可能误把真实口令粘进 secret_ref 字段；
+// HTTP 级审计必须脱敏，避免误贴的明文随请求体落进 audit_logs（20 §五/§七）。
+func TestAuditRedactsSecretRefPayload(t *testing.T) {
+	recorder := &fakeRecorder{}
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	engine.Use(Audit(recorder))
+	engine.POST("/api/v1/system/credentials", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	})
+
+	body := `{"name":"目标系统凭证","secret_ref":"accidentally-pasted-raw-password"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/system/credentials", bytes.NewBufferString(body))
+	req.Header.Set("Content-Type", "application/json")
+	engine.ServeHTTP(httptest.NewRecorder(), req)
+
+	if len(recorder.entries) != 1 {
+		t.Fatalf("期望 1 条审计，实际 %d", len(recorder.entries))
+	}
+	payload := string(recorder.entries[0].RequestPayload)
+	if strings.Contains(payload, "accidentally-pasted-raw-password") {
+		t.Fatalf("secret_ref 未在 HTTP 审计中脱敏: %s", payload)
+	}
+	if !strings.Contains(payload, "[REDACTED]") || !strings.Contains(payload, "目标系统凭证") {
+		t.Fatalf("脱敏结果不符合预期: %s", payload)
+	}
+}
+
 // TestAuditClassifiesDeniedAndKeepsBodyReadable 验证结果归类且请求体可被业务继续读取。
 func TestAuditClassifiesDeniedAndKeepsBodyReadable(t *testing.T) {
 	recorder := &fakeRecorder{}
