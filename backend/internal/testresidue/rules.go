@@ -27,6 +27,7 @@ const CaptureTablePrefix = "capture_"
 // 新增测试若换了前缀，请同步补充到本清单（或让测试统一使用 it_ 标记，推荐后者）。
 var DefaultTestCodePrefixes = []string{
 	"it_",              // uniqueAssetCode / uniqueTestAssetCode（新测试统一标记）
+	"approval_asset_",  // qc_rule_approval_test.go（历史残留兼容；现已统一 it_ 前缀）
 	"job_asset_",       // background_job_test.go
 	"qccfg_asset_",     // qc_config_test.go
 	"qc_asset_",        // qc_engine_test.go

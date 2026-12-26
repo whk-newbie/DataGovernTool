@@ -52,7 +52,7 @@ func newRuleApprovalEnv(t *testing.T) *ruleApprovalEnv {
 func (e *ruleApprovalEnv) draftRule(t *testing.T) (int64, string) {
 	t.Helper()
 	ctx := context.Background()
-	assetCode := uniqueCode("approval_asset")
+	assetCode := uniqueAssetCode(t, "approval_asset")
 	if _, err := e.base.assets.service.SubmitContract(ctx, service.SubmitContractInput{
 		AssetCode: assetCode,
 		AssetName: "规则审批用例资产",

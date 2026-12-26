@@ -63,7 +63,7 @@ DSN 优先级：`-dsn` > `DGP_TEST_DSN` > 本地开发库默认值
 5. **保护规则**：`is_system=true` 的资产、结构不符的表、有意外依赖视图的表一律跳过并在 dry-run 中列出。
    apply 前还会检测 `data_assets` / `data_contract_versions` 的外键子表是否超出工具白名单；若有新表，拒绝执行。
 
-内置测试前缀（见 `internal/testresidue/rules.go`）：`it_`、`job_asset_`、`qccfg_asset_`、
+内置测试前缀（见 `internal/testresidue/rules.go`）：`it_`、`approval_asset_`、`job_asset_`、`qccfg_asset_`、
 `qc_asset_`、`qc_no_contract_`、`qc_scope_asset_`、`qc_unsafe_asset_`、`qc_unsealed_`、
 `recheck_missing_`、`async_asset_`、`pkg_asset_`、`pkg_missing_`、`pkg_export_`、
 `ver_asset_`、`ver_asset2_`。
