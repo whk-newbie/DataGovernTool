@@ -249,7 +249,7 @@ func TestPkgImportAsyncJob(t *testing.T) {
 	jobEnv := newJobEnv(t)
 	ctx := context.Background()
 
-	assetCode := uniqueCode("job_asset")
+	assetCode := uniqueTestAssetCode(t, "job_asset")
 	if _, err := pkgEnv.assetE.service.SubmitContract(ctx, service.SubmitContractInput{
 		AssetCode: assetCode,
 		AssetName: "异步导入用例资产",

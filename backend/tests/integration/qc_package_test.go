@@ -96,7 +96,7 @@ func TestPkgImportRecheck(t *testing.T) {
 	ctx := context.Background()
 
 	// 1) 导入一个引用未注册资产的包：字段核验应为 asset_missing，草稿携带 needs_verify。
-	missingAsset := uniqueCode("recheck_missing")
+	missingAsset := uniqueTestAssetCode(t, "recheck_missing")
 	content := []byte(buildPackageYAML(missingAsset, uniqueCode("recheck_pkg")))
 	preview, err := env.svc.PreviewImport(ctx, service.ImportPreviewInput{
 		TenantID: 1, Format: "yaml", Content: content, Actor: testActor(),
@@ -236,7 +236,7 @@ func TestPkgImportAsyncApplyValidatesToken(t *testing.T) {
 	env := newPkgEnv(t)
 	ctx := context.Background()
 
-	assetCode := uniqueCode("async_asset")
+	assetCode := uniqueTestAssetCode(t, "async_asset")
 	if _, err := env.assetE.service.SubmitContract(ctx, service.SubmitContractInput{
 		AssetCode: assetCode,
 		AssetName: "异步入队校验用例资产",
@@ -317,7 +317,7 @@ func TestPackageImportPreviewAndApply(t *testing.T) {
 	env := newPkgEnv(t)
 	ctx := context.Background()
 
-	assetCode := uniqueCode("pkg_asset")
+	assetCode := uniqueTestAssetCode(t, "pkg_asset")
 	// 建资产 + 发布契约（字段 person_name/id_card）。
 	if _, err := env.assetE.service.SubmitContract(ctx, service.SubmitContractInput{
 		AssetCode: assetCode,
@@ -440,7 +440,7 @@ func TestPackageImportFieldCheckMissing(t *testing.T) {
 	env := newPkgEnv(t)
 	ctx := context.Background()
 
-	assetCode := uniqueCode("pkg_missing")
+	assetCode := uniqueTestAssetCode(t, "pkg_missing")
 	if _, err := env.assetE.service.SubmitContract(ctx, service.SubmitContractInput{
 		AssetCode: assetCode,
 		AssetName: "字段缺失用例",
@@ -579,7 +579,7 @@ func TestPackageExportRoundTrip(t *testing.T) {
 func seedPublishedTemplate(t *testing.T, env *pkgEnv) string {
 	t.Helper()
 	ctx := context.Background()
-	assetCode := uniqueCode("pkg_export")
+	assetCode := uniqueTestAssetCode(t, "pkg_export")
 
 	if _, err := env.assetE.service.SubmitContract(ctx, service.SubmitContractInput{
 		AssetCode: assetCode,

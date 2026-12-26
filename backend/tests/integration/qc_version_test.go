@@ -87,7 +87,7 @@ func TestRuleVersionLifecycle(t *testing.T) {
 	env := newVersionEnv(t)
 	ctx := context.Background()
 
-	assetCode := uniqueCode("ver_asset")
+	assetCode := uniqueTestAssetCode(t, "ver_asset")
 	if _, err := env.assets.service.SubmitContract(ctx, service.SubmitContractInput{
 		AssetCode: assetCode,
 		AssetName: "版本写路径用例资产",
@@ -231,7 +231,7 @@ func TestSaveDraftRejectsInvalidInput(t *testing.T) {
 	env := newVersionEnv(t)
 	ctx := context.Background()
 
-	assetCode := uniqueCode("ver_asset2")
+	assetCode := uniqueTestAssetCode(t, "ver_asset2")
 	if _, err := env.assets.service.SubmitContract(ctx, service.SubmitContractInput{
 		AssetCode: assetCode,
 		AssetName: "草稿校验用例资产",

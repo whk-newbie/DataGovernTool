@@ -147,7 +147,7 @@ func TestQcConfigReadAndChangeHistory(t *testing.T) {
 	ctx := context.Background()
 
 	// 1) 造数据：建资产 + 发布契约，导入规则包（落草稿规则/模板）。
-	assetCode := uniqueCode("qccfg_asset")
+	assetCode := uniqueTestAssetCode(t, "qccfg_asset")
 	if _, err := env.assets.service.SubmitContract(ctx, service.SubmitContractInput{
 		AssetCode: assetCode,
 		AssetName: "QC 配置读取用例资产",
