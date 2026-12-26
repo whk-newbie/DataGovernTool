@@ -19,7 +19,7 @@ agent/
     external.py   # 通用外部工作流执行桥（配置解析、协议校验、安全边界）
     runtime.py    # 主循环：心跳 → 补报 spool → 领取 → 执行 → 提交 → 上报日志
     spool.py      # 日志本地 spool（后端不可用时缓冲，恢复后补报）
-    __main__.py   # CLI：run | register [--mtls] | doctor
+    __main__.py   # CLI：run | register [--mtls] | register-workflow | doctor
   tests/          # 离线单测（假后端 http.server + 本机 openssl）
   scripts/
     e2e_smoke.py  # 打真实后端的一键冒烟验收（13 项断言）
@@ -43,6 +43,9 @@ DGP_API_KEY=<api_key> python3 -m dgp_agent doctor
 # 4) 常驻运行（SIGTERM/SIGINT 触发排空退出）
 DGP_API_KEY=<api_key> DGP_RUN_ID=<task_run_id> DGP_CAPTURE_BATCH_ID=<batch_id> \
 DGP_WORKFLOW_CODE=<wf_code> python3 -m dgp_agent run
+
+# 5) 注册工作流（元数据 + 输出契约；详见下方「工作流注册（register-workflow）」）
+DGP_API_KEY=<api_key> python3 -m dgp_agent register-workflow --file workflow_manifest.json
 ```
 
 > 生产主方案是 mTLS（16 §4.1）。由后端内部 CA 签发客户端证书的完整入网步骤见下方
@@ -150,6 +153,91 @@ stdin 写入任务 payload 的 JSON（UTF-8）；子进程必须把**单个 JSON
    环境变量或密钥管理读取。桥本身不读取、不记录外部命令的配置内容；
 6. **部署隔离**：外部命令以 Agent 进程同一用户运行，应限制其可执行文件与配置目录权限（例如仅 Agent 用户可读），
    并把私有实现放在公开仓库与镜像之外（通过只读卷挂载）。
+
+## 工作流注册（register-workflow）
+
+工作流上线前需要把工作流元数据与输出契约（`output_schema`）注册到平台。Agent 提供通用命令：
+
+```bash
+python3 -m dgp_agent register-workflow --file workflow_manifest.json
+# 简写：python3 -m dgp_agent register-workflow -f workflow_manifest.json
+```
+
+命令只做三件事：读取 UTF-8 JSON object manifest → 调用 `POST /agent/v1/workflows/register`
+（Agent 鉴权/mTLS 沿用现有机器面配置）→ 把响应的安全摘要输出到 stdout。**不包含任何目标特定逻辑**：
+字段解释、契约草稿/发布、变更分级与 DDL 全部由后端治理流程负责；manifest 内容原样上报，客户端不补字段、
+不改写、不做目标特定校验。身份与租户由 Agent 凭证解析，请求体不携带自报 `agent_id`/`tenant_id`。
+
+### manifest 示例（占位内容）
+
+`workflow_manifest.json` 必须是 UTF-8 JSON object。`workflow_code`、`workflow_version`、`output_schema`
+为必填，常用字段如下（合法取值与校验以平台接口契约为准）：
+
+```json
+{
+  "workflow_code": "example_workflow",
+  "workflow_version": "1.0.0",
+  "name": "示例工作流",
+  "category": "example_category",
+  "task_kind": "capture",
+  "execution_mode": "browser",
+  "browser_engine": "playwright",
+  "session_scope": "task",
+  "output_schema": {
+    "asset_code": "example_asset",
+    "asset_name": "示例资产",
+    "fields": [
+      {"field_code": "field_a", "field_type": "string", "max_length": 64, "is_nullable": false},
+      {"field_code": "field_b", "field_type": "string", "max_length": 32, "is_nullable": true}
+    ]
+  }
+}
+```
+
+还支持可选字段 `description`、`input_schema`、`agent_capability`、`retry_policy`、`timeout_policy`
+等（详见后端接口契约）。上例全部为**占位字段/占位资产**，仅示意结构；真实 `output_schema` 由部署方
+在仓外维护，与「通用外部工作流执行桥」遵循同一边界（公开仓库不包含任何具体目标系统信息）。
+
+### 注册语义
+
+1. **HTTP 200 只表示"注册被受理"**：契约已发布时工作流版本为 `published`；契约处于
+   draft/submitted/review（待审）时同样返回 200，但响应中 `workflow_version_status=draft`、
+   `requires_review=true`，此时不会产生已发布工作流版本（未发布版本不可被下发调度）；
+2. **契约审批后重跑同一命令完成升版**：平台侧完成契约发布后，重新执行同一条
+   `register-workflow --file ...` 命令即可把该工作流版本升为 `published`；同一请求重复注册是幂等的，
+   不会产生重复版本或新的契约版本；
+3. **已发布版本 schema 不可变**：对已发布的工作流版本改动 `output_schema`，后端返回 409 且不改动既有
+   资产契约/工作流；需要变更 schema 时请使用新的 `workflow_version`，并按错误信息处理；
+4. 退出码：受理成功（**含 draft / `requires_review=true`**）为 `0`；本地 manifest 错误（文件缺失、
+   非法 UTF-8/JSON、顶层非 object）、Agent 配置非法或凭证错误为 `2`；后端业务错误（如 409 冲突、
+   网络不可达）为 `1`。draft 场景会在 stderr 打印重跑提示，stdout 保持纯 JSON。
+
+### 输出摘要（安全白名单）
+
+stdout 为单行 JSON，只输出白名单中的标量字段（响应中存在才输出）：
+`workflow_code`、`workflow_name`、`workflow_definition_id`、`workflow_version_id`、`workflow_version`、
+`workflow_version_status`、`execution_mode`、`browser_engine`、`asset_id`、`asset_code`、
+`contract_version_id`、`contract_version`、`contract_status`、`auto_published`、`requires_review`、
+`binding_id`、`binding_type`、`is_required`。
+
+示例（占位值，draft 场景）：
+
+```json
+{"workflow_code":"example_workflow","workflow_name":"example_workflow","workflow_definition_id":11,"workflow_version_id":21,"workflow_version":"1.0.0","workflow_version_status":"draft","execution_mode":"browser","browser_engine":"playwright","asset_id":31,"asset_code":"example_asset","contract_version_id":41,"contract_version":"1.0","contract_status":"draft","auto_published":false,"requires_review":true,"binding_id":51,"binding_type":"produce","is_required":true}
+```
+
+`output_schema` 等字段定义不会出现在摘要里；未知响应字段也不会被透传。
+
+### 权限与安全边界
+
+- 机器面端点要求**已注册且未吊销/未 offline** 的 Agent 身份（`DGP_API_KEY` 或 mTLS 客户端证书，
+  与现有机器面一致）；`/agent/v1/*` 不暴露公网（部署边界见「机器面 mTLS」与「引导入口安全」）；
+- manifest 中的 `output_schema` 是业务元数据，**不要把凭据/密钥写进 manifest**；CLI 不打印 manifest
+  正文，解析失败只报告行/列，不回显文件内容；
+- stdout 仅输出白名单安全摘要；错误消息只含错误码、后端业务消息与 trace_id，不包含 `Authorization`
+  头、API Key 或证书/私钥正文；`-v` 调试日志同样不打印请求体与凭据；
+- 客户端不做目标特定的字段解释或校验，也不在本地保存 manifest；工作流元数据与契约的落库、审批、
+  DDL 均由后端负责（注册本身不直接建表/改表）。
 
 ## 多进程 worker 池（07 §二/§三）
 
@@ -338,6 +426,8 @@ docker run --rm dgp-agent:dev doctor               # 探针自检（镜像 HEALT
 
 - **身份以凭证为准**：请求体不含 `agent_id`，服务端从凭证解析租户与 Agent（16 §3.2）；
   注册码**一次性**，重复注册返回 `AGENT_AUTH_UNAUTHORIZED`。
+- **工作流注册**：`register-workflow --file <manifest.json>` 只上报元数据与 `output_schema`，200 可能是
+  draft 受理；契约发布后重跑同一命令升版；已发布版本改 schema 返回 409（详见「工作流注册」）。
 - **结果提交**：`outcome` 只能是 `succeeded` / `failed`；携带 `queue_item_id + attempt_no + lease_token`
   做租约校验，重复提交由后端幂等处理（14 §4.5）。
 - **日志上报失败不丢**：落本地 spool（JSONL），下一轮先补报再领任务；spool 目录不可写时降级为不落盘并告警。
@@ -349,6 +439,7 @@ docker run --rm dgp-agent:dev doctor               # 探针自检（镜像 HEALT
 ```bash
 python3 -m unittest discover -s tests -v          # 离线单测（假后端；mTLS 入网用例需本机 openssl，缺失自动跳过）
 python3 -m unittest discover -s tests -p 'test_external.py' -v  # 仅外部工作流桥用例（占位命令为本机 Python 脚本）
+python3 -m unittest discover -s tests -p 'test_workflow_register.py' -v  # 仅工作流注册客户端/CLI 用例
 python3 scripts/e2e_smoke.py http://127.0.0.1:8080  # 真实后端冒烟（13 项断言；/agent/v1 需可达）
 ```
 

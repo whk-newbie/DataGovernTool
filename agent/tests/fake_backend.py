@@ -6,6 +6,7 @@
     POST /agent/v1/tasks:claim
     POST /agent/v1/capture-results
     POST /agent/v1/logs
+    POST /agent/v1/workflows/register
 """
 
 from __future__ import annotations
@@ -30,6 +31,33 @@ class FakeBackend:
         self.logs_fail = False
         self.register_status = 200
         self.last_api_key = "agentak_test_key"
+        # 工作流注册编排：默认 200 且契约已发布；置为 draft / requires_review 可模拟待审受理，
+        # 非 200 状态配合 workflow_register_error 模拟 409/401 等错误。
+        self.workflow_register_status = 200
+        self.workflow_register_error: dict[str, Any] = {
+            "code": "COMMON_CONFLICT",
+            "message": "已发布工作流版本不可修改 schema",
+        }
+        self.workflow_register_data: dict[str, Any] = {
+            "workflow_code": "example_workflow",
+            "workflow_name": "example_workflow",
+            "workflow_definition_id": 11,
+            "workflow_version_id": 21,
+            "workflow_version": "1.0.0",
+            "workflow_version_status": "published",
+            "execution_mode": "browser",
+            "browser_engine": "playwright",
+            "asset_id": 31,
+            "asset_code": "example_asset",
+            "contract_version_id": 41,
+            "contract_version": "1.0",
+            "contract_status": "published",
+            "auto_published": True,
+            "requires_review": False,
+            "binding_id": 51,
+            "binding_type": "produce",
+            "is_required": True,
+        }
         # 注册码认证方式编排：token（默认）| mtls（模拟平台签发了 auth_type=mtls 的注册码）。
         #   - mtls 模式下 token register（不带 csr_pem）返回 auth_type=mtls 且无 api_key；
         #   - 带 csr_pem 的注册返回证书材料（除非 mtls_missing_cert=True 模拟后端缺证书响应）。
@@ -156,6 +184,14 @@ class FakeBackend:
             if self.logs_fail:
                 return 503, {"code": "COMMON_UNAVAILABLE", "message": "日志服务不可用"}
             return 200, {"code": "OK", "message": "success", "data": {"accepted": len(payload.get("entries", []))}}
+        if path == "/agent/v1/workflows/register":
+            if self.workflow_register_status != 200:
+                return self.workflow_register_status, dict(self.workflow_register_error)
+            return 200, {
+                "code": "OK",
+                "message": "success",
+                "data": dict(self.workflow_register_data),
+            }
         return 404, {"code": "COMMON_NOT_FOUND", "message": f"未知路径 {path}"}
 
     # ---------- 断言辅助 ----------

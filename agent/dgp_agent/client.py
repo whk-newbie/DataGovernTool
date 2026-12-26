@@ -49,7 +49,7 @@ class ClaimedTask:
 
 
 class AgentClient:
-    """机器面客户端：注册、心跳、领取、结果提交、日志上报、run 生命周期回调。"""
+    """机器面客户端：注册、工作流注册、心跳、领取、结果提交、日志上报、run 生命周期回调。"""
 
     def __init__(self, config: AgentConfig) -> None:
         self.config = config
@@ -227,6 +227,22 @@ class AgentClient:
     def heartbeat(self, payload: dict[str, Any]) -> dict[str, Any]:
         """心跳（吊销后仍可用：排空状态机，16 §3.3）。"""
         return self._request("POST", "/heartbeat", payload)
+
+    def register_workflow(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """注册/上报工作流（POST /agent/v1/workflows/register）。
+
+        请求体由调用方（Agent 启动/部署脚本、CLI manifest）组装，原样上报：
+        `workflow_code`、`workflow_version`、`execution_mode`、`browser_engine`、
+        `output_schema` 等字段及其校验由后端负责；客户端不做任何目标特定处理，
+        也不改写/补全字段。
+
+        HTTP 200 仅表示"注册被受理"：契约待审时工作流版本为 draft（`requires_review=true`），
+        契约发布后重跑同一注册请求才会升为 published；已发布版本改 schema 由后端返回 409，
+        按既有错误语义抛 `AgentAPIError`。身份/租户由 Agent 凭证解析，请求体不携带 `agent_id`。
+        """
+        if not isinstance(payload, dict):
+            raise AgentAPIError("AGENT_INVALID_PAYLOAD", "工作流注册请求体必须是 JSON 对象")
+        return self._request("POST", "/workflows/register", payload)
 
     def claim_task(self, run_id: int, capture_batch_id: int, workflow_code: str) -> ClaimedTask | None:
         """领取 1 条任务；队列为空时后端返回 `task=null`（14 §4.4）。"""

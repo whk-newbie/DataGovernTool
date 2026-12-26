@@ -1,4 +1,4 @@
-"""Agent CLI：`python -m dgp_agent <run|register|doctor>`。"""
+"""Agent CLI：`python -m dgp_agent <run|register|register-workflow|doctor>`。"""
 
 from __future__ import annotations
 
@@ -7,13 +7,42 @@ import json
 import logging
 import shutil
 import sys
+from pathlib import Path
+from typing import Any
 
-from .client import AgentAPIError, AgentAuthError
+from .client import AgentAPIError, AgentAuthError, AgentClient
 from .config import AgentConfig
 from .external import ExternalWorkflowConfigError
 from .handlers import registered_codes
 from .mtls import OpenSSLUnavailable, mtls_env_exports, register_mtls
 from .runtime import AgentRuntime
+
+# 工作流注册响应中允许回显到 stdout 的字段（白名单）：
+# 仅包含工作流/契约标识与状态类标量；`output_schema` 等字段值、凭据与未知字段一律不打印。
+_WORKFLOW_REGISTER_SUMMARY_FIELDS = (
+    "workflow_code",
+    "workflow_name",
+    "workflow_definition_id",
+    "workflow_version_id",
+    "workflow_version",
+    "workflow_version_status",
+    "execution_mode",
+    "browser_engine",
+    "asset_id",
+    "asset_code",
+    "contract_version_id",
+    "contract_version",
+    "contract_status",
+    "auto_published",
+    "requires_review",
+    "binding_id",
+    "binding_type",
+    "is_required",
+)
+
+
+class WorkflowManifestError(ValueError):
+    """工作流注册 manifest 本地读取/解析错误（不包含 manifest 正文，避免回显敏感内容）。"""
 
 
 def _configure_logging(verbose: bool) -> None:
@@ -22,6 +51,79 @@ def _configure_logging(verbose: bool) -> None:
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
         stream=sys.stderr,
     )
+
+
+def _load_workflow_manifest(path: str) -> dict[str, Any]:
+    """读取 UTF-8 JSON object manifest；任何本地错误给出明确原因且不回显文件内容。"""
+    try:
+        raw = Path(path).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        raise WorkflowManifestError(f"文件不存在：{path}") from None
+    except IsADirectoryError:
+        raise WorkflowManifestError(f"路径是目录而不是文件：{path}") from None
+    except UnicodeDecodeError:
+        raise WorkflowManifestError(f"文件不是合法的 UTF-8 文本：{path}") from None
+    except OSError as error:
+        reason = error.strerror or error.__class__.__name__
+        raise WorkflowManifestError(f"无法读取文件：{path}（{reason}）") from None
+    try:
+        manifest = json.loads(raw)
+    except json.JSONDecodeError as error:
+        raise WorkflowManifestError(
+            f"不是合法 JSON：{path}（第 {error.lineno} 行第 {error.colno} 列）"
+        ) from None
+    if not isinstance(manifest, dict):
+        raise WorkflowManifestError("manifest 顶层必须是 JSON object")
+    return manifest
+
+
+def _workflow_registration_summary(data: dict[str, Any]) -> dict[str, Any]:
+    """从注册响应 data 中抽取安全摘要（白名单 + 仅标量值）。"""
+    summary: dict[str, Any] = {}
+    for field in _WORKFLOW_REGISTER_SUMMARY_FIELDS:
+        if field not in data:
+            continue
+        value = data[field]
+        if value is None or isinstance(value, (str, int, float, bool)):
+            summary[field] = value
+    return summary
+
+
+def cmd_register_workflow(config: AgentConfig, manifest_path: str) -> int:
+    """注册工作流（POST /agent/v1/workflows/register）。
+
+    - 本地错误（文件缺失、非法 JSON、非 object、配置非法）与凭证错误 → 退出码 2；
+    - 后端业务错误（含 409 不可变冲突、网络不可达）→ 退出码 1；
+    - 后端受理（HTTP 200）一律退出码 0，包括 workflow 版本为 draft / requires_review=true；
+      stdout 只输出安全摘要 JSON（白名单字段），凭据/Authorization/manifest 正文不打印。
+    """
+    try:
+        manifest = _load_workflow_manifest(manifest_path)
+    except WorkflowManifestError as error:
+        print(f"工作流注册失败：{error}", file=sys.stderr)
+        return 2
+
+    client = AgentClient(config)
+    try:
+        data = client.register_workflow(manifest)
+    except AgentAuthError as error:
+        print(
+            f"工作流注册失败（凭证错误，请检查 DGP_API_KEY 或 mTLS 证书配置）：{error}",
+            file=sys.stderr,
+        )
+        return 2
+    except AgentAPIError as error:
+        print(f"工作流注册失败：{error}", file=sys.stderr)
+        return 1
+
+    summary = _workflow_registration_summary(data)
+    print(json.dumps(summary, ensure_ascii=False))
+    if summary.get("workflow_version_status") == "draft" or summary.get("requires_review") is True:
+        print(
+            "提示：工作流版本当前为 draft（契约待审）；待契约发布后请重跑同一命令完成升版。",
+            file=sys.stderr,
+        )
+    return 0
 
 
 def cmd_register(config: AgentConfig, mtls: bool = False) -> int:
@@ -125,16 +227,30 @@ def cmd_run(config: AgentConfig) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="dgp_agent", description="DGP Agent 运行时（M8）")
-    parser.add_argument("command", choices=["run", "register", "doctor"], help="子命令")
+    parser.add_argument(
+        "command",
+        choices=["run", "register", "register-workflow", "doctor"],
+        help="子命令",
+    )
     parser.add_argument(
         "--mtls",
         action="store_true",
         help="mTLS 入网（仅 register）：生成私钥与 CSR，由后端内部 CA 签发客户端证书",
     )
+    parser.add_argument(
+        "-f",
+        "--file",
+        dest="manifest",
+        help="工作流注册 manifest JSON 文件路径（仅 register-workflow）",
+    )
     parser.add_argument("-v", "--verbose", action="store_true", help="调试日志")
     args = parser.parse_args(argv)
     if args.mtls and args.command != "register":
         parser.error("--mtls 仅用于 register 子命令")
+    if args.manifest is not None and args.command != "register-workflow":
+        parser.error("--file/-f 仅用于 register-workflow 子命令")
+    if args.command == "register-workflow" and not args.manifest:
+        parser.error("register-workflow 需要 --file/-f 指定 manifest 文件")
 
     _configure_logging(args.verbose)
     try:
@@ -145,6 +261,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if args.command == "register":
         return cmd_register(config, mtls=args.mtls)
+    if args.command == "register-workflow":
+        return cmd_register_workflow(config, args.manifest)
     if args.command == "doctor":
         return cmd_doctor(config)
     return cmd_run(config)
