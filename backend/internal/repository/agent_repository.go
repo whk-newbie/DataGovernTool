@@ -109,6 +109,42 @@ func (r *AgentRepository) UpsertAgent(ctx context.Context, tx pgx.Tx, agent enti
 		agent.AuthType, agent.APIKeyHash, agent.APIKeyPrefix, agent.APIKeyExpiresAt, agent.CreatedBy))
 }
 
+// UpsertAgentMTLS 注册/更新 mTLS Agent：写入客户端证书绑定（指纹/序列号/过期时间）。
+//
+// 与 token 注册的区别（16 §3.1/§4.1）：
+//   - auth_type 记为 mtls，并持久化 cert_fingerprint/cert_serial/cert_not_after；
+//   - **清空 API Key 材料**：一个 Agent 不同时持有 token 与证书身份，避免 mTLS 模式下
+//     token 回退把旧 Key 当后门（token 与证书私钥不混用）；
+//   - 与 token 注册一致：重新注册会清除吊销标记并置为 idle。
+func (r *AgentRepository) UpsertAgentMTLS(ctx context.Context, tx pgx.Tx, agent entity.Agent,
+	fingerprint, serial string, notAfter time.Time) (*entity.Agent, error) {
+	const query = `
+		INSERT INTO agents (
+			tenant_id, agent_name, display_name, status, image_version,
+			auth_type, cert_fingerprint, cert_serial, cert_not_after, created_by
+		) VALUES ($1, $2, NULLIF($3, ''), $4, NULLIF($5, ''), $6, $7, $8, $9, NULLIF($10, ''))
+		ON CONFLICT (tenant_id, agent_name) DO UPDATE
+		SET display_name = COALESCE(NULLIF(EXCLUDED.display_name, ''), agents.display_name),
+		    image_version = COALESCE(NULLIF(EXCLUDED.image_version, ''), agents.image_version),
+		    auth_type = EXCLUDED.auth_type,
+		    cert_fingerprint = EXCLUDED.cert_fingerprint,
+		    cert_serial = EXCLUDED.cert_serial,
+		    cert_not_after = EXCLUDED.cert_not_after,
+		    api_key_hash = NULL,
+		    api_key_prefix = NULL,
+		    api_key_expires_at = NULL,
+		    api_key_issued_at = NULL,
+		    status = 'idle',
+		    revoked_at = NULL,
+		    revoked_by = NULL,
+		    revoke_reason = NULL,
+		    updated_at = NOW()
+		RETURNING ` + agentColumns
+	return scanAgent(tx.QueryRow(ctx, query,
+		agent.TenantID, agent.AgentName, agent.DisplayName, entity.AgentIdle, agent.ImageVersion,
+		entity.AgentAuthMTLS, fingerprint, serial, notAfter, agent.CreatedBy))
+}
+
 // UpdateAgentHeartbeat 更新心跳与运行期状态（14 §4.6）。
 func (r *AgentRepository) UpdateAgentHeartbeat(ctx context.Context, tx pgx.Tx, agentID, tenantID int64, status string, currentRunID *int64, workflowCode string, processCount int, heartbeatData []byte) error {
 	const query = `

@@ -30,17 +30,42 @@ export const ENROLLMENT_TTL_OPTIONS = [
 /**
  * Agent 侧注册命令（16 §3.1 第 2 步）。
  *
- * 生成的命令可直接粘贴到 Agent 主机执行：用注册码换取 per-agent Key。
- * 明文 Key 只打印一次，需立即保存为 DGP_API_KEY。
+ * 生成的命令可直接粘贴到 Agent 主机执行，**按注册码的 auth_type 区分**：
+ *   - token：用注册码换取 per-agent Key（明文只打印一次，需立即保存为 DGP_API_KEY）；
+ *   - mtls：执行 `register --mtls`，在 Agent 本机生成私钥+CSR（需要 openssl），由后端内部 CA
+ *     签发客户端证书并保存（私钥 0600），随后按输出设置 DGP_AGENT_TLS_CERT/KEY/CA。
+ *     mTLS 注册码不会返回 API Key，命令不能误导为普通 `register`。
  */
-export function enrollmentCommand(backendBase: string, token: string, agentName: string): string {
+export function enrollmentCommand(
+  backendBase: string,
+  token: string,
+  agentName: string,
+  authType: string = 'token',
+): string {
   const base = (backendBase || 'http://127.0.0.1:8080').replace(/\/+$/, '')
-  return [
+  const lines = [
     `DGP_BACKEND_URL=${base} \\`,
     `DGP_AGENT_NAME=${agentName || '<agent_name>'} \\`,
     `DGP_ENROLLMENT_TOKEN=${token || '<enrollment_token>'} \\`,
-    '  python3 -m dgp_agent register',
-  ].join('\n')
+  ]
+  if ((authType || '').trim().toLowerCase() === 'mtls') {
+    lines.push('  python3 -m dgp_agent register --mtls')
+  } else {
+    lines.push('  python3 -m dgp_agent register')
+  }
+  return lines.join('\n')
+}
+
+/** 注册回执的认证方式说明（按 auth_type 区分，避免 mTLS 注册码被当成 token 使用）。 */
+export function enrollmentAuthHint(authType: string | null | undefined): string {
+  if ((authType || '').trim().toLowerCase() === 'mtls') {
+    return [
+      'mTLS 注册码：命令会在 Agent 本机生成私钥与 CSR（需要 openssl，无需 pip 依赖），由后端内部 CA',
+      '签发客户端证书并保存到 ~/.dgp-agent/certs（agent.key 权限 0600）；随后按命令输出设置',
+      'DGP_AGENT_TLS_CERT / DGP_AGENT_TLS_KEY / DGP_AGENT_TLS_CA 再运行（mTLS 不返回 API Key）。',
+    ].join('')
+  }
+  return 'Token 注册码：命令会用注册码换取 per-agent API Key（明文仅显示一次），请立即保存为 DGP_API_KEY 后运行。'
 }
 
 /** 轮换后 Agent 侧重启提示（新 Key 注入方式）。 */

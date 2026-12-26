@@ -12,6 +12,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/agentca"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/agenttls"
 )
 
@@ -132,8 +133,16 @@ type JWTConfig struct {
 
 // AgentAuthConfig 是机器平面认证参数（16 §三）。
 type AgentAuthConfig struct {
-	MTLSEnabled bool   `yaml:"mtls_enabled"`
-	CACertPath  string `yaml:"ca_cert_path"`
+	MTLSEnabled bool `yaml:"mtls_enabled"`
+	// CACertPath 是机器面 TLS 校验客户端证书的信任根，**同时**是内部签发 CA 证书
+	// （auth.agent.ca_key_path 为同一套 CA 的私钥）；两者共用一套材料，签发的客户端证书
+	// 可直接被 agenttls.ServerTLSConfig 的 ClientCAs 校验（16 §4.1）。
+	CACertPath string `yaml:"ca_cert_path"`
+	// CAKeyPath 是内部签发 CA 的私钥路径（仅从文件/secret 挂载读取，禁止写入配置正文/数据库）。
+	// 未配置（或与 CACertPath 不匹配）时 mTLS 入网不可用，token 模式不受影响。
+	CAKeyPath string `yaml:"ca_key_path"`
+	// CertValidity 是签发出的 Agent 客户端证书有效期；默认约 1 年（16 §4.1）。
+	CertValidity time.Duration `yaml:"cert_validity"`
 	// ServerCertPath/ServerKeyPath 是机器面 mTLS 监听用的服务端证书（Agent 校验服务端身份）。
 	ServerCertPath string `yaml:"server_cert_path"`
 	ServerKeyPath  string `yaml:"server_key_path"`
@@ -360,6 +369,10 @@ func (c *Config) applyDefaults() {
 	if c.Contract.MaxFieldsPerContract == 0 {
 		c.Contract.MaxFieldsPerContract = 300
 	}
+	if c.Auth.Agent.CertValidity == 0 {
+		// 16 §4.1：Agent 客户端证书有效期默认 1 年。
+		c.Auth.Agent.CertValidity = agentca.DefaultValidity
+	}
 	if c.Auth.JWT.SecretRef == "" {
 		// 缺省从环境变量读取：既是容器友好形态，也避免把密钥写进配置文件。
 		c.Auth.JWT.SecretRef = "env:DGP_JWT_SECRET"
@@ -399,6 +412,15 @@ func (c *Config) Validate() error {
 	}
 	if c.ImportExport.MaxFileBytes < 0 || c.ImportExport.MaxObjects < 0 {
 		problems = append(problems, "import_export 上限不能为负数")
+	}
+	// 签发 CA 与机器面 TLS 校验 CA 共用同一套材料（ca_cert_path + ca_key_path）：
+	// 只配私钥不配证书属于明显误配，启动即拒绝。
+	if strings.TrimSpace(c.Auth.Agent.CAKeyPath) != "" && strings.TrimSpace(c.Auth.Agent.CACertPath) == "" {
+		problems = append(problems, "auth.agent.ca_key_path 需要同时配置 auth.agent.ca_cert_path（签发 CA 与机器面 TLS 校验 CA 共用同一套证书/私钥）")
+	}
+	if c.Auth.Agent.CertValidity < agentca.MinValidity || c.Auth.Agent.CertValidity > agentca.MaxValidity {
+		problems = append(problems, fmt.Sprintf("auth.agent.cert_validity 应在 %s 到 %s 之间（默认 %s）",
+			agentca.MinValidity, agentca.MaxValidity, agentca.DefaultValidity))
 	}
 
 	if len(problems) > 0 {

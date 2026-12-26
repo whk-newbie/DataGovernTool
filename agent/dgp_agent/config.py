@@ -69,6 +69,11 @@ class AgentConfig:
     tls_insecure_skip_verify: bool = field(
         default_factory=lambda: _env("DGP_AGENT_TLS_INSECURE_SKIP_VERIFY", "false").lower() in {"1", "true", "yes"}
     )
+    # mTLS 入网证书落盘目录（`register --mtls` 生成/保存 agent.key、agent.crt、ca.crt）：
+    # 目录 0700、私钥 0600；私钥只在本机生成与保存，不写日志、不上传后端。
+    cert_dir: Path = field(
+        default_factory=lambda: Path(_env("DGP_AGENT_CERT_DIR", str(Path.home() / ".dgp-agent" / "certs")))
+    )
 
     # 日志 spool 目录（后端不可用时本地缓冲，11 §十二）。
     spool_dir: Path = field(

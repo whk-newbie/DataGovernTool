@@ -67,12 +67,21 @@ class AgentClient:
         """
         if self._opener_cached is not None:
             return self._opener_cached
-        if not self.config.mtls_enabled():
+        cert_ready = self.config.mtls_enabled()
+        # 只配置了 CA（尚无客户端证书）时也走 HTTPS：用于 mTLS 入网的引导注册
+        # （register --mtls 时 Agent 还没有证书，但仍需校验后端服务端证书）。
+        has_tls_material = (
+            cert_ready
+            or bool(self.config.tls_ca_file.strip())
+            or self.config.tls_insecure_skip_verify
+        )
+        if not has_tls_material:
             self._opener_cached = urllib.request.build_opener()
             return self._opener_cached
 
         context = ssl.create_default_context(ssl.Purpose.SERVER_AUTH)
-        context.load_cert_chain(certfile=self.config.tls_cert_file, keyfile=self.config.tls_key_file)
+        if cert_ready:
+            context.load_cert_chain(certfile=self.config.tls_cert_file, keyfile=self.config.tls_key_file)
         if self.config.tls_ca_file.strip():
             context.load_verify_locations(cafile=self.config.tls_ca_file)
         if self.config.tls_insecure_skip_verify:
@@ -84,7 +93,10 @@ class AgentClient:
             context.verify_mode = ssl.CERT_REQUIRED
             context.check_hostname = True
         self._opener_cached = urllib.request.build_opener(urllib.request.HTTPSHandler(context=context))
-        logger.info("机器面已启用 mTLS（cert=%s）", self.config.tls_cert_file)
+        if cert_ready:
+            logger.info("机器面已启用 mTLS（cert=%s）", self.config.tls_cert_file)
+        else:
+            logger.info("机器面 HTTPS 已启用（仅校验服务端证书；尚未配置客户端证书，仅用于引导注册）")
         return self._opener_cached
 
     def _request(
@@ -144,21 +156,72 @@ class AgentClient:
         token = enrollment_token or self.config.enrollment_token
         if not token:
             raise AgentAPIError("AGENT_NO_ENROLLMENT_TOKEN", "缺少注册码：请设置 DGP_ENROLLMENT_TOKEN")
+        payload: dict[str, Any] = {
+            "enrollment_token": token,
+            "agent_name": self.config.agent_name,
+            "display_name": self.config.display_name,
+            "image_version": self.config.image_version,
+        }
+        # 自报租户仅用于服务端与注册码绑定租户比对（错误租户明确拒绝）；缺省不发。
+        if self.config.tenant_id > 0:
+            payload["tenant_id"] = self.config.tenant_id
         data = self._request(
             "POST",
             "/register",
-            {
-                "enrollment_token": token,
-                "agent_name": self.config.agent_name,
-                "display_name": self.config.display_name,
-                "image_version": self.config.image_version,
-            },
+            payload,
             authorized=False,
         )
         api_key = str(data.get("api_key", ""))
         if not api_key:
+            # 注册码为 mTLS 模式时后端不返回 API Key：给出明确指引而不是笼统报错。
+            if str(data.get("auth_type", "")) == "mtls":
+                raise AgentAPIError(
+                    "AGENT_REGISTER_MTLS_REQUIRED",
+                    "该注册码为 mTLS 模式：请改用 `python3 -m dgp_agent register --mtls`（本地生成 CSR 后由后端 CA 签发客户端证书）",
+                )
             raise AgentAPIError("AGENT_REGISTER_NO_KEY", "注册响应缺少 api_key")
         self.api_key = api_key
+        return data
+
+    def register_mtls(self, csr_pem: str, enrollment_token: str = "") -> dict[str, Any]:
+        """mTLS 入网：提交 CSR，由后端内部 CA 签发客户端证书（16 §3.1 第 2 步）。
+
+        与 token 注册的差异：
+          - 请求体携带 `csr_pem`，不接收也不保存 API Key；
+          - 响应必须包含 `certificate_pem` 与 `ca_certificate_pem`（以及序列号/指纹/过期时间），
+            缺失即视为注册失败（不会把残缺材料落盘）；
+          - 私钥从不发送给后端（CSR 只含公钥）。
+        """
+        token = (enrollment_token or self.config.enrollment_token or "").strip()
+        if not token:
+            raise AgentAPIError(
+                "AGENT_NO_ENROLLMENT_TOKEN",
+                "缺少注册码：请设置 DGP_ENROLLMENT_TOKEN（须为平台签发的 auth_type=mtls 注册码）",
+            )
+        if not (csr_pem or "").strip():
+            raise AgentAPIError("AGENT_NO_CSR", "缺少 CSR：请先生成客户端私钥与 CSR")
+        payload: dict[str, Any] = {
+            "enrollment_token": token,
+            "agent_name": self.config.agent_name,
+            "display_name": self.config.display_name,
+            "image_version": self.config.image_version,
+            "csr_pem": csr_pem,
+        }
+        if self.config.tenant_id > 0:
+            payload["tenant_id"] = self.config.tenant_id
+        data = self._request("POST", "/register", payload, authorized=False)
+        if str(data.get("auth_type", "")) != "mtls":
+            raise AgentAPIError(
+                "AGENT_REGISTER_NOT_MTLS",
+                "注册码不是 mTLS 模式：请让平台签发 auth_type=mtls 的注册码（token 注册码请用 register 不带 --mtls）",
+            )
+        if not str(data.get("certificate_pem", "")).strip() or not str(data.get("ca_certificate_pem", "")).strip():
+            raise AgentAPIError(
+                "AGENT_REGISTER_NO_CERT",
+                "mTLS 注册响应缺少 certificate_pem/ca_certificate_pem（请确认后端已配置内部签发 CA）",
+            )
+        # mTLS 身份来自证书，不使用也不保存 API Key。
+        self.api_key = ""
         return data
 
     def heartbeat(self, payload: dict[str, Any]) -> dict[str, Any]:

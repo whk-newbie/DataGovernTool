@@ -59,6 +59,12 @@ auth:
     # 启用步骤见 agent/README.md「机器面 mTLS」与 scripts/gen-agent-mtls-certs.sh。
     mtls_enabled: false
     ca_cert_path: /etc/rpa/ca/ca.crt
+    # 内部签发 CA 私钥路径（仅路径；私钥本体由 secret 文件挂载，禁止写进配置文件/仓库/数据库）。
+    # 与 ca_cert_path 是同一套 CA：ca_cert_path 既做机器面 TLS 校验根，也做签发 CA 证书；
+    # 两者齐备 + mtls_enabled=true 才能签发 auth_type=mtls 的注册码（否则明确报错，token 模式不受影响）。
+    ca_key_path: /etc/rpa/ca/ca.key
+    # Agent 客户端证书有效期（16 §4.1 默认 1 年；允许范围 1h ~ 5 年）。
+    cert_validity: 8760h
     # 机器面 mTLS 监听的服务端证书（16 §4.1）；由挂载的 secret 文件/Vault 提供，配置文件不出现私钥本体。
     server_cert_path: /etc/rpa/ca/server.crt
     server_key_path: /etc/rpa/ca/server.key

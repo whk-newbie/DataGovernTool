@@ -3,6 +3,7 @@
 // 端点：
 //
 //	POST /agent/v1/register                        引导接口（enrollment_token，无凭证）
+//	POST /agent/v1/certificate/renew               证书续期（当前客户端证书认证；提交新 CSR）
 //	POST /agent/v1/tasks:claim                     领取任务（每次 1 条）
 //	POST /agent/v1/capture-results                 提交结果（租约校验 + 幂等）
 //	POST /agent/v1/runs/{run_id}/accept|reject     接受/拒绝 run
@@ -83,21 +84,72 @@ func (h *AgentHandler) Register(c *gin.Context) {
 	}
 	result, err := h.auth.Register(c.Request.Context(), service.RegisterInput{
 		EnrollmentToken: req.EnrollmentToken,
+		TenantID:        req.TenantID,
 		AgentName:       req.AgentName,
 		DisplayName:     req.DisplayName,
 		ImageVersion:    req.ImageVersion,
+		CSRPEM:          req.CSRPEM,
 	})
 	if err != nil {
 		dto.Fail(c, err)
 		return
 	}
 	dto.Created(c, dto.AgentRegisterResponse{
-		AgentID:   result.AgentID,
-		TenantID:  result.TenantID,
-		AgentName: result.AgentName,
-		AuthType:  result.AuthType,
-		APIKey:    result.APIKey,
-		ExpiresAt: result.ExpiresAt,
+		AgentID:          result.AgentID,
+		TenantID:         result.TenantID,
+		AgentName:        result.AgentName,
+		AuthType:         result.AuthType,
+		APIKey:           result.APIKey,
+		ExpiresAt:        result.ExpiresAt,
+		CertificatePEM:   result.CertificatePEM,
+		CACertificatePEM: result.CACertificatePEM,
+		CertSerial:       result.CertSerial,
+		CertFingerprint:  result.CertFingerprint,
+		CertNotAfter:     result.CertNotAfter,
+	})
+}
+
+// RenewCertificate 处理 POST /agent/v1/certificate/renew（16 §4.1 证书续期）。
+//
+// 安全约束：
+//   - 必须使用**当前客户端证书**认证（token 认证不可续期，防止 token 持有人换取长期证书）；
+//   - 身份取自 mTLS 解析出的 Agent（不接受请求体自报身份），证书 CN 固定为 Agent 名称；
+//   - 已吊销 Agent 不可续期；旧证书指纹在续期成功后立即失效；
+//   - 响应含新证书材料，不得写入日志/审计（只记录截断指纹与序列号）。
+func (h *AgentHandler) RenewCertificate(c *gin.Context) {
+	agent := middleware.AgentFrom(c)
+	if agent == nil {
+		dto.FailWithCode(c, apperr.CodeAgentUnauthorized, "缺少 Agent 身份")
+		return
+	}
+	if middleware.AgentAuthMethodFrom(c) != middleware.AgentAuthMethodMTLS {
+		dto.FailWithCode(c, apperr.CodePermissionDenied,
+			"证书续期要求使用当前客户端证书认证；token 认证不可续期，请先用证书认证后再提交 CSR")
+		return
+	}
+	var req dto.AgentRenewCertificateRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		dto.FailWithCode(c, apperr.CodeCommonInvalidArgument, "请求体非法: "+err.Error())
+		return
+	}
+	result, err := h.auth.RenewCertificate(c.Request.Context(), service.RenewCertificateInput{
+		Agent:  agent,
+		CSRPEM: req.CSRPEM,
+	})
+	if err != nil {
+		dto.Fail(c, err)
+		return
+	}
+	dto.OK(c, dto.AgentRenewCertificateResponse{
+		AgentID:          result.AgentID,
+		TenantID:         result.TenantID,
+		AgentName:        result.AgentName,
+		AuthType:         result.AuthType,
+		CertificatePEM:   result.CertificatePEM,
+		CACertificatePEM: result.CACertificatePEM,
+		CertSerial:       result.CertSerial,
+		CertFingerprint:  result.CertFingerprint,
+		CertNotAfter:     result.CertNotAfter,
 	})
 }
 

@@ -5,11 +5,13 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import shutil
 import sys
 
 from .client import AgentAPIError, AgentAuthError
 from .config import AgentConfig
 from .handlers import registered_codes
+from .mtls import OpenSSLUnavailable, mtls_env_exports, register_mtls
 from .runtime import AgentRuntime
 
 
@@ -21,13 +23,39 @@ def _configure_logging(verbose: bool) -> None:
     )
 
 
-def cmd_register(config: AgentConfig) -> int:
-    """注册并打印 API Key（提示仅此一次）。"""
+def cmd_register(config: AgentConfig, mtls: bool = False) -> int:
+    """注册 Agent。
+
+    - 默认（token 模式）：用注册码换取 per-agent API Key（提示仅此一次）；
+    - `--mtls`：本地生成私钥+CSR（需要 openssl 子进程）→ 后端内部 CA 签发客户端证书 →
+      保存 agent.key（0600）/agent.crt/ca.crt，并打印后续运行所需的 DGP_AGENT_TLS_* 环境变量。
+      私钥/证书正文不打印、不写日志。
+    """
+    if mtls:
+        return _cmd_register_mtls(config)
     runtime = AgentRuntime(config)
     result = runtime.ensure_registered()
     print(json.dumps(result, ensure_ascii=False))
     if result.get("api_key"):
         print("提示：请把 api_key 保存为 DGP_API_KEY（后端仅返回一次）", file=sys.stderr)
+    return 0
+
+
+def _cmd_register_mtls(config: AgentConfig) -> int:
+    """mTLS 入网：错误分类型给出可读提示（openssl 缺失 / 后端业务错误）。"""
+    try:
+        result = register_mtls(config)
+    except OpenSSLUnavailable as error:
+        print(f"mTLS 入网失败：{error}", file=sys.stderr)
+        return 2
+    except AgentAPIError as error:
+        print(f"mTLS 入网失败：{error}", file=sys.stderr)
+        return 1
+    # stdout 只输出摘要 JSON（无证书/私钥正文），便于脚本解析。
+    print(json.dumps(result, ensure_ascii=False))
+    print("提示：客户端私钥仅保存在本机（文件权限 0600），请勿提交到仓库或暴露给不可信环境。", file=sys.stderr)
+    for line in mtls_env_exports(result):
+        print(line, file=sys.stderr)
     return 0
 
 
@@ -40,6 +68,15 @@ def cmd_doctor(config: AgentConfig) -> int:
         "has_api_key": bool(config.api_key),
         "has_enrollment_token": bool(config.enrollment_token),
         "workflow_code": config.workflow_code,
+        # mTLS 现状（只打印路径/开关，不读取或输出私钥/证书内容）。
+        "mtls": {
+            "enabled": config.mtls_enabled(),
+            "cert_file": config.tls_cert_file,
+            "key_file": config.tls_key_file,
+            "ca_file": config.tls_ca_file,
+            "cert_dir": str(config.cert_dir),
+            "openssl_available": bool(shutil.which("openssl")),
+        },
         "handlers": registered_codes(),
         "spool": runtime.spool.stats().__dict__,
         # spool 配额（11 §十二）：运维一眼看出"能用多少磁盘、已经丢了多少"。
@@ -81,13 +118,20 @@ def cmd_run(config: AgentConfig) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="dgp_agent", description="DGP Agent 运行时（M8）")
     parser.add_argument("command", choices=["run", "register", "doctor"], help="子命令")
+    parser.add_argument(
+        "--mtls",
+        action="store_true",
+        help="mTLS 入网（仅 register）：生成私钥与 CSR，由后端内部 CA 签发客户端证书",
+    )
     parser.add_argument("-v", "--verbose", action="store_true", help="调试日志")
     args = parser.parse_args(argv)
+    if args.mtls and args.command != "register":
+        parser.error("--mtls 仅用于 register 子命令")
 
     _configure_logging(args.verbose)
     config = AgentConfig()
     if args.command == "register":
-        return cmd_register(config)
+        return cmd_register(config, mtls=args.mtls)
     if args.command == "doctor":
         return cmd_doctor(config)
     return cmd_run(config)

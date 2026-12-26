@@ -13,6 +13,8 @@
 # 生成后：
 #   1) 后端：configs/config.yaml 的 auth.agent.{ca_cert_path,server_cert_path,server_key_path}
 #      与 server.agent_tls_addr（如 ":8443"）；
+#      若要让后端内部 CA 按 CSR 签发 Agent 客户端证书（register --mtls，16 §3.1），
+#      再把同一套 ca.crt/ca.key 配为 auth.agent.{ca_cert_path,ca_key_path}（私钥只挂载，勿入仓库）。
 #   2) Agent：DGP_AGENT_TLS_CERT/KEY/CA（见 agent/README.md「多进程 worker 池」与 mTLS 小节）；
 #   3) 登记指纹：把 agent 证书的 SHA-256 指纹写入 agents.cert_fingerprint
 #      （`openssl x509 -noout -fingerprint -sha256 -in agent-<name>.crt`，去冒号小写）。
@@ -54,6 +56,10 @@ cat > server.ext <<'EXT'
 basicConstraints = CA:FALSE
 keyUsage = digitalSignature, keyEncipherment
 extendedKeyUsage = serverAuth
+subjectKeyIdentifier = hash
+# AKI 必填（RFC 5280）：OpenSSL 4.x / Python ssl 严格校验会以
+# "Missing Authority Key Identifier" 拒绝缺少 AKI 的服务端证书。
+authorityKeyIdentifier = keyid,issuer
 subjectAltName = @alt
 [alt]
 DNS.1 = localhost
@@ -67,10 +73,12 @@ echo "== 3/3 生成 Agent 客户端证书 =="
 for name in "${AGENT_NAMES[@]}"; do
   openssl genrsa -out "agent-${name}.key" 2048 2>/dev/null
   openssl req -new -key "agent-${name}.key" -subj "/CN=${name}/O=DataGovernance" -out "agent-${name}.csr"
-  cat > "agent-${name}.ext" <<EXT
+cat > "agent-${name}.ext" <<EXT
 basicConstraints = CA:FALSE
 keyUsage = digitalSignature, keyEncipherment
 extendedKeyUsage = clientAuth
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid,issuer
 EXT
   openssl x509 -req -in "agent-${name}.csr" -CA ca.crt -CAkey ca.key -CAcreateserial \
     -out "agent-${name}.crt" -days "$DAYS" -sha256 -extfile "agent-${name}.ext"

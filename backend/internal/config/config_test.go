@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/agentca"
 )
 
 // TestLoadExampleConfig 校验仓库内示例配置可被完整加载并填充默认值。
@@ -29,6 +31,13 @@ func TestLoadExampleConfig(t *testing.T) {
 	if !cfg.Compliance.SecretDenyExport {
 		t.Error("compliance.secret_deny_export 默认应为 true（20 §4.1）")
 	}
+	// 16 §4.1：Agent 客户端证书默认有效期约 1 年；示例配置只写 CA 路径（不写私钥本体）。
+	if cfg.Auth.Agent.CertValidity != agentca.DefaultValidity {
+		t.Errorf("auth.agent.cert_validity 默认应为 1 年，实际 %v", cfg.Auth.Agent.CertValidity)
+	}
+	if cfg.Auth.Agent.CACertPath == "" || cfg.Auth.Agent.CAKeyPath == "" {
+		t.Error("示例配置应给出签发 CA 的证书/私钥路径（仅路径，私钥本体由 secret 挂载）")
+	}
 }
 
 // TestApplyDefaults 校验缺省值填充逻辑。
@@ -47,6 +56,58 @@ func TestApplyDefaults(t *testing.T) {
 	}
 	if cfg.Lease.MaxAttemptsDefault != 3 {
 		t.Errorf("默认最大尝试次数应为 3，得到 %d", cfg.Lease.MaxAttemptsDefault)
+	}
+	if cfg.Auth.Agent.CertValidity != agentca.DefaultValidity {
+		t.Errorf("Agent 证书默认有效期应为约 1 年，得到 %s", cfg.Auth.Agent.CertValidity)
+	}
+}
+
+// TestAgentCAConfigValidation 校验签发 CA 配对与证书有效期范围（16 §4.1）。
+func TestAgentCAConfigValidation(t *testing.T) {
+	// 只配私钥不配证书 → 启动即拒绝（签发 CA 与机器面 TLS 校验 CA 共用同一套材料）。
+	cfg := validConfig()
+	cfg.Auth.Agent.CAKeyPath = "/etc/rpa/ca/ca.key"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("只配置 ca_key_path 应校验失败")
+	}
+
+	// 证书 + 私钥路径齐备（文件存在性由运行时加载校验，配置校验不读文件）。
+	cfg = validConfig()
+	cfg.Auth.Agent.CACertPath = "/etc/rpa/ca/ca.crt"
+	cfg.Auth.Agent.CAKeyPath = "/etc/rpa/ca/ca.key"
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("CA 路径齐备应校验通过: %v", err)
+	}
+
+	// 有效期过短 / 过长 → 拒绝；默认值本身合法。
+	for _, invalid := range []time.Duration{time.Second, agentca.MaxValidity + time.Hour} {
+		cfg = validConfig()
+		cfg.Auth.Agent.CertValidity = invalid
+		if err := cfg.Validate(); err == nil {
+			t.Fatalf("非法有效期 %s 应校验失败", invalid)
+		}
+	}
+}
+
+// TestAgentCAEnvOverrides 校验新配置项可被环境变量覆盖（部署时 CA 私钥路径由 secret 注入）。
+func TestAgentCAEnvOverrides(t *testing.T) {
+	t.Setenv("DGP_AUTH_AGENT_CA_CERT_PATH", "/run/secrets/agent-ca.crt")
+	t.Setenv("DGP_AUTH_AGENT_CA_KEY_PATH", "/run/secrets/agent-ca.key")
+	t.Setenv("DGP_AUTH_AGENT_CERT_VALIDITY", "720h")
+	t.Setenv("DGP_AUTH_AGENT_MTLS_ENABLED", "true")
+
+	cfg, err := Load(writeConfig(t))
+	if err != nil {
+		t.Fatalf("Load 失败: %v", err)
+	}
+	if cfg.Auth.Agent.CACertPath != "/run/secrets/agent-ca.crt" || cfg.Auth.Agent.CAKeyPath != "/run/secrets/agent-ca.key" {
+		t.Fatalf("CA 路径环境变量未生效: cert=%q key=%q", cfg.Auth.Agent.CACertPath, cfg.Auth.Agent.CAKeyPath)
+	}
+	if cfg.Auth.Agent.CertValidity != 720*time.Hour {
+		t.Fatalf("cert_validity 环境变量未生效: %s", cfg.Auth.Agent.CertValidity)
+	}
+	if !cfg.Auth.Agent.MTLSEnabled {
+		t.Fatal("mtls_enabled 环境变量未生效")
 	}
 }
 
