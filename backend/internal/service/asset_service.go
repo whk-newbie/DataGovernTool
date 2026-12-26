@@ -174,6 +174,27 @@ func (s *AssetService) UpdateAsset(ctx context.Context, assetID int64, input Cre
 // 对应 06 §十五 ProcessAgentOutputSchema 的合规流程：
 // 上报只产生 draft；Major 永不自动 DDL，必须人工 review。
 func (s *AssetService) SubmitContract(ctx context.Context, input SubmitContractInput) (*SubmitContractResult, error) {
+	var result *SubmitContractResult
+	scope := database.PlatformScope() // 资产与契约是平台级对象（06 §13.1 C-3）
+	if err := database.WithTx(ctx, s.pool, scope, func(tx pgx.Tx) error {
+		submitted, err := s.SubmitContractTx(ctx, tx, input)
+		if err != nil {
+			return err
+		}
+		result = submitted
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// SubmitContractTx 在调用方事务内执行契约上报（不自行开事务、不提交）。
+//
+// 供 Agent 工作流注册等需要把"契约 + 引用链（workflow_versions/workflow_asset_bindings）"
+// 原子落库的路径复用；公开的 SubmitContract 只是本方法的平台范围事务包装（行为不变）。
+// 调用方必须以 PlatformScope 开启事务并完成前置校验（如已发布版本不可变预检）。
+func (s *AssetService) SubmitContractTx(ctx context.Context, tx pgx.Tx, input SubmitContractInput) (*SubmitContractResult, error) {
 	normalized, err := normalizeFields(input.Fields)
 	if err != nil {
 		return nil, err
@@ -187,176 +208,169 @@ func (s *AssetService) SubmitContract(ctx context.Context, input SubmitContractI
 	}
 
 	result := &SubmitContractResult{}
-	scope := database.PlatformScope() // 资产与契约是平台级对象（06 §13.1 C-3）
-	err = database.WithTx(ctx, s.pool, scope, func(tx pgx.Tx) error {
-		asset, findErr := s.repo.FindAssetByCode(ctx, tx, input.AssetCode)
-		switch {
-		case errors.Is(findErr, repository.ErrNotFound):
-			if strings.TrimSpace(input.AssetName) == "" {
-				return apperr.Newf(apperr.CodeCommonInvalidArgument, "资产 %s 不存在且未提供资产名", input.AssetCode)
-			}
-			created, createErr := s.repo.InsertAsset(ctx, tx, entity.DataAsset{
-				Code:           input.AssetCode,
-				Name:           input.AssetName,
-				Category:       input.AssetCategory,
-				BusinessDomain: input.BusinessDomain,
-				CreatedBy:      input.Actor.Username,
-			})
-			if createErr != nil {
-				return apperr.Wrap(apperr.CodeCommonInternal, "创建资产失败", createErr)
-			}
-			asset = created
-		case findErr != nil:
-			return apperr.Wrap(apperr.CodeCommonInternal, "查询资产失败", findErr)
+	asset, findErr := s.repo.FindAssetByCode(ctx, tx, input.AssetCode)
+	switch {
+	case errors.Is(findErr, repository.ErrNotFound):
+		if strings.TrimSpace(input.AssetName) == "" {
+			return nil, apperr.Newf(apperr.CodeCommonInvalidArgument, "资产 %s 不存在且未提供资产名", input.AssetCode)
 		}
-		result.Asset = *asset
-
-		// 与最新已发布契约对比（无 published 时取最新版本，仍按“首次”处理）。
-		var baseline *entity.ContractVersion
-		if published, pubErr := s.repo.FindLatestPublishedVersion(ctx, tx, asset.ID); pubErr == nil {
-			baseline = published
-		}
-
-		var existingFields []contract.Field
-		if baseline != nil {
-			fields, fieldErr := s.repo.ListContractFields(ctx, tx, baseline.ID)
-			if fieldErr != nil {
-				return apperr.Wrap(apperr.CodeCommonInternal, "读取基准契约字段失败", fieldErr)
-			}
-			existingFields = fields
-		}
-
-		changes := contract.DetectChanges(existingFields, normalized)
-		grade := contract.GradeChanges(changes)
-		result.Changes = changes
-		result.Grade = grade
-
-		// 幂等上报（06 §13.2 场景一）：字段集完全一致且已有 published → 复用，不产生新版本。
-		if baseline != nil && changes.IsEmpty() {
-			result.ContractVersion = *baseline
-			result.Fields = existingFields
-			return nil
-		}
-
-		// 版本号推进前先看"是否有未发布的版本占着版本号"。
-		//
-		// 原因（实现期补正）：版本号只从**已发布**版本推进（`FindLatestPublishedVersion`），
-		// 因此只要有未发布版本（submitted/draft/review），再次上报就会算出同一个版本号并撞唯一键，
-		// 用户看到的是"契约版本 1.0.0 已存在"——这句话没告诉他该做什么。
-		// 按 06 §十一 C-1（published 不可变、新变更一律新版本），正确路径是先把当前版本走完评审并发布。
-		if latest, latestErr := s.repo.FindLatestContractVersion(ctx, tx, asset.ID); latestErr == nil && latest != nil {
-			switch latest.Status {
-			case entity.ContractSubmitted, entity.ContractDraft, entity.ContractReview:
-				return apperr.Newf(apperr.CodeCommonConflict,
-					"资产 %s 存在未发布的契约版本 %s（%s）：请先完成评审并发布该版本，再上报新版本（06 §十一 C-1）",
-					asset.Code, latest.Version, latest.Status)
-			}
-		}
-
-		baseVersion := ""
-		if baseline != nil {
-			baseVersion = baseline.Version
-		}
-		nextVersion, versionErr := contract.NextVersion(baseVersion, grade)
-		if versionErr != nil {
-			return apperr.Wrap(apperr.CodeCommonInvalidArgument, "版本号推进失败", versionErr)
-		}
-
-		// 1) submitted：记录原始上报（可撤回的短暂态）。
-		submitted, insertErr := s.repo.InsertContractVersion(ctx, tx, entity.ContractVersion{
-			DataAssetID:   asset.ID,
-			Version:       nextVersion,
-			Status:        entity.ContractSubmitted,
-			ChangeSummary: input.ChangeSummary,
-			ChangeGrade:   string(grade),
-			SubmittedBy:   input.Actor.Username,
+		created, createErr := s.repo.InsertAsset(ctx, tx, entity.DataAsset{
+			Code:           input.AssetCode,
+			Name:           input.AssetName,
+			Category:       input.AssetCategory,
+			BusinessDomain: input.BusinessDomain,
+			CreatedBy:      input.Actor.Username,
 		})
-		if insertErr != nil {
-			if errors.Is(insertErr, repository.ErrConflict) {
-				return apperr.Newf(apperr.CodeCommonConflict, "契约版本 %s 已存在", nextVersion)
-			}
-			return apperr.Wrap(apperr.CodeCommonInternal, "创建契约版本失败", insertErr)
+		if createErr != nil {
+			return nil, apperr.Wrap(apperr.CodeCommonInternal, "创建资产失败", createErr)
 		}
-		if err := s.repo.InsertContractFields(ctx, tx, submitted.ID, normalized); err != nil {
-			return apperr.Wrap(apperr.CodeCommonInternal, "写入契约字段失败", err)
-		}
-		s.writeObjectChange(ctx, tx, objectChangeParams{
-			actor:     input.Actor,
-			objType:   "data_contract",
-			objCode:   asset.Code,
-			objName:   asset.Name,
-			versionID: submitted.ID,
-			version:   submitted.Version,
-			action:    "contract.submit",
-			after:     &contract.Snapshot{Version: submitted.Version, Status: submitted.Status, ChangeGrade: string(grade), Fields: normalized},
-			reason:    input.ChangeSummary,
-		})
+		asset = created
+	case findErr != nil:
+		return nil, apperr.Wrap(apperr.CodeCommonInternal, "查询资产失败", findErr)
+	}
+	result.Asset = *asset
 
-		// 2) draft：解析后的草稿态（不触发 DDL）。
-		draft, draftErr := s.repo.UpdateContractStatus(ctx, tx, entity.ContractStatusUpdate{
-			ID: submitted.ID, Status: entity.ContractDraft, Actor: input.Actor.Username,
-		})
-		if draftErr != nil {
-			return apperr.Wrap(apperr.CodeCommonInternal, "流转到 draft 失败", draftErr)
-		}
-		result.ContractVersion = *draft
-		result.Fields = normalized
+	// 与最新已发布契约对比（无 published 时取最新版本，仍按“首次”处理）。
+	var baseline *entity.ContractVersion
+	if published, pubErr := s.repo.FindLatestPublishedVersion(ctx, tx, asset.ID); pubErr == nil {
+		baseline = published
+	}
 
-		if !grade.Compatible() {
-			// Major：默认进入 review，等待 owner 审批；绝不自动 DDL（06 §十五）。
-			reviewing, reviewErr := s.repo.UpdateContractStatus(ctx, tx, entity.ContractStatusUpdate{
-				ID: draft.ID, Status: entity.ContractReview, Actor: input.Actor.Username,
+	var existingFields []contract.Field
+	if baseline != nil {
+		fields, fieldErr := s.repo.ListContractFields(ctx, tx, baseline.ID)
+		if fieldErr != nil {
+			return nil, apperr.Wrap(apperr.CodeCommonInternal, "读取基准契约字段失败", fieldErr)
+		}
+		existingFields = fields
+	}
+
+	changes := contract.DetectChanges(existingFields, normalized)
+	grade := contract.GradeChanges(changes)
+	result.Changes = changes
+	result.Grade = grade
+
+	// 幂等上报（06 §13.2 场景一）：字段集完全一致且已有 published → 复用，不产生新版本。
+	if baseline != nil && changes.IsEmpty() {
+		result.ContractVersion = *baseline
+		result.Fields = existingFields
+		return result, nil
+	}
+
+	// 版本号推进前先看"是否有未发布的版本占着版本号"。
+	//
+	// 原因（实现期补正）：版本号只从**已发布**版本推进（`FindLatestPublishedVersion`），
+	// 因此只要有未发布版本（submitted/draft/review），再次上报就会算出同一个版本号并撞唯一键，
+	// 用户看到的是"契约版本 1.0.0 已存在"——这句话没告诉他该做什么。
+	// 按 06 §十一 C-1（published 不可变、新变更一律新版本），正确路径是先把当前版本走完评审并发布。
+	if latest, latestErr := s.repo.FindLatestContractVersion(ctx, tx, asset.ID); latestErr == nil && latest != nil {
+		switch latest.Status {
+		case entity.ContractSubmitted, entity.ContractDraft, entity.ContractReview:
+			return nil, apperr.Newf(apperr.CodeCommonConflict,
+				"资产 %s 存在未发布的契约版本 %s（%s）：请先完成评审并发布该版本，再上报新版本（06 §十一 C-1）",
+				asset.Code, latest.Version, latest.Status)
+		}
+	}
+
+	baseVersion := ""
+	if baseline != nil {
+		baseVersion = baseline.Version
+	}
+	nextVersion, versionErr := contract.NextVersion(baseVersion, grade)
+	if versionErr != nil {
+		return nil, apperr.Wrap(apperr.CodeCommonInvalidArgument, "版本号推进失败", versionErr)
+	}
+
+	// 1) submitted：记录原始上报（可撤回的短暂态）。
+	submitted, insertErr := s.repo.InsertContractVersion(ctx, tx, entity.ContractVersion{
+		DataAssetID:   asset.ID,
+		Version:       nextVersion,
+		Status:        entity.ContractSubmitted,
+		ChangeSummary: input.ChangeSummary,
+		ChangeGrade:   string(grade),
+		SubmittedBy:   input.Actor.Username,
+	})
+	if insertErr != nil {
+		if errors.Is(insertErr, repository.ErrConflict) {
+			return nil, apperr.Newf(apperr.CodeCommonConflict, "契约版本 %s 已存在", nextVersion)
+		}
+		return nil, apperr.Wrap(apperr.CodeCommonInternal, "创建契约版本失败", insertErr)
+	}
+	if err := s.repo.InsertContractFields(ctx, tx, submitted.ID, normalized); err != nil {
+		return nil, apperr.Wrap(apperr.CodeCommonInternal, "写入契约字段失败", err)
+	}
+	s.writeObjectChange(ctx, tx, objectChangeParams{
+		actor:     input.Actor,
+		objType:   "data_contract",
+		objCode:   asset.Code,
+		objName:   asset.Name,
+		versionID: submitted.ID,
+		version:   submitted.Version,
+		action:    "contract.submit",
+		after:     &contract.Snapshot{Version: submitted.Version, Status: submitted.Status, ChangeGrade: string(grade), Fields: normalized},
+		reason:    input.ChangeSummary,
+	})
+
+	// 2) draft：解析后的草稿态（不触发 DDL）。
+	draft, draftErr := s.repo.UpdateContractStatus(ctx, tx, entity.ContractStatusUpdate{
+		ID: submitted.ID, Status: entity.ContractDraft, Actor: input.Actor.Username,
+	})
+	if draftErr != nil {
+		return nil, apperr.Wrap(apperr.CodeCommonInternal, "流转到 draft 失败", draftErr)
+	}
+	result.ContractVersion = *draft
+	result.Fields = normalized
+
+	if !grade.Compatible() {
+		// Major：默认进入 review，等待 owner 审批；绝不自动 DDL（06 §十五）。
+		reviewing, reviewErr := s.repo.UpdateContractStatus(ctx, tx, entity.ContractStatusUpdate{
+			ID: draft.ID, Status: entity.ContractReview, Actor: input.Actor.Username,
+		})
+		if reviewErr != nil {
+			return nil, apperr.Wrap(apperr.CodeCommonInternal, "流转到 review 失败", reviewErr)
+		}
+		result.ContractVersion = *reviewing
+		result.RequiresReview = true
+
+		// 平台配置：关闭"契约/字段变更是否需要审批"时，直接按**已批准**处理（19 §二 setting:manage）。
+		// 实现上复用与人工批准完全相同的两步：先记评审（评审人=policy:auto）再 publishLocked，
+		// 保证状态机与审计口径一致；职责分离检查在免审批模式下不适用（评审人是策略标识，非自然人）。
+		if !s.policies(ctx, input.Actor.TenantID).ApprovalContractChangeRequired {
+			reviewed, reviewErr := s.repo.UpdateContractStatus(ctx, tx, entity.ContractStatusUpdate{
+				ID: reviewing.ID, Status: entity.ContractReview, Actor: input.Actor.Username,
+				ReviewedBy:    autoApproverName,
+				ReviewComment: "策略免审批：系统管理员已将「契约/字段变更是否需要审批」配置为关闭（19 §二 setting:manage）",
 			})
 			if reviewErr != nil {
-				return apperr.Wrap(apperr.CodeCommonInternal, "流转到 review 失败", reviewErr)
+				return nil, apperr.Wrap(apperr.CodeCommonInternal, "记录策略评审失败", reviewErr)
 			}
-			result.ContractVersion = *reviewing
-			result.RequiresReview = true
-
-			// 平台配置：关闭"契约/字段变更是否需要审批"时，直接按**已批准**处理（19 §二 setting:manage）。
-			// 实现上复用与人工批准完全相同的两步：先记评审（评审人=policy:auto）再 publishLocked，
-			// 保证状态机与审计口径一致；职责分离检查在免审批模式下不适用（评审人是策略标识，非自然人）。
-			if !s.policies(ctx, input.Actor.TenantID).ApprovalContractChangeRequired {
-				reviewed, reviewErr := s.repo.UpdateContractStatus(ctx, tx, entity.ContractStatusUpdate{
-					ID: reviewing.ID, Status: entity.ContractReview, Actor: input.Actor.Username,
-					ReviewedBy:    autoApproverName,
-					ReviewComment: "策略免审批：系统管理员已将「契约/字段变更是否需要审批」配置为关闭（19 §二 setting:manage）",
-				})
-				if reviewErr != nil {
-					return apperr.Wrap(apperr.CodeCommonInternal, "记录策略评审失败", reviewErr)
-				}
-				published, plan, publishErr := s.publishLocked(ctx, tx, reviewed, normalized, input.Actor)
-				if publishErr != nil {
-					return publishErr
-				}
-				result.ContractVersion = *published
-				result.PublishPlan = plan
-				result.RequiresReview = false
-				result.AutoPublished = true
-				result.PolicyAutoApproved = true
-				s.log.Info("契约不兼容变更按策略免审批通过",
-					slog.Int64("contract_version_id", published.ID), slog.String("grade", string(grade)))
-				return nil
+			published, plan, publishErr := s.publishLocked(ctx, tx, reviewed, normalized, input.Actor)
+			if publishErr != nil {
+				return nil, publishErr
 			}
-			return nil
+			result.ContractVersion = *published
+			result.PublishPlan = plan
+			result.RequiresReview = false
+			result.AutoPublished = true
+			result.PolicyAutoApproved = true
+			s.log.Info("契约不兼容变更按策略免审批通过",
+				slog.Int64("contract_version_id", published.ID), slog.String("grade", string(grade)))
+			return result, nil
 		}
-
-		// 兼容变更：按策略决定是否自动发布（06 §十五 auto_publish_patch）。
-		if !s.cfg.AutoPublishCompatible {
-			return nil
-		}
-		published, plan, publishErr := s.publishLocked(ctx, tx, draft, normalized, input.Actor)
-		if publishErr != nil {
-			return publishErr
-		}
-		result.ContractVersion = *published
-		result.PublishPlan = plan
-		result.AutoPublished = true
-		return nil
-	})
-	if err != nil {
-		return nil, err
+		return result, nil
 	}
+
+	// 兼容变更：按策略决定是否自动发布（06 §十五 auto_publish_patch）。
+	if !s.cfg.AutoPublishCompatible {
+		return result, nil
+	}
+	published, plan, publishErr := s.publishLocked(ctx, tx, draft, normalized, input.Actor)
+	if publishErr != nil {
+		return nil, publishErr
+	}
+	result.ContractVersion = *published
+	result.PublishPlan = plan
+	result.AutoPublished = true
 	return result, nil
 }
 

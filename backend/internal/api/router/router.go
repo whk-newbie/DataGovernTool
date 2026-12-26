@@ -373,6 +373,9 @@ func New(opts Options) *gin.Engine {
 		active := agentSecured.Group("", middleware.RequireAgentNotRevoked(), middleware.RequireAgentActive())
 		active.POST("/tasks:claim", opts.AgentHandler.Claim)
 		active.POST("/capture-results", opts.AgentHandler.SubmitResult)
+		// 工作流注册与契约上报（06 §2.2-2.3/§十六、16 §3.3）：Agent 已注册、非吊销、
+		// 非 offline；身份取自凭证，契约走既有生命周期，工作流版本/绑定同事务落库。
+		active.POST("/workflows/register", opts.AgentHandler.RegisterWorkflow)
 		// 场景菜单上报（25 §三）：workflow 侧声明它负责的业务场景菜单，
 		// 平台校验（路由白名单/https/权限点存在性）后按租户+权限展示。
 		active.PUT("/scene-menus", opts.AgentHandler.ReportSceneMenus)
@@ -385,7 +388,6 @@ func New(opts Options) *gin.Engine {
 			// 日志上报（11 §5.3）：机器面凭证，tenant/agent 由服务端解析。
 			active.POST("/logs", opts.TaskLogHandler.Report)
 		}
-		// TODO(M4/M5): /agent/v1/workflows/register（契约上报，M2 已提供用户面等价入口）
 	}
 
 	return engine

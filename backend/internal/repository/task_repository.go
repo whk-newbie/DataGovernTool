@@ -53,13 +53,16 @@ func (r *TaskRepository) FindDispatchByIdempotencyKey(ctx context.Context, tx pg
 	return &result, nil
 }
 
-// FindWorkflowVersion 查询已发布工作流版本。
+// FindWorkflowVersion 查询**已发布**工作流版本（下发只接受 published，06 §十六）。
+//
+// 注意：只返回 v.status = 'published' 的版本；若需要未过滤读取（例如注册路径
+// 判断"存在但未发布"以给出明确错误），使用 FindWorkflowVersionByCodeAndVersion。
 func (r *TaskRepository) FindWorkflowVersion(ctx context.Context, tx pgx.Tx, workflowCode, version string) (int64, error) {
 	const query = `
 		SELECT v.id
 		FROM workflow_versions v
 		JOIN workflow_definitions d ON d.id = v.workflow_definition_id
-		WHERE d.code = $1 AND v.version = $2
+		WHERE d.code = $1 AND v.version = $2 AND v.status = 'published'
 		LIMIT 1`
 	var versionID int64
 	err := tx.QueryRow(ctx, query, workflowCode, version).Scan(&versionID)
@@ -70,6 +73,242 @@ func (r *TaskRepository) FindWorkflowVersion(ctx context.Context, tx pgx.Tx, wor
 		return 0, fmt.Errorf("查询工作流版本失败: %w", err)
 	}
 	return versionID, nil
+}
+
+// FindWorkflowVersionByCodeAndVersion 未过滤地按 code+version 读取工作流版本。
+//
+// 普通未过滤读取用本方法（FindWorkflowVersion 已带 published 约束）：
+//   - 注册路径用它判断"已存在 published / draft / deprecated"；
+//   - Dispatch 在 FindWorkflowVersion 未命中后用它区分"不存在(404)"与"未发布(409)"。
+func (r *TaskRepository) FindWorkflowVersionByCodeAndVersion(ctx context.Context, tx pgx.Tx, workflowCode, version string) (*entity.WorkflowVersion, error) {
+	const query = `
+		SELECT v.id, v.workflow_definition_id, v.version, v.status, v.input_schema,
+		       v.queue_payload_schema, v.output_schema, COALESCE(v.execution_mode, ''),
+		       COALESCE(v.browser_engine, ''), COALESCE(v.session_scope, ''),
+		       v.agent_capability, COALESCE(v.import_mode, ''), v.retry_policy, v.timeout_policy,
+		       v.published_at, COALESCE(v.published_by, ''), v.created_at, v.updated_at
+		FROM workflow_versions v
+		JOIN workflow_definitions d ON d.id = v.workflow_definition_id
+		WHERE d.code = $1 AND v.version = $2
+		LIMIT 1`
+	return scanWorkflowVersion(tx.QueryRow(ctx, query, workflowCode, version))
+}
+
+// FindWorkflowDefinitionByCode 按编码读取工作流定义（不存在返回 ErrNotFound）。
+func (r *TaskRepository) FindWorkflowDefinitionByCode(ctx context.Context, tx pgx.Tx, code string) (*entity.WorkflowDefinition, error) {
+	const query = `
+		SELECT id, code, name, COALESCE(description, ''), COALESCE(category, ''), task_kind,
+		       is_system, created_at, updated_at
+		FROM workflow_definitions WHERE code = $1`
+	var definition entity.WorkflowDefinition
+	err := tx.QueryRow(ctx, query, code).Scan(&definition.ID, &definition.Code, &definition.Name,
+		&definition.Description, &definition.Category, &definition.TaskKind, &definition.IsSystem,
+		&definition.CreatedAt, &definition.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("查询工作流定义失败: %w", err)
+	}
+	return &definition, nil
+}
+
+// UpsertWorkflowDefinition 按编码 upsert 工作流定义元数据（name/category/task_kind/description）。
+//
+// 语义：本次未提供（空串）的 name/description/category 在已存在定义上保持原值，
+// 避免 Agent 重注册（缺省 name=workflow_code）抹掉人工维护的展示名；新建时 name 缺省为 code。
+func (r *TaskRepository) UpsertWorkflowDefinition(ctx context.Context, tx pgx.Tx, code, name, description, category, taskKind string) (*entity.WorkflowDefinition, error) {
+	const query = `
+		INSERT INTO workflow_definitions (code, name, description, category, task_kind)
+		VALUES ($1, COALESCE(NULLIF($2, ''), $6), NULLIF($3, ''), NULLIF($4, ''), $5)
+		ON CONFLICT (code) DO UPDATE SET
+			name = COALESCE(NULLIF($2, ''), workflow_definitions.name),
+			description = COALESCE(NULLIF($3, ''), workflow_definitions.description),
+			category = COALESCE(NULLIF($4, ''), workflow_definitions.category),
+			task_kind = EXCLUDED.task_kind,
+			updated_at = NOW()
+		RETURNING id, code, name, COALESCE(description, ''), COALESCE(category, ''), task_kind,
+		          is_system, created_at, updated_at`
+	var definition entity.WorkflowDefinition
+	err := tx.QueryRow(ctx, query, code, name, description, category, taskKind, code).Scan(
+		&definition.ID, &definition.Code, &definition.Name, &definition.Description,
+		&definition.Category, &definition.TaskKind, &definition.IsSystem,
+		&definition.CreatedAt, &definition.UpdatedAt)
+	if err != nil {
+		if isUniqueViolation(err) {
+			return nil, ErrConflict
+		}
+		return nil, fmt.Errorf("upsert 工作流定义失败: %w", err)
+	}
+	return &definition, nil
+}
+
+// InsertWorkflowVersion 创建新的工作流版本（若同定义同版本已存在返回 ErrConflict）。
+func (r *TaskRepository) InsertWorkflowVersion(ctx context.Context, tx pgx.Tx, version entity.WorkflowVersion) (*entity.WorkflowVersion, error) {
+	const query = `
+		INSERT INTO workflow_versions (
+			workflow_definition_id, version, status, input_schema, output_schema,
+			execution_mode, browser_engine, session_scope, agent_capability,
+			retry_policy, timeout_policy, published_at, published_by
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NULLIF($13, ''))
+		RETURNING id, created_at, updated_at`
+	inserted := version
+	err := tx.QueryRow(ctx, query,
+		version.WorkflowDefinitionID, version.Version, version.Status, jsonObjectOrEmpty(version.InputSchema),
+		version.OutputSchema, version.ExecutionMode, version.BrowserEngine, version.SessionScope,
+		nullableJSONObject(version.AgentCapability), nullableJSONObject(version.RetryPolicy),
+		nullableJSONObject(version.TimeoutPolicy), version.PublishedAt, version.PublishedBy,
+	).Scan(&inserted.ID, &inserted.CreatedAt, &inserted.UpdatedAt)
+	if err != nil {
+		if isUniqueViolation(err) {
+			return nil, ErrConflict
+		}
+		return nil, fmt.Errorf("创建工作流版本失败: %w", err)
+	}
+	return &inserted, nil
+}
+
+// UpdateWorkflowVersionDraft 按注册内容覆盖更新**草稿**版本，并在目标状态为 published 时
+// 写入 published_at/published_by（06 §十六：契约发布后 Agent 重注册即升级为 published）。
+//
+// 调用方必须已确认该版本当前为 draft（published/deprecated 不走此路径）。
+func (r *TaskRepository) UpdateWorkflowVersionDraft(ctx context.Context, tx pgx.Tx, version entity.WorkflowVersion) (*entity.WorkflowVersion, error) {
+	const query = `
+		UPDATE workflow_versions SET
+			status = $2, input_schema = $3, output_schema = $4,
+			execution_mode = $5, browser_engine = $6, session_scope = $7,
+			agent_capability = $8, retry_policy = $9, timeout_policy = $10,
+			published_at = CASE WHEN $13 THEN COALESCE($11::timestamptz, NOW()) ELSE NULL END,
+			published_by = CASE WHEN $13 THEN NULLIF($12, '') ELSE NULL END,
+			updated_at = NOW()
+		WHERE id = $1 AND status = 'draft'
+		RETURNING id, workflow_definition_id, version, status, input_schema, queue_payload_schema,
+		          output_schema, COALESCE(execution_mode, ''), COALESCE(browser_engine, ''),
+		          COALESCE(session_scope, ''), agent_capability, COALESCE(import_mode, ''),
+		          retry_policy, timeout_policy, published_at, COALESCE(published_by, ''),
+		          created_at, updated_at`
+	published := version.Status == entity.WorkflowVersionPublished
+	rows, err := tx.Query(ctx, query, version.ID, version.Status,
+		jsonObjectOrEmpty(version.InputSchema), version.OutputSchema, version.ExecutionMode,
+		version.BrowserEngine, version.SessionScope, nullableJSONObject(version.AgentCapability),
+		nullableJSONObject(version.RetryPolicy), nullableJSONObject(version.TimeoutPolicy),
+		version.PublishedAt, version.PublishedBy, published)
+	if err != nil {
+		return nil, fmt.Errorf("更新工作流版本失败: %w", err)
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("读取更新后的工作流版本失败: %w", err)
+		}
+		return nil, ErrConflict
+	}
+	updated, scanErr := scanWorkflowVersion(rows)
+	if scanErr != nil {
+		return nil, scanErr
+	}
+	if updated == nil {
+		return nil, ErrConflict
+	}
+	return updated, nil
+}
+
+// UpsertWorkflowAssetBinding 写入/更新工作流版本的资产绑定（唯一键 version+asset+binding_type）。
+func (r *TaskRepository) UpsertWorkflowAssetBinding(ctx context.Context, tx pgx.Tx, binding entity.WorkflowAssetBinding) (*entity.WorkflowAssetBinding, error) {
+	const query = `
+		INSERT INTO workflow_asset_bindings (workflow_version_id, data_asset_id, contract_version_id, binding_type, is_required)
+		VALUES ($1, $2, $3, $4, $5)
+		ON CONFLICT (workflow_version_id, data_asset_id, binding_type) DO UPDATE SET
+			contract_version_id = EXCLUDED.contract_version_id,
+			is_required = EXCLUDED.is_required
+		RETURNING id, workflow_version_id, data_asset_id, contract_version_id, binding_type, is_required, created_at`
+	var saved entity.WorkflowAssetBinding
+	if err := tx.QueryRow(ctx, query, binding.WorkflowVersionID, binding.DataAssetID,
+		binding.ContractVersionID, binding.BindingType, binding.IsRequired).Scan(
+		&saved.ID, &saved.WorkflowVersionID, &saved.DataAssetID, &saved.ContractVersionID,
+		&saved.BindingType, &saved.IsRequired, &saved.CreatedAt); err != nil {
+		if isUniqueViolation(err) {
+			return nil, ErrConflict
+		}
+		return nil, fmt.Errorf("写入工作流资产绑定失败: %w", err)
+	}
+	return &saved, nil
+}
+
+// WorkflowBindingView 是工作流绑定 + 资产编码 + 契约版本的读取视图（下发校验/注册响应共用）。
+type WorkflowBindingView struct {
+	ID                int64
+	WorkflowVersionID int64
+	DataAssetID       int64
+	ContractVersionID int64
+	BindingType       string
+	IsRequired        bool
+	AssetCode         string
+	ContractVersion   string
+	ContractStatus    string
+}
+
+// ListWorkflowAssetBindings 列出工作流版本的全部绑定（按 id 排序）。
+func (r *TaskRepository) ListWorkflowAssetBindings(ctx context.Context, tx pgx.Tx, workflowVersionID int64) ([]WorkflowBindingView, error) {
+	const query = `
+		SELECT b.id, b.workflow_version_id, b.data_asset_id, b.contract_version_id,
+		       b.binding_type, b.is_required, COALESCE(da.code, ''), COALESCE(cv.version, ''),
+		       COALESCE(cv.status, '')
+		FROM workflow_asset_bindings b
+		LEFT JOIN data_assets da ON da.id = b.data_asset_id
+		LEFT JOIN data_contract_versions cv ON cv.id = b.contract_version_id
+		WHERE b.workflow_version_id = $1
+		ORDER BY b.id`
+	rows, err := tx.Query(ctx, query, workflowVersionID)
+	if err != nil {
+		return nil, fmt.Errorf("查询工作流资产绑定失败: %w", err)
+	}
+	defer rows.Close()
+
+	bindings := make([]WorkflowBindingView, 0, 4)
+	for rows.Next() {
+		var binding WorkflowBindingView
+		if err := rows.Scan(&binding.ID, &binding.WorkflowVersionID, &binding.DataAssetID,
+			&binding.ContractVersionID, &binding.BindingType, &binding.IsRequired,
+			&binding.AssetCode, &binding.ContractVersion, &binding.ContractStatus); err != nil {
+			return nil, fmt.Errorf("扫描工作流资产绑定失败: %w", err)
+		}
+		bindings = append(bindings, binding)
+	}
+	return bindings, rows.Err()
+}
+
+// scanWorkflowVersion 扫描一行工作流版本（无行返回 ErrNotFound）。
+func scanWorkflowVersion(row pgx.Row) (*entity.WorkflowVersion, error) {
+	var version entity.WorkflowVersion
+	err := row.Scan(&version.ID, &version.WorkflowDefinitionID, &version.Version, &version.Status,
+		&version.InputSchema, &version.QueuePayloadSchema, &version.OutputSchema,
+		&version.ExecutionMode, &version.BrowserEngine, &version.SessionScope,
+		&version.AgentCapability, &version.ImportMode, &version.RetryPolicy, &version.TimeoutPolicy,
+		&version.PublishedAt, &version.PublishedBy, &version.CreatedAt, &version.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("扫描工作流版本失败: %w", err)
+	}
+	return &version, nil
+}
+
+// jsonObjectOrEmpty 把 nil JSON 对象转为空对象（对应 NOT NULL DEFAULT '{}' 列）。
+func jsonObjectOrEmpty(value map[string]any) map[string]any {
+	if value == nil {
+		return map[string]any{}
+	}
+	return value
+}
+
+// nullableJSONObject 把空 JSON 对象转为 NULL（对应可空 JSONB 列）。
+func nullableJSONObject(value map[string]any) any {
+	if len(value) == 0 {
+		return nil
+	}
+	return value
 }
 
 // InsertBusinessBatch 创建业务批次（带幂等键）。

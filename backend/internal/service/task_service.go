@@ -164,6 +164,17 @@ func (s *TaskService) Dispatch(ctx context.Context, input DispatchInput) (*Dispa
 		workflowVersionID, err := s.tasks.FindWorkflowVersion(ctx, tx, input.WorkflowCode, input.WorkflowVersion)
 		if err != nil {
 			if errors.Is(err, repository.ErrNotFound) {
+				// FindWorkflowVersion 只返回 published；未命中时区分"不存在(404)"与"存在但未发布(409)"，
+				// 避免把 draft/deprecated 误报为不存在（06 §十六：下发只接受已发布版本）。
+				existing, findErr := s.tasks.FindWorkflowVersionByCodeAndVersion(ctx, tx, input.WorkflowCode, input.WorkflowVersion)
+				if findErr != nil && !errors.Is(findErr, repository.ErrNotFound) {
+					return findErr
+				}
+				if existing != nil {
+					return apperr.Newf(apperr.CodeCommonConflict,
+						"工作流版本 %s@%s 当前状态为 %s，尚未发布：仅 published 版本可下发（请先完成契约发布并重新注册工作流）",
+						input.WorkflowCode, input.WorkflowVersion, existing.Status)
+				}
 				return apperr.Newf(apperr.CodeCommonNotFound, "工作流版本 %s@%s 不存在", input.WorkflowCode, input.WorkflowVersion)
 			}
 			return err
@@ -201,8 +212,9 @@ func (s *TaskService) Dispatch(ctx context.Context, input DispatchInput) (*Dispa
 			return err
 		}
 
-		// 4) 批次钉住当前租户启用的契约版本（06 §十九：QC 快照可复现）。
-		if err := s.bindBatchAssets(ctx, tx, tenantID, captureBatchID, input.WorkflowCode); err != nil {
+		// 4) 批次钉住工作流绑定的生产资产契约版本；无任何绑定的历史版本回退到租户全量资产
+		//    （06 §十九/§十六：QC 快照可复现）。
+		if err := s.bindBatchAssets(ctx, tx, tenantID, captureBatchID, workflowVersionID); err != nil {
 			return err
 		}
 
@@ -824,11 +836,27 @@ func (s *TaskService) GetRun(ctx context.Context, tenantID, runID int64) (*entit
 	return run, nil
 }
 
-// bindBatchAssets 把批次钉住当前租户启用的契约版本（无绑定时留空，字段核验会报 asset_missing）。
+// bindBatchAssets 把采集批次钉住生产资产的契约版本（06 §十六 T3、§十九）。
+//
+// 语义（task-10）：
+//   - 优先读取该工作流版本的 produce 绑定；同一资产/契约必须同时在当前租户
+//     tenant_asset_bindings 中精确启用（contract_version_id 完全一致）且契约 published
+//     才会纳入批次；is_required 的 produce 绑定未满足时返回明确 409（不静默遗漏、不回退全量）；
+//   - 非 produce 绑定（consume）不纳入 capture 批次；版本仅有 consume 绑定时不回退全量
+//     （批次无资产，由持久化层按"无绑定资产跳过"处理）；
+//   - 该版本**没有任何绑定**时保持历史兼容行为：纳入当前租户全部 enabled 且 published 的资产。
 //
 // 注意：必须先把查询结果读完并关闭游标，再执行 INSERT —— pgx 单连接不允许
 // 在上一个 Rows 未关闭时发起新语句（否则报 "conn busy"）。
-func (s *TaskService) bindBatchAssets(ctx context.Context, tx pgx.Tx, tenantID, captureBatchID int64, workflowCode string) error {
+func (s *TaskService) bindBatchAssets(ctx context.Context, tx pgx.Tx, tenantID, captureBatchID, workflowVersionID int64) error {
+	bindings, err := s.tasks.ListWorkflowAssetBindings(ctx, tx, workflowVersionID)
+	if err != nil {
+		return err
+	}
+	if len(bindings) > 0 {
+		return s.bindWorkflowBoundAssets(ctx, tx, tenantID, captureBatchID, workflowVersionID, bindings)
+	}
+	// 历史兼容回退：该版本没有任何绑定 → 租户全部 enabled 且 published 的资产。
 	const query = `
 		SELECT b.data_asset_id, b.contract_version_id
 		FROM tenant_asset_bindings b
@@ -841,22 +869,90 @@ func (s *TaskService) bindBatchAssets(ctx context.Context, tx pgx.Tx, tenantID, 
 	}
 
 	type binding struct{ assetID, contractVersionID int64 }
-	bindings := make([]binding, 0, 8)
+	tenantBindings := make([]binding, 0, 8)
 	for rows.Next() {
 		var item binding
 		if err := rows.Scan(&item.assetID, &item.contractVersionID); err != nil {
 			rows.Close()
 			return fmt.Errorf("扫描租户资产绑定失败: %w", err)
 		}
-		bindings = append(bindings, item)
+		tenantBindings = append(tenantBindings, item)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("读取租户资产绑定失败: %w", err)
 	}
 
-	for _, item := range bindings {
+	for _, item := range tenantBindings {
 		if err := s.tasks.InsertCaptureBatchAsset(ctx, tx, captureBatchID, item.assetID, item.contractVersionID, true); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// bindWorkflowBoundAssets 按工作流版本绑定钉住批次资产（存在绑定时不再回退全量）。
+func (s *TaskService) bindWorkflowBoundAssets(ctx context.Context, tx pgx.Tx, tenantID, captureBatchID,
+	workflowVersionID int64, bindings []repository.WorkflowBindingView) error {
+	produce := make([]repository.WorkflowBindingView, 0, len(bindings))
+	for _, binding := range bindings {
+		if binding.BindingType == entity.WorkflowBindingProduce {
+			produce = append(produce, binding)
+		}
+	}
+	if len(produce) == 0 {
+		// 仅有 consume 等非生产绑定：不纳入 capture 批次，也不回退到租户全量资产。
+		s.log.Warn("工作流版本仅有非生产绑定，采集批次不绑定任何资产",
+			slog.Int64("workflow_version_id", workflowVersionID))
+		return nil
+	}
+
+	// 读取当前租户启用的资产绑定（含 contract_version_id，用于精确匹配）。
+	const query = `
+		SELECT data_asset_id, contract_version_id
+		FROM tenant_asset_bindings
+		WHERE tenant_id = $1 AND is_enabled = TRUE`
+	rows, err := tx.Query(ctx, query, tenantID)
+	if err != nil {
+		return fmt.Errorf("查询租户资产绑定失败: %w", err)
+	}
+	enabled := make(map[int64]int64, 8)
+	for rows.Next() {
+		var assetID, contractVersionID int64
+		if err := rows.Scan(&assetID, &contractVersionID); err != nil {
+			rows.Close()
+			return fmt.Errorf("扫描租户资产绑定失败: %w", err)
+		}
+		enabled[assetID] = contractVersionID
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("读取租户资产绑定失败: %w", err)
+	}
+
+	for _, binding := range produce {
+		boundContractVersionID, tenantEnabled := enabled[binding.DataAssetID]
+		contractPublished := binding.ContractStatus == entity.ContractPublished
+		satisfied := tenantEnabled && boundContractVersionID == binding.ContractVersionID && contractPublished
+		if !satisfied {
+			if binding.IsRequired {
+				reason := "租户未启用该资产"
+				switch {
+				case tenantEnabled && boundContractVersionID != binding.ContractVersionID:
+					reason = fmt.Sprintf("租户当前绑定的契约版本为 #%d，与工作流绑定不一致", boundContractVersionID)
+				case tenantEnabled && !contractPublished:
+					reason = fmt.Sprintf("该契约当前状态为 %s（非 published）", binding.ContractStatus)
+				}
+				return apperr.Newf(apperr.CodeCommonConflict,
+					"工作流版本的生产资产 %s（契约版本 %s，contract_version_id=%d）要求在当前租户精确启用，但未满足：%s；"+
+						"请先在租户资产绑定中启用该契约版本后再下发",
+					binding.AssetCode, binding.ContractVersion, binding.ContractVersionID, reason)
+			}
+			// 非必需的生产绑定未在租户精确启用：不纳入批次（不静默回退全量）。
+			continue
+		}
+		if err := s.tasks.InsertCaptureBatchAsset(ctx, tx, captureBatchID,
+			binding.DataAssetID, binding.ContractVersionID, binding.IsRequired); err != nil {
 			return err
 		}
 	}

@@ -199,6 +199,8 @@ func TestAgentMachineRoutesRegistered(t *testing.T) {
 	}{
 		{http.MethodPost, "/agent/v1/register"},
 		{http.MethodPost, "/agent/v1/certificate/renew"},
+		// 工作流注册（06 §十六、16 §3.3）：位于 active 机器面路由组（已注册/非吊销/非 offline）。
+		{http.MethodPost, "/agent/v1/workflows/register"},
 	}
 	for _, tc := range cases {
 		request := httptest.NewRequest(tc.method, tc.path, nil)

@@ -514,11 +514,16 @@ func buildAuthStack(
 	// M10：场景菜单服务（workflow 侧上报 → 按租户+权限展示；无状态，薄封装 pool+仓储）。
 	sceneMenuService := service.NewSceneMenuService(postgres.Pool, repository.NewQcConfigRepository())
 	sceneMenuService.SetAudit(auditService)
+	// Agent 工作流注册（06 §十六）：契约 + workflow_versions + workflow_asset_bindings 同事务落库。
+	workflowService := service.NewWorkflowService(postgres.Pool, taskRepo, assetRepo, assetService, log)
+	workflowService.SetAudit(auditService)
+	agentHandler := handler.NewAgentHandler(agentAuthService, taskService, monitorService, sceneMenuService)
+	agentHandler.SetWorkflowService(workflowService)
 	return handler.NewAuthHandler(authService, identityRepo, postgres),
 		handler.NewAuditHandler(auditService),
 		handler.NewAssetHandler(assetService),
 		handler.NewTaskHandler(taskService, agentAuthService),
-		handler.NewAgentHandler(agentAuthService, taskService, monitorService, sceneMenuService),
+		agentHandler,
 		buildQcHandler(qcService, qcConfigService, qcEditService, auditService, postgres, log),
 		handler.NewTaskLogHandler(taskLogService),
 		handler.NewQcPackageHandler(packageService, jobService),
