@@ -367,6 +367,8 @@ func New(opts Options) *gin.Engine {
 		agentSecured := agentV1.Group("", middleware.AgentAuthMiddleware(opts.AgentAuth, agentPolicy))
 		// 心跳：吊销后仍可用（排空状态机，16 §3.3）。
 		agentSecured.POST("/heartbeat", opts.AgentHandler.Heartbeat)
+		// 证书续期（16 §4.1）：当前客户端证书认证下提交新 CSR；吊销后不可续期（handler 校验仅 mTLS 可续期）。
+		agentSecured.POST("/certificate/renew", middleware.RequireAgentNotRevoked(), opts.AgentHandler.RenewCertificate)
 		// 业务端点：需凭证有效且未被吊销、非 offline。
 		active := agentSecured.Group("", middleware.RequireAgentNotRevoked(), middleware.RequireAgentActive())
 		active.POST("/tasks:claim", opts.AgentHandler.Claim)

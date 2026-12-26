@@ -25,6 +25,15 @@ const (
 	ContextAgentID   = "agent_id"
 	ContextAgentName = "agent_name"
 	ContextTenantID  = "tenant_id"
+	// ContextAgentAuthMethod 记录本次请求实际使用的认证方式（mtls | token），
+	// 供"仅证书认证可续期"等端点做二次判定（16 §4.1）。
+	ContextAgentAuthMethod = "agent_auth_method"
+)
+
+// 机器面认证方式（ContextAgentAuthMethod 的取值）。
+const (
+	AgentAuthMethodMTLS  = "mtls"
+	AgentAuthMethodToken = "token"
 )
 
 // AgentAuthenticator 是 Agent 凭证解析能力（由 service.AgentAuthService 实现）。
@@ -68,6 +77,7 @@ func AgentAuthMiddleware(authenticator AgentAuthenticator, policy AgentAuthPolic
 				return
 			}
 			SetAgent(c, agent)
+			c.Set(ContextAgentAuthMethod, AgentAuthMethodMTLS)
 			c.Next()
 			return
 		}
@@ -90,6 +100,7 @@ func AgentAuthMiddleware(authenticator AgentAuthenticator, policy AgentAuthPolic
 			return
 		}
 		SetAgent(c, agent)
+		c.Set(ContextAgentAuthMethod, AgentAuthMethodToken)
 		c.Next()
 	}
 }
@@ -159,6 +170,16 @@ func AgentTenantID(c *gin.Context) int64 {
 		return agent.TenantID
 	}
 	return 0
+}
+
+// AgentAuthMethodFrom 返回本次请求实际使用的机器面认证方式（mtls | token；未认证为空）。
+func AgentAuthMethodFrom(c *gin.Context) string {
+	value, ok := c.Get(ContextAgentAuthMethod)
+	if !ok {
+		return ""
+	}
+	method, _ := value.(string)
+	return method
 }
 
 // RequireAgentActive 要求 Agent 非 offline（16 §3.3：offline 仅允许 heartbeat/register）。

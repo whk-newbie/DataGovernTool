@@ -4,7 +4,8 @@
  *
  * 三张卡片对应机器身份生命周期的三步：
  *   ① **签发注册码**（`agent:register`）：一次性注册码（默认 15 分钟）→ 在 Agent 主机执行生成的
- *      register 命令换取 per-agent Key（明文仅一次）；
+ *      注册命令：token 注册码换取 per-agent Key（明文仅一次）；mtls 注册码执行 `register --mtls`
+ *      由后端内部 CA 签发客户端证书（16 §3.1/§4.1）；
  *   ② **轮换凭证**（`agent:manage`）：旧 Key 立即失效 → 复制新 Key → 按提示重启 Agent；
  *   ③ **吊销凭证**（`agent:revoke`）：终态动作，吊销后需重新签发注册码注册（16 §4.3）。
  *
@@ -30,6 +31,7 @@ import {
   canRevoke,
   canRotate,
   copyText,
+  enrollmentAuthHint,
   enrollmentCommand,
   ENROLLMENT_TTL_OPTIONS,
   maskCredential,
@@ -243,7 +245,7 @@ onMounted(loadAgents)
               <el-form-item label="认证方式">
                 <el-select v-model="enroll.authType" :disabled="!canRegister" style="width: 100%">
                   <el-option label="Token（轻量，默认）" value="token" />
-                  <el-option label="mTLS（需证书基础设施）" value="mtls" />
+                  <el-option label="mTLS（由后端 CA 签发客户端证书）" value="mtls" />
                 </el-select>
               </el-form-item>
               <el-form-item label="有效期">
@@ -285,14 +287,22 @@ onMounted(loadAgents)
                 {{ enrollResult.agent_name }} · {{ enrollResult.auth_type }} · 过期
                 {{ formatDateTime(enrollResult.expires_at) }}
               </div>
-              <div class="agent-manage__label">在 Agent 主机执行：</div>
+              <div class="agent-manage__label">
+                {{
+                  String(enrollResult.auth_type).toLowerCase() === 'mtls'
+                    ? '在 Agent 主机执行（生成私钥与 CSR，由后端 CA 签发客户端证书）：'
+                    : '在 Agent 主机执行（换取 API Key）：'
+                }}
+              </div>
               <pre class="agent-manage__code">{{
                 enrollmentCommand(
                   backendBase,
                   enrollResult.enrollment_token,
                   enrollResult.agent_name,
+                  enrollResult.auth_type,
                 )
               }}</pre>
+              <div class="agent-manage__meta">{{ enrollmentAuthHint(enrollResult.auth_type) }}</div>
             </div>
           </el-card>
         </el-col>

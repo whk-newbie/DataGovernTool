@@ -30,6 +30,15 @@ class FakeBackend:
         self.logs_fail = False
         self.register_status = 200
         self.last_api_key = "agentak_test_key"
+        # 注册码认证方式编排：token（默认）| mtls（模拟平台签发了 auth_type=mtls 的注册码）。
+        #   - mtls 模式下 token register（不带 csr_pem）返回 auth_type=mtls 且无 api_key；
+        #   - 带 csr_pem 的注册返回证书材料（除非 mtls_missing_cert=True 模拟后端缺证书响应）。
+        self.register_auth_type = "token"
+        self.mtls_missing_cert = False
+        self.mtls_certificate_pem = (
+            "-----BEGIN CERTIFICATE-----\nMIIBfakeClientCertificate\n-----END CERTIFICATE-----\n"
+        )
+        self.mtls_ca_pem = "-----BEGIN CERTIFICATE-----\nMIIBfakeCACertificate\n-----END CERTIFICATE-----\n"
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
 
@@ -80,6 +89,37 @@ class FakeBackend:
         if path == "/agent/v1/register":
             if self.register_status != 200:
                 return self.register_status, {"code": "AGENT_ENROLLMENT_INVALID", "message": "注册码无效"}
+            if payload.get("csr_pem"):
+                if self.register_auth_type != "mtls":
+                    return 400, {
+                        "code": "COMMON_INVALID_ARGUMENT",
+                        "message": "该注册码为 token 模式，不接受 csr_pem",
+                    }
+                data: dict[str, Any] = {
+                    "agent_id": 1,
+                    "tenant_id": 1,
+                    "agent_name": payload.get("agent_name", ""),
+                    "auth_type": "mtls",
+                    "cert_serial": "ABCDEF0123456789",
+                    "cert_fingerprint": "a" * 64,
+                    "cert_not_after": "2027-12-26T00:00:00Z",
+                }
+                if not self.mtls_missing_cert:
+                    data["certificate_pem"] = self.mtls_certificate_pem
+                    data["ca_certificate_pem"] = self.mtls_ca_pem
+                return 200, {"code": "OK", "message": "success", "data": data}
+            if self.register_auth_type == "mtls":
+                # 模拟"该注册码是 mTLS 模式"：token 注册拿不到 API Key（客户端应提示改用 --mtls）。
+                return 200, {
+                    "code": "OK",
+                    "message": "success",
+                    "data": {
+                        "agent_id": 1,
+                        "tenant_id": 1,
+                        "agent_name": payload.get("agent_name", ""),
+                        "auth_type": "mtls",
+                    },
+                }
             return 200, {
                 "code": "OK",
                 "message": "success",

@@ -45,8 +45,8 @@ func newAgentCertEnv(t *testing.T) (*service.AgentAuthService, *pgxpool.Pool, in
 
 	// 注册一个独立 Agent（用注册码流程，避免污染既有 Agent）。
 	enrollment, err := svc.CreateEnrollmentToken(ctx, service.CreateEnrollmentInput{
-		// 说明：注册码仍走 token 模式（16 §4.1 的 CA 签发 CSR 尚未实现，见文档登记），
-		// 证书由运维/流水线签发后通过绑定接口登记指纹——即 mTLS 的"证书 → 身份"绑定。
+		// 说明：本用例覆盖"外部签发证书 → 绑定指纹"的兼容路径（16 §4.1）；
+		// 内部 CA 按 CSR 签发客户端证书的入网链路见 agent_mtls_enroll_test.go。
 		TenantID: 1, AgentName: uniqueCode("mtls-agent"), AuthType: "token",
 		TTL: 15 * time.Minute, Actor: testActor(),
 	})

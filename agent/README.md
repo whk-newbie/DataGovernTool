@@ -14,11 +14,12 @@ agent/
   dgp_agent/
     config.py     # 环境变量配置（DGP_*）
     client.py     # 机器面 HTTP 客户端（统一包络解包 / 错误分类）
+    mtls.py       # mTLS 入网：openssl 生成私钥+CSR、证书安全落盘（register --mtls）
     handlers.py   # 任务处理器注册表（默认 echo，用于链路自检）
     runtime.py    # 主循环：心跳 → 补报 spool → 领取 → 执行 → 提交 → 上报日志
     spool.py      # 日志本地 spool（后端不可用时缓冲，恢复后补报）
-    __main__.py   # CLI：run | register | doctor
-  tests/          # 离线单测（假后端 http.server，20 个用例）
+    __main__.py   # CLI：run | register [--mtls] | doctor
+  tests/          # 离线单测（假后端 http.server + 本机 openssl）
   scripts/
     e2e_smoke.py  # 打真实后端的一键冒烟验收（13 项断言）
 ```
@@ -43,6 +44,10 @@ DGP_API_KEY=<api_key> DGP_RUN_ID=<task_run_id> DGP_CAPTURE_BATCH_ID=<batch_id> \
 DGP_WORKFLOW_CODE=<wf_code> python3 -m dgp_agent run
 ```
 
+> 生产主方案是 mTLS（16 §4.1）。由后端内部 CA 签发客户端证书的完整入网步骤见下方
+> 「mTLS 入网（后端内部 CA 签发客户端证书）」；只需把上面第 1 步的 `auth_type` 设为 `mtls`，
+> 第 2 步换成 `register --mtls`。
+
 ## 配置（环境变量）
 
 | 变量 | 默认 | 说明 |
@@ -51,6 +56,7 @@ DGP_WORKFLOW_CODE=<wf_code> python3 -m dgp_agent run
 | `DGP_AGENT_NAME` | `local-agent` | Agent 名称（注册时使用） |
 | `DGP_ENROLLMENT_TOKEN` | — | 一次性注册码（首次注册用） |
 | `DGP_API_KEY` | — | 已签发凭证（优先于注册码，容器重启直接复用） |
+| `DGP_AGENT_CERT_DIR` | `~/.dgp-agent/certs` | `register --mtls` 保存 `agent.key`/`agent.crt`/`ca.crt` 的目录（目录 0700） |
 | `DGP_RUN_ID` / `DGP_CAPTURE_BATCH_ID` / `DGP_WORKFLOW_CODE` | 0/0/`capture_basic` | 领取任务的维度（须与下发时一致） |
 | `DGP_HEARTBEAT_INTERVAL` / `DGP_POLL_INTERVAL` | 10s / 2s | 心跳与轮询节奏 |
 | `DGP_SPOOL_DIR` | `~/.dgp-agent/spool` | 日志本地缓冲目录（不可写时自动降级为不落盘） |
@@ -135,14 +141,96 @@ Agent 支持用**客户端证书**证明身份（无需 API Key）：
 2. **mTLS 下不需要也不发送 `Authorization` 头**——身份来自证书指纹，后端按
    `agents.cert_fingerprint` 解析；配置了证书时 `DGP_API_KEY` 可留空；
 3. 后端若开启 mTLS 且关闭 token 回退（默认），不带证书的请求会在 **TLS 握手阶段**被拒；
-4. 证书由 cert-manager/Vault/`scripts/gen-agent-mtls-certs.sh` 在集群外签发，
-   指纹经 `POST /api/v1/agents/{id}/certificate` 绑定（16 §4.1）。
+4. 证书有两种来源（都通过 `agents.cert_fingerprint` 解析身份）：
+   - **后端内部 CA 签发（推荐，M8 已实现）**：平台签发 `auth_type=mtls` 的注册码 →
+     Agent 执行 `register --mtls` 提交 CSR → 后端返回客户端证书并自动写入
+     `cert_fingerprint/cert_serial/cert_not_after/auth_type=mtls`（见下一节）；
+   - **外部签发**：证书由 cert-manager/Vault/`scripts/gen-agent-mtls-certs.sh` 在集群外签发，
+     指纹经 `POST /api/v1/agents/{id}/certificate` 绑定（16 §4.1 兼容路径）。
 
 > ⚠️ 实测教训：用 `openssl req -x509` 生成 CA 时**必须**带
 > `basicConstraints=critical,CA:TRUE` 与 `keyUsage=critical,keyCertSign,cRLSign`（RFC 5280）。
 > 缺了 keyUsage 时 Go 的 `crypto/x509` 会接受、而 OpenSSL 3.x / Python `ssl` 会直接拒绝，
 > 表现为 Agent 报 `CERTIFICATE_VERIFY_FAILED: CA cert does not include key usage extension`
 > 而 Go 侧客户端却握手成功——极易误判为 Agent 侧问题。仓库脚本已按此修正。
+
+## mTLS 入网（后端内部 CA 签发客户端证书，16 §3.1/§4.1）
+
+后端持有内部签发 CA 的私钥（仅从文件/secret 挂载读取），Agent 在本机生成私钥与 CSR，
+由后端用同一套 CA 签发客户端证书；证书 CN 固定为注册码绑定的 `agent_name`（不采信 CSR 自报身份），
+KeyUsage 仅 `digitalSignature`、ExtKeyUsage 仅 `clientAuth`、BasicConstraints `CA:FALSE`，
+有效期默认约 1 年（`auth.agent.cert_validity`，默认 `8760h`）。
+
+### 前提
+
+1. 后端配置（与机器面 TLS 校验共用同一套 CA，16 §4.1）：
+   - `auth.agent.mtls_enabled: true`
+   - `auth.agent.ca_cert_path`：CA 证书（同时是机器面 TLS 的 `ClientCAs` 信任根）
+   - `auth.agent.ca_key_path`：**同一 CA 的私钥路径**（仅挂载 secret 文件，权限 0600；禁止写进配置正文/仓库/数据库）
+   - `server.agent_tls_addr`（如 `:8443`）+ `auth.agent.server_cert_path/server_key_path`，
+     或由受信前置终止 TLS 并开启 `auth.agent.trusted_proxy_header` 透传 `X-Agent-Cert-Fingerprint`；
+   - 对应环境变量：`DGP_AUTH_AGENT_MTLS_ENABLED` / `DGP_AUTH_AGENT_CA_CERT_PATH` /
+     `DGP_AUTH_AGENT_CA_KEY_PATH` / `DGP_AUTH_AGENT_CERT_VALIDITY` 等（见 `backend/configs/config.yaml`）。
+   未配置 CA 或未启用 mTLS 时，签发 `auth_type=mtls` 注册码会返回 503 与可操作错误；token 注册不受影响。
+2. 平台签发**一次性 mTLS 注册码**（`auth_type=mtls`；Web「Agent 管理」页选择 mTLS，或 API 指定）：
+
+```bash
+curl -s -X POST http://127.0.0.1:8080/api/v1/agents/enrollment \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"tenant_id":1,"agent_name":"browser-pool-01","auth_type":"mtls","ttl_minutes":15}'
+```
+
+3. **Agent 主机需要 `openssl` 命令**（仅入网时用于 `openssl req` 生成 RSA 2048 私钥与 CSR；
+   Agent 运行时仍只用 Python 标准库，不需要 openssl/pip）。缺失时 `register --mtls` 会以退出码 2
+   给出清晰错误，且不会落盘任何凭证。
+
+### 步骤
+
+```bash
+# 1) 在 Agent 主机执行 mTLS 入网。此时 Agent 还没有客户端证书，须走**引导入口**
+#    （后端内网 8080 的 /agent/v1/register，无客户端证书要求；生产由网络 ACL 限制仅 Agent 网络可达）。
+DGP_BACKEND_URL=http://backend:8080 \
+DGP_AGENT_NAME=browser-pool-01 \
+DGP_ENROLLMENT_TOKEN=<上一步的 enrollment_token> \
+  python3 -m dgp_agent register --mtls
+
+# 输出（stdout）为摘要 JSON（不含私钥/证书正文）；stderr 打印后续运行所需环境变量：
+#   export DGP_AGENT_TLS_CERT=.../agent.crt
+#   export DGP_AGENT_TLS_KEY=.../agent.key
+#   export DGP_AGENT_TLS_CA=.../ca.crt
+
+# 2) 保存上述环境变量后运行（mTLS 身份，无需 DGP_API_KEY）
+export DGP_AGENT_TLS_CERT=~/.dgp-agent/certs/agent.crt
+export DGP_AGENT_TLS_KEY=~/.dgp-agent/certs/agent.key
+export DGP_AGENT_TLS_CA=~/.dgp-agent/certs/ca.crt
+DGP_BACKEND_URL=https://backend:8443 DGP_AGENT_NAME=browser-pool-01 \
+DGP_RUN_ID=<task_run_id> DGP_CAPTURE_BATCH_ID=<batch_id> DGP_WORKFLOW_CODE=<wf_code> \
+  python3 -m dgp_agent run
+```
+
+> 引导入口与运行入口不同：**首次注册**走无客户端证书要求的引导入口（内网 `:8080`，
+> 只用一次性注册码防护）；**运行期**走机器面 mTLS 端口（`:8443`，`RequireAndVerifyClientCert`）。
+> 若部署上必须让引导注册也走 HTTPS（例如 `:8443` 配置 `allow_token_fallback: true` 使客户端证书可选），
+> 可在入网时只设置 `DGP_AGENT_TLS_CA=<ca.crt>`（无需客户端证书/私钥）用于校验服务端证书。
+
+行为要点：
+
+1. **产物与权限**：默认写入 `~/.dgp-agent/certs`（`DGP_AGENT_CERT_DIR` 可覆盖）：`agent.key`（0600）、
+   `agent.crt`（0644）、`ca.crt`（0644），目录 0700；临时工作目录用完即删。
+2. **私钥不出本机**：注册请求只上传 CSR（仅公钥）；私钥/证书正文不打印、不写日志；
+   stdout 摘要只包含路径与序列号/指纹/过期时间。
+3. **注册码一次性**：无效 CSR、错误租户（请求 `tenant_id` 与注册码不匹配）、`agent_name` 不匹配、
+   CA 不可用都不会消耗注册码；成功注册后复用注册码返回 `AGENT_AUTH_UNAUTHORIZED`（已使用/不存在）。
+   mTLS 注册成功后后端不返回 API Key（若误用 token `register` 会提示改用 `register --mtls`）。
+4. **证书续期**：当前证书认证下可调 `POST /agent/v1/certificate/renew`（需携带当前客户端证书，
+   body `{"csr_pem":"..."}`）；成功后新指纹生效、旧证书立即失效。Agent CLI 的自动续期/到期提醒列为后续
+   （`cert_not_after` 已随注册响应与心跳可见，可供平台侧提前提醒）。
+5. **镜像依赖**：`agent/Dockerfile` **不安装 openssl**（保持纯标准库与离线可构建）；`register --mtls`
+   在带 openssl 的入网主机/一次性容器中执行，运行时镜像只需通过 `DGP_AGENT_TLS_CERT/KEY/CA`
+   （或只读挂载 `/etc/dgp/certs`）使用已签发证书。若必须在镜像内入网，需在构建时从基础镜像源
+   安装 openssl 并重新验证离线构建（会增大镜像并引入系统包依赖，不推荐）。
+6. **引导入口安全**：`/agent/v1/register` 是无凭证引导接口（仅靠一次性注册码防护，16 §3.1），
+   不能暴露公网；生产 compose 中 Agent 与后端同内网直连，Nginx 对 `/agent/v1/*` 返回 404（16 §五）。
 
 ## 容器镜像（24 §12.1）
 
@@ -170,7 +258,7 @@ docker run --rm dgp-agent:dev doctor               # 探针自检（镜像 HEALT
 ## 测试与验收
 
 ```bash
-python3 -m unittest discover -s tests -v          # 离线单测（20 用例，假后端）
+python3 -m unittest discover -s tests -v          # 离线单测（假后端；mTLS 入网用例需本机 openssl，缺失自动跳过）
 python3 scripts/e2e_smoke.py http://127.0.0.1:8080  # 真实后端冒烟（13 项断言；/agent/v1 需可达）
 ```
 

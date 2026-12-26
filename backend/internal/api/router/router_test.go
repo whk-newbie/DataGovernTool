@@ -14,6 +14,7 @@ import (
 	"github.com/whk-newbie/data-governance-platform/backend/internal/config"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/logger"
 	"github.com/whk-newbie/data-governance-platform/backend/internal/pkg/token"
+	"github.com/whk-newbie/data-governance-platform/backend/internal/service"
 )
 
 // testLogger 构造测试日志器（失败即终止：测试环境不应出现日志配置错误）。
@@ -168,6 +169,44 @@ func TestNewWithoutHandlers(t *testing.T) {
 	engine.ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusNotFound {
 		t.Fatalf("未装配 handler 时应 404，实际 %d", recorder.Code)
+	}
+}
+
+// TestAgentMachineRoutesRegistered 守住机器面 mTLS 入网/续期路由的注册（16 §3.1/§4.1）。
+//
+// 这里只断言路由存在（匿名请求得到 401/400 而非 gin 404），确保 /agent/v1/register 的
+// csr_pem 分支与 /agent/v1/certificate/renew 在启动期确实可达。
+func TestAgentMachineRoutesRegistered(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	cfg := &config.Config{}
+	cfg.Server.Mode = "release"
+
+	agentAuth := service.NewAgentAuthService(nil, nil, nil, config.AuthConfig{}, testLogger(t))
+	engine := New(Options{
+		Config: cfg,
+		Logger: testLogger(t),
+		// 机器面处理器与鉴权装配（服务为 nil 的方法不会被调用：匿名请求在鉴权/绑定阶段即返回）。
+		AgentHandler: handler.NewAgentHandler(agentAuth, nil, nil, nil),
+		AgentAuth:    agentAuth,
+	})
+	if engine == nil {
+		t.Fatal("路由构建不应返回 nil")
+	}
+
+	cases := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, "/agent/v1/register"},
+		{http.MethodPost, "/agent/v1/certificate/renew"},
+	}
+	for _, tc := range cases {
+		request := httptest.NewRequest(tc.method, tc.path, nil)
+		recorder := httptest.NewRecorder()
+		engine.ServeHTTP(recorder, request)
+		if recorder.Code == http.StatusNotFound && strings.Contains(recorder.Body.String(), "404 page not found") {
+			t.Fatalf("机器面路由未注册: %s %s", tc.method, tc.path)
+		}
 	}
 }
 

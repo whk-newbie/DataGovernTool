@@ -14,16 +14,49 @@ type AgentRegisterRequest struct {
 	AgentName       string `json:"agent_name" binding:"max=100"`
 	DisplayName     string `json:"display_name" binding:"max=200"`
 	ImageVersion    string `json:"image_version" binding:"max=50"`
+	// TenantID 可选：仅用于与注册码绑定租户比对（错误租户明确拒绝）；归属始终以注册码为准。
+	TenantID int64 `json:"tenant_id"`
+	// CSRPEM 是 auth_type=mtls 注册码必需的客户端证书请求（16 §3.1 第 2 步）；
+	// CSR 中的 Subject/SAN 不采信，证书 CN 固定为注册码绑定的 agent_name。
+	CSRPEM string `json:"csr_pem" binding:"max=32768"`
 }
 
-// AgentRegisterResponse 返回 per-agent API Key（仅此一次）。
+// AgentRegisterResponse 是注册结果：
+//   - token 注册码：返回 api_key（仅此一次）与 expires_at；
+//   - mtls 注册码：返回签发证书材料（certificate_pem/ca_certificate_pem/cert_serial/
+//     cert_fingerprint/cert_not_after），**不返回 api_key**。
 type AgentRegisterResponse struct {
-	AgentID   int64     `json:"agent_id"`
-	TenantID  int64     `json:"tenant_id"`
-	AgentName string    `json:"agent_name"`
-	AuthType  string    `json:"auth_type"`
-	APIKey    string    `json:"api_key"`
-	ExpiresAt time.Time `json:"expires_at"`
+	AgentID   int64  `json:"agent_id"`
+	TenantID  int64  `json:"tenant_id"`
+	AgentName string `json:"agent_name"`
+	AuthType  string `json:"auth_type"`
+
+	APIKey    string     `json:"api_key,omitempty"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+
+	CertificatePEM   string     `json:"certificate_pem,omitempty"`
+	CACertificatePEM string     `json:"ca_certificate_pem,omitempty"`
+	CertSerial       string     `json:"cert_serial,omitempty"`
+	CertFingerprint  string     `json:"cert_fingerprint,omitempty"`
+	CertNotAfter     *time.Time `json:"cert_not_after,omitempty"`
+}
+
+// AgentRenewCertificateRequest 是 POST /agent/v1/certificate/renew 请求体（16 §4.1 证书续期）。
+type AgentRenewCertificateRequest struct {
+	CSRPEM string `json:"csr_pem" binding:"required,max=32768"`
+}
+
+// AgentRenewCertificateResponse 是证书续期响应（新证书材料；旧证书指纹立即失效）。
+type AgentRenewCertificateResponse struct {
+	AgentID          int64     `json:"agent_id"`
+	TenantID         int64     `json:"tenant_id"`
+	AgentName        string    `json:"agent_name"`
+	AuthType         string    `json:"auth_type"`
+	CertificatePEM   string    `json:"certificate_pem"`
+	CACertificatePEM string    `json:"ca_certificate_pem"`
+	CertSerial       string    `json:"cert_serial"`
+	CertFingerprint  string    `json:"cert_fingerprint"`
+	CertNotAfter     time.Time `json:"cert_not_after"`
 }
 
 // ClaimTaskRequest 是 POST /agent/v1/tasks:claim 请求体（14 §4.4）。

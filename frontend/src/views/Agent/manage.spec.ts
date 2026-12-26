@@ -13,6 +13,7 @@ import {
   copyText,
   credentialDaysLeft,
   credentialExpiryText,
+  enrollmentAuthHint,
   enrollmentCommand,
   ENROLLMENT_TTL_OPTIONS,
   maskCredential,
@@ -55,6 +56,32 @@ describe('注册与轮换提示', () => {
     expect(command).toContain('DGP_AGENT_NAME=agent-1')
     expect(command).toContain('DGP_ENROLLMENT_TOKEN=enroll_abc')
     expect(command.trimEnd().endsWith('python3 -m dgp_agent register')).toBe(true)
+    expect(command).not.toContain('--mtls')
+  })
+
+  it('mTLS 注册码的命令末行是 register --mtls（不再误导为 token register）', () => {
+    const command = enrollmentCommand('http://127.0.0.1:8080/', 'enroll_mtls', 'agent-mtls', 'mtls')
+    expect(command).toContain('DGP_BACKEND_URL=http://127.0.0.1:8080')
+    expect(command).toContain('DGP_AGENT_NAME=agent-mtls')
+    expect(command).toContain('DGP_ENROLLMENT_TOKEN=enroll_mtls')
+    expect(command.trimEnd().endsWith('python3 -m dgp_agent register --mtls')).toBe(true)
+    // 大小写不敏感：后端按枚举返回小写，但界面数据异常时也不能退化为 token 命令。
+    expect(
+      enrollmentCommand('http://127.0.0.1:8080', 'enroll_mtls', 'agent-mtls', 'MTLS').trimEnd(),
+    ).toMatch(/register --mtls$/)
+    // 缺省/未知认证方式保持 token 行为（向后兼容旧调用方）。
+    expect(enrollmentCommand('http://127.0.0.1:8080', 'e', 'a', '').trimEnd()).toMatch(/register$/)
+  })
+
+  it('回执说明按 auth_type 区分：mTLS 说明私钥/CSR/环境变量，token 说明 API Key', () => {
+    const mtls = enrollmentAuthHint('mtls')
+    expect(mtls).toContain('openssl')
+    expect(mtls).toContain('DGP_AGENT_TLS_CERT')
+    expect(mtls).toContain('不返回 API Key')
+    expect(mtls).not.toContain('DGP_API_KEY')
+    const token = enrollmentAuthHint('token')
+    expect(token).toContain('DGP_API_KEY')
+    expect(enrollmentAuthHint(null)).toBe(token)
   })
 
   it('缺省参数用占位符（避免生成一条会误执行的命令）', () => {
