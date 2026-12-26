@@ -11,6 +11,8 @@ func TestMatchAssetCodeAcceptsKnownTestCodes(t *testing.T) {
 		"it_capture_1",
 		"it_capture_gov_9",
 		"it_policy_auto_7",
+		"approval_asset_123",
+		"fill_asset_123",
 		"job_asset_123",
 		"qccfg_asset_123",
 		"qc_asset_123",

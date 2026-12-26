@@ -28,6 +28,7 @@ const CaptureTablePrefix = "capture_"
 var DefaultTestCodePrefixes = []string{
 	"it_",              // uniqueAssetCode / uniqueTestAssetCode（新测试统一标记）
 	"approval_asset_",  // qc_rule_approval_test.go（历史残留兼容；现已统一 it_ 前缀）
+	"fill_asset_",      // 回填功能下线前的集成测试残留（fill 相关测试已移除）
 	"job_asset_",       // background_job_test.go
 	"qccfg_asset_",     // qc_config_test.go
 	"qc_asset_",        // qc_engine_test.go
