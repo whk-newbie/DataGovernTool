@@ -6,6 +6,16 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .external import (
+    DEFAULT_EXTERNAL_MAX_OUTPUT_BYTES,
+    DEFAULT_EXTERNAL_TIMEOUT_SECONDS,
+    ExternalWorkflowConfigError,
+    parse_external_workflows,
+    validate_external_max_output_bytes,
+    validate_external_workflows,
+    validate_external_timeout,
+)
+
 
 def _env(name: str, default: str = "") -> str:
     return os.environ.get(name, default).strip()
@@ -29,6 +39,39 @@ def _env_float(name: str, default: float) -> float:
         return float(raw)
     except ValueError:
         return default
+
+
+def _env_external_workflows() -> dict[str, list[str]]:
+    """解析外部工作流映射；非法配置在构造 `AgentConfig` 时即明确失败（不静默降级）。"""
+    return parse_external_workflows(os.environ.get("DGP_AGENT_EXTERNAL_WORKFLOWS", ""))
+
+
+def _env_external_timeout() -> float:
+    """`DGP_AGENT_EXTERNAL_TIMEOUT_SECONDS`：正数秒；非法配置明确失败。"""
+    raw = _env("DGP_AGENT_EXTERNAL_TIMEOUT_SECONDS")
+    if not raw:
+        return DEFAULT_EXTERNAL_TIMEOUT_SECONDS
+    try:
+        value: float = float(raw)
+    except ValueError:
+        raise ExternalWorkflowConfigError(
+            "DGP_AGENT_EXTERNAL_TIMEOUT_SECONDS 必须是正数（秒）"
+        ) from None
+    return validate_external_timeout(value)
+
+
+def _env_external_max_output_bytes() -> int:
+    """`DGP_AGENT_EXTERNAL_MAX_OUTPUT_BYTES`：正整数字节；非法配置明确失败。"""
+    raw = _env("DGP_AGENT_EXTERNAL_MAX_OUTPUT_BYTES")
+    if not raw:
+        return DEFAULT_EXTERNAL_MAX_OUTPUT_BYTES
+    try:
+        value = int(raw)
+    except ValueError:
+        raise ExternalWorkflowConfigError(
+            "DGP_AGENT_EXTERNAL_MAX_OUTPUT_BYTES 必须是正整数（字节）"
+        ) from None
+    return validate_external_max_output_bytes(value)
 
 
 @dataclass
@@ -101,6 +144,15 @@ class AgentConfig:
     spool_replay_max_batches: int = field(
         default_factory=lambda: _env_int("DGP_SPOOL_REPLAY_MAX_BATCHES", 5)
     )
+
+    # ---------- 通用外部工作流执行桥（目标系统实现留在仓外） ----------
+    # workflow_code -> argv 数组（DGP_AGENT_EXTERNAL_WORKFLOWS，JSON object）。
+    # 直接 exec（shell=False），argv[0] 必须是绝对路径；非法配置在构造时明确失败。
+    external_workflows: dict[str, list[str]] = field(default_factory=_env_external_workflows)
+    # 单次外部命令的超时（秒）与 stdout 字节上限。
+    external_timeout_seconds: float = field(default_factory=_env_external_timeout)
+    external_max_output_bytes: int = field(default_factory=_env_external_max_output_bytes)
+
     http_timeout: float = field(default_factory=lambda: _env_float("DGP_HTTP_TIMEOUT", 15.0))
     # 单轮执行后退出（用于验收/冒烟，不进入常驻循环）。
     once: bool = field(default_factory=lambda: _env("DGP_ONCE", "false").lower() in {"1", "true", "yes"})
@@ -122,6 +174,13 @@ class AgentConfig:
     def mtls_enabled(self) -> bool:
         """是否启用 mTLS（证书 + 私钥齐备即启用；CA 缺失时用系统信任库）。"""
         return bool(self.tls_cert_file.strip() and self.tls_key_file.strip())
+
+    def __post_init__(self) -> None:
+        """校验外部工作流配置（含直接构造 `AgentConfig(...)` 的调用方，防止绕过环境变量校验）。"""
+        # 直接构造时也走同一套校验：映射非法 / argv 非绝对路径 / 超时非正数 / 上限非正整数均明确失败。
+        self.external_workflows = validate_external_workflows(self.external_workflows)
+        self.external_timeout_seconds = validate_external_timeout(self.external_timeout_seconds)
+        self.external_max_output_bytes = validate_external_max_output_bytes(self.external_max_output_bytes)
 
     def machine_base(self) -> str:
         """机器面基础地址（去掉尾部斜杠）。"""
